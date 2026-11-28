@@ -51,8 +51,8 @@ export function openBalanceOf(s: any): number | null {
  * Money paid toward OLDER bills since this bill was issued. The balance a
  * bill carried in is a snapshot from the day it was printed; a payment made
  * after that against one of the bills that make up the arrears reduces
- * them. Paying February's $913.95 in September used to leave August's
- * "$5,483.70 past due" untouched.
+ * them. Paying February's $900.00 in September used to leave August's
+ * "$5,400.00 past due" untouched.
  */
 export function arrearsPaidSince(s: any, payments: any[] = [], statements: any[] = []): number {
   if (!s?.statementDate) return 0;

@@ -64,7 +64,7 @@ export default function AddPropertyModal({ onClose }: Props) {
         </>
       }
     >
-      <Field label="Nickname (optional)" htmlFor="nickname" hint="E.g. 'Elm Grove Home', 'Linden Rentals'">
+      <Field label="Nickname (optional)" htmlFor="nickname" hint="E.g. 'Elm Grove Home', 'Oak Street Rentals'">
         <Input
           id="nickname"
           value={form.nickname}

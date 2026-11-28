@@ -134,6 +134,8 @@ Common providers for the owners Sollux serves — prioritize these when improvin
 - FPL, Brevard County Water, Vista Irrigation District
 - Service Finance (solar), Bamboo Insurance, Safeco, Keystone HOA
 
+Work and test against the demo portfolio (`backend/scripts/dev/demo.ts`, `npm run seed:dev`; a hosted account with
+`scripts/seed-demo-account.ts`; `docs/DEMO.md`): an invented operation covering every page. Add to it when a feature needs data it lacks.
 Never write a real owner's or tenant's details (names, addresses, account numbers, phone numbers, email
 addresses, amounts tied to a person) into the repository — code, comments, tests, docs or issues. Use made-up
 examples ("1200 Elm Grove Ln", "account 123456-654321").

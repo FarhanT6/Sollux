@@ -504,7 +504,7 @@ const worker = new Worker<ScrapeJobData>(
             const a = normalizeAcct(stmtAcctNum);
             const b = normalizeAcct(acctNum);
             // Strict match: exact OR one is a suffix of the other.
-            // (RS stores "3-01234-012345" but API returns "4670041160" — same account, suffix match.)
+            // (RS stores "3-01234-012345" but API returns "1234012345" — same account, suffix match.)
             // Substring `includes` was too permissive — when account A's number contains
             // digit subsequences of account B's number, it falsely matched.
             if (a === b) return true;

@@ -637,7 +637,7 @@ export class CoxScraper extends BaseScraperProvider {
             const confM = detailText.match(/(?:confirm(?:ation)?(?:\s+number)?|reference|auth(?:orization)?(?:\s+code)?|transaction\s*id)\s*[:#]\s*([A-Z0-9\-]{4,30})/i);
             if (confM && !confirmationNumber) confirmationNumber = confM[1];
 
-            // Cox expanded format: "Paid With: Visa ending in 5854" or "Paid With: Bank ending in 0705"
+            // Cox expanded format: "Paid With: Visa ending in 4242" or "Paid With: Bank ending in 6789"
             const paidWithM = detailText.match(/paid\s+with\s*:\s*(.+?)(?:\s+Statement:|$)/i);
             if (paidWithM && !paymentMethod) {
               paymentMethod = paidWithM[1].trim();

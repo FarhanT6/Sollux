@@ -1,7 +1,7 @@
 /**
  * Money received through Zelle, Venmo, Cash App, PayPal or Apple Cash, read
- * from the app's or the bank's notification email ("JACOB ADAMS sent you
- * $4,452.00"). The email names the payer, the amount, the date, a
+ * from the app's or the bank's notification email ("JORDAN SAMPLE sent you
+ * $1,850.00"). The email names the payer, the amount, the date, a
  * confirmation number and often the account it went into; that is enough to
  * put it in the Incoming Payments queue next to the bank feed's transfers.
  *
@@ -115,9 +115,9 @@ export function cleanName(raw: string): string | null {
 }
 
 function payerFrom(subject: string, body: string): string | null {
-  // "JACOB ADAMS sent you $4,452.00", "Jacob Adams paid you $50.00": up to five
+  // "JORDAN SAMPLE sent you $1,850.00", "Jordan Sample paid you $50.00": up to five
   // capitalised words right before the verb. Subject first: it is the cleanest.
-  // Same line only: "Wells Fargo\nJACOB ADAMS sent you" is not from "Wells Fargo JACOB ADAMS".
+  // Same line only: "Wells Fargo\nJORDAN SAMPLE sent you" is not from "Wells Fargo JORDAN SAMPLE".
   // Digits count: "100 MAIN ST LLC sent you $314.00", "200-210 OAK ST LLC".
   // A comma inside a business name counts too: "SAMPLE GROUP, LLC sent you" was read as "LLC".
   const before = /((?:[A-Z0-9][A-Za-z0-9.'&-]*,?[ \t]+){0,5}[A-Z][A-Za-z0-9.'&-]*)[ \t]+(?:has[ \t]+|just[ \t]+)?(?:sent|paid)[ \t]+you\b/;
@@ -126,11 +126,11 @@ function payerFrom(subject: string, body: string): string | null {
     const n = m && cleanName(m[1]);
     if (n) return n;
   }
-  // "Sender: JACOB ADAMS", "From JACOB ADAMS" on a line of its own.
+  // "Sender: JORDAN SAMPLE", "From JORDAN SAMPLE" on a line of its own.
   const labelled = /(?:^|\n)\s*(?:sender|sent by|from|payer)\s*:?\s+([A-Za-z][A-Za-z.'& -]{1,60})\s*(?:\n|$)/i.exec(body);
   const n = labelled && cleanName(labelled[1]);
   if (n && !/@/.test(labelled![1])) return n;
-  // "You received $50.00 from Jacob Adams"
+  // "You received $50.00 from Jordan Sample"
   const after = /received\s+\$\s?[\d,]+(?:\.\d{2})?\s+from\s+((?:[A-Z][A-Za-z.'&-]*\s?){1,5})/.exec(`${subject}\n${body}`);
   return after ? cleanName(after[1]) : null;
 }

@@ -693,10 +693,10 @@ export async function extractWithRegex(pdfBuffer: Buffer, filename: string, laye
     /loan\s+(?:number|no\.?|#)/i,      // loans
     /unit\s+(?:number|no\.?|#)/i,      // HOA
   ]);
-  // A bill's own serial ("Bill number 1949585", "Statement #") is not the
+  // A bill's own serial ("Bill number 1234567", "Statement #") is not the
   // account. A Tyler "Bill Detail" prints no account number at all, and the
   // bare-digits fallback below used to take the bill number for one — then
-  // every re-import was refused as "a bill for account ending 9585".
+  // every re-import was refused as "a bill for account ending 1234".
   const billSerials = new Set<string>();
   for (const m of text.matchAll(/(?:bill|statement|document|receipt)\s+(?:number|no\.?|#)\s*:?\s*(\d{5,20})/gi)) billSerials.add(m[1]);
   if (accountNumber && billSerials.has(accountNumber.replace(/\D/g, ''))) accountNumber = null;
@@ -1523,7 +1523,7 @@ function billTail(acct: string | null | undefined): string | null {
 /**
  * Whether an account's number on file ends with the digits a bill shows.
  * Some providers print the digits before a final check digit: SDG&E's email
- * says "Account Ending: 6670" for account …6670 3. Either reading counts.
+ * says "Account Ending: 5678" for account …5678 3. Either reading counts.
  * Null when the account has no number on file to compare.
  */
 function tailMatches(a: { accountNumber: string | null; accountNumberEnc: string | null }, tail: string): boolean | null {
@@ -1723,16 +1723,16 @@ async function matchByNumberAndAddress(
     }
   }
 
-  // ── 1a. A masked number ("*******7055", "XXXX-7055") ─────────────────────
+  // ── 1a. A masked number ("*******4321", "XXXX-4321") ─────────────────────
   // Many statements print only the last digits. The asterisks never match a
   // stored number, so the bill fell through to address + provider, which
-  // filed a Dignity statement for ****7055 to the other Dignity account at
-  // the same address, ****6749. The visible tail identifies the account when
+  // filed a statement for ****4321 to the same company's other account at
+  // the same address, ****8765. The visible tail identifies the account when
   // exactly one account ends with it.
   const tail = billTail(extracted.accountNumber);
-  // Only the last digits are printed: masked ("*******7055", "XXXXX1102"),
-  // or a short number on its own ("Account Ending: 6664"). A bare 6664 was
-  // not treated as a tail, so SDG&E's Ridgeview email fell through to a
+  // Only the last digits are printed: masked ("*******4321", "XXXXX8765"),
+  // or a short number on its own ("Account Ending: 2468"). A bare 2468 was
+  // not treated as a tail, so an SDG&E email fell through to a
   // weaker rule and was filed to the 1200 Elm Grove Ln account.
   const onlyTail = /[*•●]|x{2,}|ending/i.test(extracted.accountNumber ?? '') || (extracted.accountNumber ?? '').replace(/\D/g, '').length <= 6;
   if (tail && onlyTail) {

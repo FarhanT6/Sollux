@@ -77,8 +77,8 @@ export async function applyPaymentToPlan(paymentId: string): Promise<number> {
  * account is a payment on that contract, so the loan's balance comes down
  * by it — the whole amount, since these contracts are billed as flat
  * installments — less what the payment spent on the bill's fees: a late fee
- * is the lender's charge, not repayment (Capital Premium Financing's $127.48
- * was the $121.41 installment and a $6.07 late fee, and all of it came off
+ * is the lender's charge, not repayment (a premium finance company's $105.00
+ * was the $100.00 installment and a $5.00 late fee, and all of it came off
  * the balance). Kept on the payment so an edit or deletion puts it back.
  */
 export async function applyPaymentToLoan(paymentId: string): Promise<number> {

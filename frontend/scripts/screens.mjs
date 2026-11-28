@@ -110,12 +110,12 @@ if (!only.length || process.env.FLOWS) {
   };
   const expectPath = async (re) => { await page.waitForURL(u => re.test(u.pathname + u.search), { timeout: 5000 }); };
   await page.goto(`${base}/dashboard`, { waitUntil: 'networkidle' });
-  await step('tab bar → Utilities', async () => { await page.getByRole('link', { name: 'Utilities' }).last().click(); await expectPath(/^\/properties$/); });
+  await step('tab bar → Bills', async () => { await page.getByRole('link', { name: 'Bills' }).last().click(); await expectPath(/^\/properties$/); });
   await step('utility row → account page', async () => { await page.locator('a.ios-row').first().click(); await expectPath(/^\/properties\/[^/]+\/utilities\/[^/]+$/); });
-  await step('browser back → Utilities', async () => { await page.goBack(); await expectPath(/^\/properties$/); await page.locator('.ios-largetitle h1', { hasText: 'Utilities' }).waitFor(); });
+  await step('browser back → Bills', async () => { await page.goBack(); await expectPath(/^\/properties$/); await page.locator('.ios-largetitle h1', { hasText: 'Bills' }).waitFor(); });
   await step('account: Back is named for where you came from', async () => {
     await page.locator('a.ios-row').first().click(); await expectPath(/\/utilities\//);
-    await page.getByRole('button', { name: 'Utilities' }).waitFor();
+    await page.getByRole('button', { name: 'Bills' }).waitFor();
   });
   await step('account: a bill opens its sheet', async () => {
     await page.locator('button.ios-row', { hasText: /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w* 20\d\d/ }).first().click();
@@ -143,20 +143,20 @@ if (!only.length || process.env.FLOWS) {
     await page.locator('.ios-sheet').getByRole('button', { name: 'Cancel' }).click();
     await page.locator('.ios-sheet').waitFor({ state: 'detached' });
   });
-  await step('account: Back returns to Utilities', async () => {
-    await page.getByRole('button', { name: 'Utilities' }).click(); await expectPath(/^\/properties$/);
+  await step('account: Back returns to Bills', async () => {
+    await page.getByRole('button', { name: 'Bills' }).click(); await expectPath(/^\/properties$/);
   });
   await step('deep link to a page: Back goes to its parent', async () => {
-    await page.goto(`${base}/tenants`, { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: 'More' }).click(); await expectPath(/^\/more$/);
+    await page.goto(`${base}/insights`, { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'More', exact: true }).first().click(); await expectPath(/^\/more$/);
   });
   await step('Finances index → section → back', async () => {
-    await page.getByRole('link', { name: 'Finances' }).last().click(); await expectPath(/^\/finances$/);
+    await page.getByRole('link', { name: 'Money' }).last().click(); await expectPath(/^\/finances$/);
     await page.locator('a.ios-row', { has: page.locator('.ios-row-title', { hasText: /^Loans$/ }) }).first().click(); await expectPath(/tab=loans/);
     await page.getByRole('button', { name: 'Finances' }).click(); await expectPath(/^\/finances$/);
   });
   await step('Payments row opens a sheet, Done closes it', async () => {
-    await page.getByRole('link', { name: 'Payments' }).last().click(); await expectPath(/^\/payments$/);
+    await page.goto(`${base}/payments`, { waitUntil: 'networkidle' }); await expectPath(/^\/payments$/);
     await page.locator('button.ios-row').first().click();
     await page.locator('.ios-sheet').waitFor({ state: 'visible' });
     await page.getByRole('button', { name: 'Done' }).click();
@@ -166,8 +166,8 @@ if (!only.length || process.env.FLOWS) {
     await page.getByRole('link', { name: 'More' }).last().click(); await expectPath(/^\/more$/);
     await page.locator('a.ios-row', { hasText: 'Insights' }).click(); await expectPath(/^\/insights$/);
   });
-  await step('Scan → Library segment', async () => {
-    await page.getByRole('link', { name: 'Scan' }).last().click(); await expectPath(/^\/scan/);
+  await step('Add → Library segment', async () => {
+    await page.getByRole('link', { name: 'Add' }).last().click(); await expectPath(/^\/scan/);
     await page.getByRole('tab', { name: 'Library' }).click(); await expectPath(/tab=library/);
   });
   await step('property: section opens, Back names the property', async () => {

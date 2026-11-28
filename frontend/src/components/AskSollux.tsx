@@ -114,7 +114,7 @@ export default function AskSollux() {
           <input type="file" accept="application/pdf,image/png,image/jpeg,image/webp" multiple className="hidden" disabled={uploading} onChange={e => { void attach(e.target.files); e.target.value = ''; }} />
         </label>
         <input ref={inputRef} value={q} onChange={e => setQ(e.target.value)}
-          placeholder={turns.length ? 'Ask a follow-up, or say "log it"…' : "e.g. Log Matthew Connolly's $1,950 Zelle from today for September"}
+          placeholder={turns.length ? 'Ask a follow-up, or say "log it"…' : "e.g. Log Jordan Sample's $1,850 Zelle from today for September"}
           className="flex-1 rounded-lg px-3 py-2 text-sm text-white bg-white/5 border border-white/10 focus:border-amber-500/50 outline-none placeholder-gray-600" />
         <button type="submit" disabled={busy || uploading || (!q.trim() && !pending.length)} className="btn btn-primary text-xs px-5 flex-shrink-0">{busy ? 'Thinking…' : 'Ask'}</button>
       </form>
