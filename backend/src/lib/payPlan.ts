@@ -136,7 +136,7 @@ const METHOD_WORDS: Record<string, string> = {
   AUTOPAY: 'autopay', ONLINE: 'pay online', CHECK: 'mail a check', ZELLE: 'Zelle', BANK_DEPOSIT: "deposit to the lender's account",
   CASH: 'cash', WIRE: 'wire', DEDUCTED: 'deducted by the broker', OTHER: 'other',
 };
-/** "Mail a check to 6408 Crestview Lane … · Deposit to their Chase ••7058" — from the loan's payment details. */
+/** "Mail a check to 1200 Elm Grove Ln … · Deposit to their bank ••1234" — from the loan's payment details. */
 export function howToPay(l: { paymentMethods?: string[]; paymentInstructions?: string | null; mailingAddress?: string | null; payeeBankName?: string | null; payeeAccountLast4?: string | null }): string | null {
   const parts: string[] = [];
   const methods = (l.paymentMethods ?? []).map(m => METHOD_WORDS[m] ?? m.toLowerCase());

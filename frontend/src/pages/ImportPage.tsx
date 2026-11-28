@@ -2504,7 +2504,7 @@ export default function ImportPage() {
     setProgress('');
     setResult(totals);
 
-    // A bill the server refused ("this bill is for account ending 1921…") stays
+    // A bill the server refused ("this bill is for account ending 1234…") stays
     // on screen with its reason, so fixing it is one change and Confirm —
     // not a fresh upload and a second read.
     const refused = ready.filter(b => !failed.includes(b) && totals.errors.some(e => e.startsWith(`${b.filename}:`)));

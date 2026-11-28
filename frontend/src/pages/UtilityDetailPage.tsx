@@ -1119,8 +1119,8 @@ export default function UtilityDetailPage() {
     : null;
   // This bill's own charge when the older bills are settled: fees included —
   // a late fee is this bill's and still owed. Using the charge without its
-  // fees showed Capital Premium Financing's $645.77 installment (615.02 +
-  // 30.75 late fee) as a $615.02 balance.
+  // fees showed a premium finance company's $315.00 installment (300.00 +
+  // 15.00 late fee) as a $300.00 balance.
   const latestChargesExclFees = latestStmt?.amountDue != null ? Number((Number(latestStmt.amountDue) - deferredOf(latestStmt)).toFixed(2)) : null;
   const latestOwed = (() => {
     const raw = openBalanceOf(latestStmt);

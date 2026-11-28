@@ -1140,7 +1140,7 @@ function SharedAccessCard() {
             <input value={email} onChange={e => setEmail(e.target.value)} placeholder="their@email.com"
               className="bg-white/5 border border-white/10 rounded-lg px-3 py-1.5 text-sm text-gray-200 flex-1 min-w-48" />
             <span className="text-xs text-gray-600">or</span>
-            <input value={phone} onChange={e => setPhone(e.target.value)} placeholder="760-672-7717"
+            <input value={phone} onChange={e => setPhone(e.target.value)} placeholder="555-010-2200"
               className="bg-white/5 border border-white/10 rounded-lg px-3 py-1.5 text-sm text-gray-200 w-40" />
             <button onClick={add} disabled={busy || (!email.trim() && !phone.trim())}
               className="btn btn-primary text-xs disabled:opacity-40">{busy ? 'Adding…' : 'Add person'}</button>

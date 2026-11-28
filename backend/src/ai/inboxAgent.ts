@@ -50,7 +50,7 @@ const PAYMENT_CONFIRMATION = /thank you for (your )?payment|payment (received|co
 // is on the provider's site and the email carries no amount. Nothing to read,
 // but worth showing, since that bill is not in Sollux until it is fetched.
 const BILL_POSTED = /\bnew (bill|statement|invoice)|\b(bill|e-?statement|statement|invoice)s?\b[^.!?\n]{0,40}?\b(ready|available|posted|here)\b|(view|pay) your bill online/i;
-// "Balance $394.40", "account# XXXXX1102" (T-Mobile) and "AutoPay is scheduled"
+// "Balance $394.40", "account# XXXXX8765" (T-Mobile) and "AutoPay is scheduled"
 // are bill wording too; without them T-Mobile's bill email was skipped.
 const BILL_WORDS = /amount due|total due|balance due|new balance|\bbalance\b|statement date|billing period|service period|billing cycle|due date|invoice|premium|past due|minimum payment|autopay is scheduled|account\s*(number|no|#)/i;
 const MONEY = /\$\s?\d[\d,]*\.\d{2}/;
@@ -335,7 +335,7 @@ export async function runInboxAgent(userId: string, opts: { tokenId?: string } =
             return out.join('\n');
           };
 
-          // "JACOB ADAMS sent you $4,452.00": a tenant's payment, before the
+          // "JORDAN SAMPLE sent you $1,850.00": a tenant's payment, before the
           // receipt rule below (a bank's "Zelle payment received" is not a bill
           // receipt). Goes to Finances -> Incoming, logged when the tenant is certain.
           if (P2P_HINT.test(subject) || P2P_SENDER.test(from) || (WALLET_SENDER.test(from) && WITHDRAW_HINT.test(subject))) {

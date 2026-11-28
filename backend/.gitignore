@@ -1,1 +1,3 @@
 .dev-encryption-key
+# The local dev stack keeps uploaded and demo files here (scripts/dev/s3Stub.cjs)
+.dev-files/
