@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { demoLoginAllowed } from './demo';
 import { z } from 'zod';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
@@ -16,9 +17,10 @@ function normalizePhone(p?: string | null): string | null {
 // The optional modules this account uses (lib/modules.ts). Members see the owner's.
 router.get('/modules', async (req, res, next) => {
   try {
-    const u = await db.user.findUnique({ where: { id: req.dbUserId! }, select: { modulesJson: true, hiddenNavJson: true } });
+    const u = await db.user.findUnique({ where: { id: req.dbUserId! }, select: { modulesJson: true, hiddenNavJson: true, isDemo: true, email: true } });
     const hidden = Array.isArray(u?.hiddenNavJson) ? (u!.hiddenNavJson as unknown[]).filter((x): x is string => typeof x === 'string') : [];
-    res.json({ modules: modulesOf(u ?? {}), hidden, isAdmin: !!req.isPlatformAdmin, isOwner: !!req.isAccountOwner });
+    // isDemo: the demo portfolio (src/demo) — the app shows a banner; demoLogin: this login may load it (routes/demo.ts).
+    res.json({ modules: modulesOf(u ?? {}), hidden, isAdmin: !!req.isPlatformAdmin, isOwner: !!req.isAccountOwner, isDemo: !!u?.isDemo, demoLogin: !!u && demoLoginAllowed(u.email) });
   } catch (err) { next(err); }
 });
 

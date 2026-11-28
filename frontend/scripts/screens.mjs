@@ -118,7 +118,10 @@ if (!only.length || process.env.FLOWS) {
     await page.getByRole('button', { name: 'Bills' }).waitFor();
   });
   await step('account: a bill opens its sheet', async () => {
-    await page.locator('button.ios-row', { hasText: /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w* 20\d\d/ }).first().click();
+    // A bill already issued (a scheduled installment's sheet has no Mark as paid).
+    const bill = page.locator('button.ios-row', { hasText: /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w* 20\d\d/ }).filter({ hasText: /(Paid|Due|Overdue|Part paid) ·/ }).first();
+    await bill.evaluate(el => el.scrollIntoView({ block: 'center' }));   // clear of the tab bar
+    await bill.click();
     await page.locator('.ios-sheet').getByRole('button', { name: /Mark as (paid|unpaid)/ }).waitFor();
     await page.getByRole('button', { name: 'Done' }).click();
     await page.locator('.ios-sheet').waitFor({ state: 'detached' });
@@ -231,7 +234,7 @@ if (!only.length || process.env.FLOWS) {
       await tp.goto(`${base}/dashboard`).catch(() => {});
       for (let i = 0; i < 40 && new URL(tp.url()).pathname !== '/portal'; i++) await tp.waitForTimeout(200);
       if (new URL(tp.url()).pathname !== '/portal') throw new Error(`stayed on ${tp.url()}`);
-      await tp.getByText('Your landlord').waitFor();
+      await tp.getByText(/^Your landlord:/).waitFor();
       await tp.screenshot({ path: join(outDir, 'portal-home.png') });
     });
     await tstep('tenant: Repairs → New request form', async () => {

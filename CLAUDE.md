@@ -134,8 +134,11 @@ Common providers for the owners Sollux serves — prioritize these when improvin
 - FPL, Brevard County Water, Vista Irrigation District
 - Service Finance (solar), Bamboo Insurance, Safeco, Keystone HOA
 
-Work and test against the demo portfolio (`backend/scripts/dev/demo.ts`, `npm run seed:dev`; a hosted account with
-`scripts/seed-demo-account.ts`; `docs/DEMO.md`): an invented operation covering every page. Add to it when a feature needs data it lacks.
+Work and test against the demo portfolio (`backend/src/demo/portfolio.ts`; locally `npm run seed:dev`; the team's shared dev
+login loads it in Settings → Account → Demo data when its email is in `DEMO_LOGINS`, `routes/demo.ts`; `docs/DEMO.md`): an invented
+operation covering every page, with every situation Sollux handles staged in `src/demo/scenarios.ts` (each with where to see it).
+When you fix a problem or build a feature, add its situation there. A demo account (`users.isDemo`) is never fetched from a real
+website or county site (portal agent, fetch scheduler, tax lookups refuse it), and the bookkeeper and the auditor's report skip it.
 Never write a real owner's or tenant's details (names, addresses, account numbers, phone numbers, email
 addresses, amounts tied to a person) into the repository — code, comments, tests, docs or issues. Use made-up
 examples ("1200 Elm Grove Ln", "account 123456-654321").

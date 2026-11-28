@@ -14,16 +14,17 @@ export const MODULE_INFO: { key: ModuleKey; title: string; body: string }[] = [
   { key: 'personal', title: 'Personal & vault', body: 'Personal finances, credit cards and the encrypted vault.' },
 ];
 
-interface State { modules: Set<ModuleKey>; hidden: Set<string>; isAdmin: boolean; isOwner: boolean; loaded: boolean }
+/** isDemo: the demo portfolio (invented data, backend src/demo); demoLogin: this login may load it (DEMO_LOGINS). */
+interface State { modules: Set<ModuleKey>; hidden: Set<string>; isAdmin: boolean; isOwner: boolean; isDemo: boolean; demoLogin: boolean; loaded: boolean }
 // Until it loads, everything shows: nothing a user relies on flickers away.
-let state: State = { modules: new Set(['operations', 'books', 'personal']), hidden: new Set(), isAdmin: false, isOwner: false, loaded: false };
+let state: State = { modules: new Set(['operations', 'books', 'personal']), hidden: new Set(), isAdmin: false, isOwner: false, isDemo: false, demoLogin: false, loaded: false };
 const listeners = new Set<(s: State) => void>();
 let loading: Promise<void> | null = null;
 const publish = (s: State) => { state = s; listeners.forEach(l => l(s)); };
 
 function load(): Promise<void> {
-  loading ??= api.get<{ modules: ModuleKey[]; hidden?: string[]; isAdmin: boolean; isOwner: boolean }>('/account/modules')
-    .then(r => publish({ modules: new Set(r.data.modules), hidden: new Set(r.data.hidden ?? []), isAdmin: r.data.isAdmin, isOwner: r.data.isOwner, loaded: true }))
+  loading ??= api.get<{ modules: ModuleKey[]; hidden?: string[]; isAdmin: boolean; isOwner: boolean; isDemo?: boolean; demoLogin?: boolean }>('/account/modules')
+    .then(r => publish({ modules: new Set(r.data.modules), hidden: new Set(r.data.hidden ?? []), isAdmin: r.data.isAdmin, isOwner: r.data.isOwner, isDemo: !!r.data.isDemo, demoLogin: !!r.data.demoLogin, loaded: true }))
     .catch(() => publish({ ...state, loaded: true }));
   return loading;
 }

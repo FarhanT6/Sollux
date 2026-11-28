@@ -39,7 +39,8 @@ router.get('/report', async (req, res, next) => {
     // Only the admin's own accounts (lib/plans.ts isPlatformAdmin): the
     // report becomes GitHub issues, and a customer's bills, accounts and
     // errors never leave the app.
-    const owners = await db.user.findMany({ where: { ownerUserId: null }, select: { id: true, email: true, subscriptionTier: true } });
+    // Never the demo portfolio (src/demo): its problems are staged on purpose.
+    const owners = await db.user.findMany({ where: { ownerUserId: null, isDemo: false }, select: { id: true, email: true, subscriptionTier: true } });
     const adminIds = owners.filter(isPlatformAdmin).map(u => u.id);
     const mineAcct = { property: { userId: { in: adminIds } } };
     const num = (v: unknown) => (v == null ? null : Number(v));

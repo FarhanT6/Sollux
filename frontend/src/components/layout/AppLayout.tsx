@@ -1,4 +1,4 @@
-import { Outlet, NavLink, useLocation } from 'react-router-dom';
+import { Outlet, NavLink, Link, useLocation } from 'react-router-dom';
 import { useUser, useClerk } from '@clerk/clerk-react';
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import { PhoneChromeContext, NavBar, phoneRoute, rememberEntry } from '../../ios';
@@ -108,7 +108,7 @@ export const TAB_BAR = ['/dashboard', '/properties', '/scan', '/tenants', '/fina
 export default function AppLayout() {
   const { user } = useUser();
   // Only the modules this account has turned on (lib/modules.ts).
-  const { shown } = useModules();
+  const { shown, isDemo } = useModules();
   const moduleOf = (to: string) => (NAV.find(x => x.to === to) as { module?: ModuleKey } | undefined)?.module;
   const nav = NAV.filter(n => shown(n.to, (n as { module?: ModuleKey }).module));
   const tabs = TAB_BAR.filter(to => shown(to, moduleOf(to)));
@@ -242,6 +242,11 @@ export default function AppLayout() {
           <PlanBanner />
           {/* A measured column on wide screens, as a reading page has. */}
           {/* A page's own file loading keeps the menu and frame on screen. */}
+          {isDemo && (
+            <div className="text-[11px] text-center py-1 px-3" style={{ background: 'rgba(245,166,35,0.12)', color: '#F5A623' }}>
+              Demo account — invented data. <Link to="/settings?tab=account" className="underline">What’s staged in it</Link>
+            </div>
+          )}
           <div className="app-page"><Suspense fallback={<PageLoading />}><Outlet /></Suspense></div>
           {/* Keep the last row clear of the tab bar on pages not yet on the iOS layer. */}
           {!ownHeader && <div className="md:hidden h-20" />}

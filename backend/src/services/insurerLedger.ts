@@ -179,26 +179,25 @@ export async function planLineUp(userId: string, accountId: string, read: Ledger
     .map(s => ({ statementId: s.id, statementDate: dayOf(s.statementDate), amountDue: s.amountDue != null ? Number(s.amountDue) : null, payments: s._count.payments }));
 
   // Each payment the records show, matched to one on file: the same amount within five weeks (a
-  // payment logged under the day it posted, or the bill's date), else the same few days with an
+  // payment logged under the day it posted, or the bill's date), or the same few days with an
   // amount near it (logged at the invoice's figure, $249.90 for a $234.90 payment). A match takes
   // the records' date and amount; what it had above the records' is kept as a processing fee on it
   // (money out that never reduced the bill), so the money paid stays as it was.
-  // Closest pairs first across all of them, so one payment logged late is not taken by an earlier one.
+  // One pass, closest dates first (the same amount winning a tie): a payment logged the same day at
+  // the invoice's figure is that payment, not a same-amount one logged twice a month later.
   const takenPay = new Set<string>();
   const hits = new Map<number, typeof payments[number]>();
-  const pairUp = (fits: (x: LedgerRead['payments'][number], p: typeof payments[number]) => boolean) => {
-    const pairs: { k: number; p: typeof payments[number]; gap: number }[] = [];
-    for (const [k, x] of read.payments.entries()) {
-      if (hits.has(k)) continue;
-      for (const p of payments) if (!takenPay.has(p.id) && fits(x, p)) pairs.push({ k, p, gap: Math.abs(p.paymentDate.getTime() - at(x.date).getTime()) });
+  const pairs: { k: number; p: typeof payments[number]; gap: number; off: number }[] = [];
+  for (const [k, x] of read.payments.entries()) {
+    for (const p of payments) {
+      const gap = Math.abs(p.paymentDate.getTime() - at(x.date).getTime()), off = Math.abs(Number(p.amount) - x.amount);
+      if ((off <= 0.01 && gap <= 35 * DAY) || (gap <= 3 * DAY && off <= Math.max(20, x.amount * 0.1))) pairs.push({ k, p, gap: Math.round(gap / DAY), off });
     }
-    for (const { k, p } of pairs.sort((a, b) => a.gap - b.gap)) {
-      if (hits.has(k) || takenPay.has(p.id)) continue;
-      hits.set(k, p); takenPay.add(p.id);
-    }
-  };
-  pairUp((x, p) => Math.abs(Number(p.amount) - x.amount) <= 0.01 && Math.abs(p.paymentDate.getTime() - at(x.date).getTime()) <= 35 * DAY);
-  pairUp((x, p) => Math.abs(p.paymentDate.getTime() - at(x.date).getTime()) <= 3 * DAY && Math.abs(Number(p.amount) - x.amount) <= Math.max(20, x.amount * 0.1));
+  }
+  for (const { k, p } of pairs.sort((a, b) => a.gap - b.gap || a.off - b.off)) {
+    if (hits.has(k) || takenPay.has(p.id)) continue;
+    hits.set(k, p); takenPay.add(p.id);
+  }
   const plannedPays = read.payments.map((x, k) => {
     const hit = hits.get(k);
     const differs = hit && (dayOf(hit.paymentDate) !== x.date || Math.abs(Number(hit.amount) - x.amount) > 0.005);

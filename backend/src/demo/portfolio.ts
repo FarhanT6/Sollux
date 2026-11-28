@@ -6,19 +6,20 @@
  * banks, lenders, insurers (but two), tenants, vendors and people are invented.
  *
  * Deterministic: the same seed gives the same portfolio, dated back from the day it runs, so the
- * newest bills are always the current month's. Used by scripts/dev/seed.ts (a local database) and
- * scripts/seed-demo-account.ts (one account in a hosted demo database).
+ * newest bills are always the current month's. On top of the everyday history, demo/scenarios.ts
+ * stages every problem Sollux has been built to handle, each listed (DEMO_SCENARIOS) with where to
+ * see it. Used by scripts/dev/seed.ts (a local database), scripts/seed-demo-account.ts and the
+ * in-app loader (routes/demo.ts: a hosted account, the team's shared dev login).
  *
  *   10 properties (one sold, one vacant, one lot) · 16 units · 17 leases, 27 tenants · 2 years of rent
- *   32 utility, insurance, HOA and solar-loan accounts · ~650 bills and ~620 payments over 2 years
+ *   38 utility, insurance, HOA and loan accounts · ~710 bills and ~670 payments over 2 years
  *   10 loans with their payment history · insurance, claims, property tax (one delinquent)
  *   banks, balances, bank lines, money in flight, cash/check/Venmo wallets · 3 credit cards
  *   expenses, other income, household members, legal, code compliance, repairs, insights, AI usage
  */
 import type { PrismaClient, Prisma } from '@prisma/client';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
-import * as fs from 'fs';
-import * as path from 'path';
+import { runScenarios, type DemoScenario } from './scenarios';
 
 const DAY = 86_400_000;
 type Db = PrismaClient;
@@ -55,8 +56,8 @@ export interface DemoOptions {
   today?: Date;
   /** Months of history (default 24). */
   months?: number;
-  /** Where the sample PDFs go: the local dev stack's file folder (backend/.dev-files). null: no PDFs. */
-  filesRoot?: string | null;
+  /** Stores a sample PDF under its key (the local files folder, or the deployment's bucket). None: no PDFs. */
+  savePdf?: ((key: string, bytes: Uint8Array) => Promise<void>) | null;
   /** The seed for the generator (default 20261128): another number, another portfolio of the same shape. */
   seed?: number;
   /** The Clerk user id that signs in as a tenant (unit A's first tenant) — the local stack's "user_tenant_mock". */
@@ -69,7 +70,7 @@ export interface DemoOptions {
 export interface DemoSummary { [what: string]: number }
 
 /** Fills one owner's account with the demo portfolio. The account should be empty. */
-export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): Promise<DemoSummary> {
+export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): Promise<{ count: DemoSummary; scenarios: DemoScenario[] }> {
   rnd = mulberry32(opts.seed ?? 20261128);
   const now = opts.today ?? new Date();
   const TODAY = D(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
@@ -81,7 +82,7 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
 
   // ── Sample PDFs ────────────────────────────────────────────────────────────────────────────────
   async function writePdf(key: string, title: string, lines: [string, string][], note?: string): Promise<string | null> {
-    if (!opts.filesRoot) return null;
+    if (!opts.savePdf) return null;
     const doc = await PDFDocument.create();
     doc.setTitle(title); doc.setProducer('Sollux demo'); doc.setCreator('Sollux demo');
     const page = doc.addPage([612, 792]);
@@ -99,10 +100,7 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
       if (y < 60) break;
     }
     if (note) page.drawText(note, { x: 36, y: 40, size: 9, font, color: rgb(0.4, 0.4, 0.4) });
-    const bytes = await doc.save();
-    const file = path.join(opts.filesRoot, key);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, bytes);
+    await opts.savePdf(key, await doc.save());
     bump('pdfs');
     return key;
   }
@@ -154,6 +152,8 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
     p: { id: string }; unit: string; beds?: number; baths?: number; sqft?: number; people?: number; rent: number; start: Date; end?: Date;
     type?: 'FIXED_TERM' | 'MONTH_TO_MONTH'; status?: 'ACTIVE' | 'ENDED' | 'PENDING'; habit: Habit; deposit?: number; section8?: number;
     business?: string; raises?: [Date, number][]; lateFee?: number;
+    /** Rent logged in Sollux only for the last n months (records that start partway: Mark rent paid to date). */
+    loggedMonths?: number;
   }
   const units = new Map<string, string>();
   const leases: { id: string; spec: LeaseSpec; tenants: { id: string; fullName: string }[]; arrears: number; payments: { id: string; amount: number; paidDate: Date; method: string; periodDate: Date }[] }[] = [];
@@ -211,6 +211,7 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
     const { spec } = entry;
     const last = spec.end && spec.end < TODAY ? firstOf(spec.end) : firstOf(TODAY);
     let period = firstOf(spec.start > START ? spec.start : START);
+    if (spec.loggedMonths) { const from = addMonths(firstOf(TODAY), -(spec.loggedMonths - 1)); if (from > period) period = from; }
     if (spec.status === 'PENDING') return;
     let behind = 0;
     while (period <= last) {
@@ -273,7 +274,7 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
   await lease({ p: elcentro, unit: 'Unit 1', beds: 2, baths: 1, sqft: 820, rent: 1_350, start: D(y - 3, 4, 1), habit: 'cash' });
   await lease({ p: elcentro, unit: 'Unit 2', beds: 2, baths: 1, sqft: 820, rent: 1_250, start: D(y - 3, 1, 1), end: D(y, 2, 31), status: 'ENDED', habit: 'ontime' });
   await lease({ p: elcentro, unit: 'Unit 2', beds: 2, baths: 1, sqft: 820, rent: 1_325, start: D(y, 4, 1), habit: 'ontime' });
-  await lease({ p: elcentro, unit: 'Unit 3', beds: 1, baths: 1, sqft: 640, rent: 1_195, start: D(y - 4, 7, 1), habit: 'check' });
+  await lease({ p: elcentro, unit: 'Unit 3', beds: 1, baths: 1, sqft: 640, rent: 1_195, start: D(y - 4, 7, 1), habit: 'check', loggedMonths: 6 });
   await lease({ p: brawley, unit: 'House', beds: 2, baths: 1, sqft: 900, rent: 1_150, start: D(y - 3, 11, 1), end: addMonths(firstOf(TODAY), -2), status: 'ENDED', habit: 'cash' });
   const heron = await lease({ p: palmbay, unit: 'House', beds: 3, baths: 2, sqft: 1_510, people: 2, rent: 2_190, start: D(y - 1, 6, 1), end: D(y + 1, 5, 30), type: 'FIXED_TERM', habit: 'ontime' });
   await db.scheduledRentIncrease.create({ data: { leaseId: heron.id, effectiveDate: D(y + 1, 6, 1), percent: 3.5, note: 'Renewal increase in the lease' } });
@@ -291,9 +292,23 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
   interface AcctSpec {
     p: { id: string; address: string; city: string; state: string; zip: string }; unitId?: string; provider: string; slug: string;
     category: 'ELECTRIC' | 'GAS' | 'WATER' | 'SEWER' | 'TRASH' | 'INTERNET' | 'PHONE' | 'HOA' | 'LOAN' | 'INSURANCE' | 'SOLAR';
+    /** base: the monthly rate — a bimonthly, quarterly or annual bill is that many months of it. */
     cadence?: 'MONTHLY' | 'BIMONTHLY' | 'QUARTERLY' | 'ANNUAL'; base: number; season?: 'summer' | 'winter' | 'flat'; day: number; dueAfter?: number;
     habit: Habit2; source: 'portal' | 'email' | 'pdf_import'; personal?: boolean; memberId?: string; lateFee?: number; serviceLabel?: string;
     from?: Date; inactive?: boolean; loginUrl?: string; escrowLoanId?: string;
+    /** Yearly growth of the bills (a rising bill, an insurance premium up). */
+    growth?: number;
+    /** Payments before this date were made but never logged in Sollux (records start partway: Catch up). */
+    logFrom?: Date;
+    /** The newest bill has not come in yet (Statements by month: expected, not here). */
+    stopEarly?: boolean;
+    /** An unpaid balance comes back on the next bill this much bigger, the fee not listed (City of Imperial's 10%). */
+    fold?: number;
+    /** Paid by card with a processing fee on top of each payment. */
+    cardFee?: number;
+    /** A portal that shows each bill as a page, saved in place of a PDF it never gives (Tyler self service). */
+    pagesOnly?: boolean;
+    lookupCustomerId?: string; lookupName?: string; lookupZip?: string; accountNumber?: string; unitLabel?: string;
   }
   const SPLITS: Record<string, [string, number][]> = {
     ELECTRIC: [['Electric delivery charges', 0.57], ['Electric generation charges', 0.35], ['Taxes and fees', 0.08]],
@@ -321,13 +336,13 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
   const outLines: { accountId: string; statementId: string; amount: number; date: Date; name: string; propertyId: string }[] = [];
 
   async function utility(s: AcctSpec) {
-    const number = s.category === 'LOAN' ? `SF${digits(8)}` : s.category === 'INSURANCE' ? `PF-${digits(7)}` : `${digits(4)} ${digits(3)} ${digits(3)}`;
+    const number = s.accountNumber ?? (s.category === 'LOAN' ? `SF${digits(8)}` : s.category === 'INSURANCE' ? `PF-${digits(7)}` : `${digits(4)} ${digits(3)} ${digits(3)}`);
     const acct = await db.utilityAccount.create({ data: {
       propertyId: s.p.id, providerName: s.provider, providerSlug: s.slug, category: s.category, accountNumber: number, unitId: s.unitId ?? null,
       serviceLabel: s.serviceLabel ?? null, billingCadence: s.cadence ?? 'MONTHLY', isPersonal: !!s.personal, memberId: s.memberId ?? null,
       isActive: !s.inactive, lateFeeFixed: s.lateFee ?? null, graceDays: s.lateFee ? 0 : null, hasTrueUp: s.habit === 'nem',
       trueUpDate: s.habit === 'nem' ? D(TODAY.getUTCMonth() >= 3 ? y + 1 : y, 3, 18) : null, loginUrl: s.loginUrl ?? null,
-      escrowLoanId: s.escrowLoanId ?? null,
+      escrowLoanId: s.escrowLoanId ?? null, lookupCustomerId: s.lookupCustomerId ?? null, lookupName: s.lookupName ?? null, lookupZip: s.lookupZip ?? null,
       lastSyncedAt: s.source === 'portal' ? addDays(TODAY, -int(0, 3)) : null, lastSyncStatus: s.source === 'portal' ? 'SUCCESS' : null,
     } });
     bump('utilityAccounts');
@@ -340,10 +355,12 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
     let carry = 0, lateFeeNext = 0, deferredTotal = 0, i = 0;
     const lastBills: string[] = [];
     while (at <= TODAY && !(s.inactive && at > addMonths(TODAY, -3))) {
+      if (s.stopEarly && addDays(at, 30 * months) > TODAY) break;
       const due = addDays(at, s.dueAfter ?? 21);
       const periodStart = D(at.getUTCFullYear(), at.getUTCMonth() - months, at.getUTCDate() - 3);
       const flat = s.season === 'flat' || s.category === 'INTERNET' || s.category === 'PHONE' || s.category === 'HOA' || s.category === 'LOAN' || s.category === 'INSURANCE';
-      let charge = r2(s.base * seasonOf(s, at) * (flat ? 1 : between(0.88, 1.12)) * months);
+      const grown = s.growth ? Math.pow(s.growth, (at.getTime() - START.getTime()) / (365 * DAY)) : 1;
+      let charge = r2(s.base * grown * seasonOf(s, at) * (flat ? 1 : between(0.88, 1.12)) * months);
       const lines: Record<string, number> = {};
       for (const [label, share] of SPLITS[s.category] ?? [['Charges', 1]]) lines[label] = r2(charge * share);
       let deferred: number | null = null, notes: string | null = null;
@@ -365,7 +382,7 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
       const key = `${userId}/${s.p.id}/${acct.id}/${ym(at)}/statement.pdf`;
       const newest = addDays(at, 30 * months) > TODAY;
       const raw = {
-        source: s.source, demo: true, chargeBreakdown: lines, statedTotalDue: balance, previousBalance: carry, currentCharges: amountDue,
+        source: s.source, demo: true, ...(s.pagesOnly ? { pageSaved: true, pdfToCome: false } : {}), chargeBreakdown: lines, statedTotalDue: balance, previousBalance: carry, currentCharges: amountDue,
         accountNumber: number, serviceAddress: `${s.p.address}, ${s.p.city}, ${s.p.state} ${s.p.zip}`,
       };
       const st = await db.statement.create({ data: {
@@ -409,18 +426,21 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
       let paidBefore = 0;
       for (const p of pays) {
         if (p.date > TODAY) continue;
-        const method = payMethod(s.habit);
+        const method = s.cardFee ? 'CARD' : payMethod(s.habit);
+        if (s.logFrom && p.date < s.logFrom) { if (p.date < nextStatement) paidBefore += p.amount; continue; }
         const bank = s.personal || s.p.id === home.id ? (s.memberId === mom.id ? momChk : personalChk) : operating;
         const pay = await db.payment.create({ data: {
           utilityAccountId: acct.id, statementId: st.id, amount: p.amount, paymentDate: p.date, paymentMethod: method, status: 'PAID',
           bankAccountId: method === 'CARD' ? null : bank.id, confirmationNumber: chance(0.6) ? `C${digits(9)}` : null, ...(p.extra ?? {}),
+          ...(s.cardFee ? { feeAmount: s.cardFee, notes: 'Paid by card on the city website (convenience fee)' } : {}),
         } });
         bump('payments');
         if (p.date < nextStatement) paidBefore += p.amount;
         if (method !== 'CARD' && bank === operating && p.date > addDays(TODAY, -75)) outLines.push({ accountId: acct.id, statementId: st.id, amount: p.amount, date: p.date, name: `${s.provider.toUpperCase()} ${method === 'AUTOPAY' ? 'AUTOPAY' : 'BILL PAY'} ${digits(6)}`, propertyId: s.p.id });
         void pay;
       }
-      carry = r2(Math.max(0, payable - paidBefore));
+      const left = r2(Math.max(0, payable - paidBefore));
+      carry = left > 0.005 && s.fold ? r2(left * (1 + s.fold)) : left;
       at = D(at.getUTCFullYear(), at.getUTCMonth() + months, s.day);
       i++;
     }
@@ -431,8 +451,8 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
   const seaWater = await utility({ p: sea, provider: 'City of Oceanside', slug: 'city-oceanside', category: 'WATER', cadence: 'BIMONTHLY', base: 205, season: 'summer', day: 6, habit: 'ontime', source: 'portal' });
   const seaTrash = await utility({ p: sea, provider: 'Waste Management', slug: 'wm', category: 'TRASH', base: 168.4, season: 'flat', day: 11, habit: 'autopay', source: 'portal' });
   await utility({ p: sea, provider: 'SDG&E', slug: 'sdge', category: 'ELECTRIC', base: 74, season: 'summer', day: 19, habit: 'autopay', source: 'portal', serviceLabel: 'House meter (common areas)' });
-  await utility({ p: sea, provider: 'SoCalGas', slug: 'socal-gas', category: 'GAS', base: 96, season: 'winter', day: 23, habit: 'ontime', source: 'email' });
-  await utility({ p: st, provider: 'SDG&E', slug: 'sdge', category: 'ELECTRIC', base: 238, season: 'summer', day: 14, habit: 'late', lateFee: 18.5, source: 'portal', serviceLabel: 'Suite 100' });
+  await utility({ p: sea, provider: 'SoCalGas', slug: 'socal-gas', category: 'GAS', base: 96, season: 'winter', day: 23, habit: 'plan', source: 'email' });
+  await utility({ p: st, provider: 'SDG&E', slug: 'sdge', category: 'ELECTRIC', base: 205, season: 'summer', day: 14, habit: 'late', lateFee: 18.5, source: 'portal', serviceLabel: 'Suite 100', growth: 1.32 });
   await utility({ p: st, provider: 'SDG&E', slug: 'sdge', category: 'ELECTRIC', base: 41, season: 'summer', day: 14, habit: 'autopay', source: 'portal', serviceLabel: 'Apartments' });
   await utility({ p: st, provider: 'City of Oceanside', slug: 'city-oceanside', category: 'WATER', cadence: 'BIMONTHLY', base: 162, season: 'summer', day: 8, habit: 'ontime', source: 'portal' });
   await utility({ p: st, provider: 'Waste Management', slug: 'wm', category: 'TRASH', base: 211.75, season: 'flat', day: 11, habit: 'ontime', source: 'email' });
@@ -442,17 +462,19 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
   await utility({ p: hm, provider: 'Vista Irrigation District', slug: 'gmail-fallback', category: 'WATER', cadence: 'BIMONTHLY', base: 148, season: 'summer', day: 2, habit: 'ontime', source: 'email' });
   await utility({ p: hm, provider: 'Waste Management', slug: 'wm', category: 'TRASH', cadence: 'QUARTERLY', base: 52.3, season: 'flat', day: 1, habit: 'ontime', source: 'email' });
   await utility({ p: hm, provider: 'AT&T', slug: 'gmail-fallback', category: 'INTERNET', base: 80, season: 'flat', day: 9, habit: 'autopay', source: 'email' });
+  await utility({ p: hm, provider: 'Cox', slug: 'cox', category: 'INTERNET', base: 55, season: 'flat', day: 26, habit: 'autopay', source: 'email', serviceLabel: 'Second line, kept after a move (duplicate service)' });
   await utility({ p: hm, provider: 'T-Mobile', slug: 'gmail-fallback', category: 'PHONE', base: 186.4, season: 'flat', day: 16, habit: 'autopay', source: 'email', personal: true, serviceLabel: 'Family plan (4 lines)' });
   await utility({ p: hm, provider: 'AT&T Wireless', slug: 'gmail-fallback', category: 'PHONE', base: 62.18, season: 'flat', day: 12, habit: 'ontime', source: 'pdf_import', personal: true, memberId: mom.id, serviceLabel: "Rosa's phone" });
   await utility({ p: oc, provider: 'SDG&E', slug: 'sdge', category: 'ELECTRIC', base: 57, season: 'summer', day: 17, habit: 'ontime', source: 'portal', serviceLabel: 'ADU (owner-paid until it rents)' });
   await utility({ p: oc, provider: 'Vista Irrigation District', slug: 'gmail-fallback', category: 'WATER', cadence: 'BIMONTHLY', base: 236, season: 'summer', day: 2, habit: 'ontime', source: 'email' });
-  await utility({ p: oc, provider: 'Republic Services', slug: 'republic-services', category: 'TRASH', base: 97.6, season: 'flat', day: 20, habit: 'partial', source: 'portal' });
-  await utility({ p: im, provider: 'IID', slug: 'iid', category: 'ELECTRIC', base: 131, season: 'summer', day: 5, habit: 'ontime', source: 'portal' });
-  const impWater = await utility({ p: im, provider: 'City of Imperial', slug: 'gmail-fallback', category: 'WATER', base: 88.7, season: 'summer', day: 15, habit: 'behind', lateFee: 8.87, source: 'email' });
+  await utility({ p: oc, provider: 'Republic Services', slug: 'republic-services', category: 'TRASH', base: 97.6, season: 'flat', day: 20, habit: 'partial', source: 'portal', logFrom: addMonths(firstOf(TODAY), -9) });
+  await utility({ p: im, provider: 'IID', slug: 'iid', category: 'ELECTRIC', base: 131, season: 'summer', day: 5, habit: 'ontime', source: 'portal', stopEarly: true });
+  const impWater = await utility({ p: im, provider: 'City of Imperial', slug: 'gmail-fallback', category: 'WATER', base: 88.7, season: 'summer', day: 15, habit: 'behind', fold: 0.1, source: 'portal', lookupName: 'DRIFTWOOD HOLDINGS LLC', loginUrl: 'https://www.invoicecloud.com/portal/(S(demo))/2/customerlocator.aspx?bg=demo' });
   await utility({ p: ec, provider: 'IID', slug: 'iid', category: 'ELECTRIC', base: 64, season: 'summer', day: 7, habit: 'autopay', source: 'portal', serviceLabel: 'House meter' });
-  await utility({ p: ec, provider: 'City of El Centro', slug: 'gmail-fallback', category: 'WATER', base: 141.2, season: 'summer', day: 25, habit: 'plan', source: 'portal', loginUrl: 'https://example.munisselfservice.com/citizens/UtilityBilling' });
+  await utility({ p: ec, provider: 'City of El Centro', slug: 'gmail-fallback', category: 'WATER', base: 141.2, season: 'summer', day: 25, habit: 'ontime', source: 'portal', pagesOnly: true, lookupCustomerId: '004417', accountNumber: '12-3456-01', loginUrl: 'https://elcentroca-demo.munisselfservice.com/citizens/UtilityBilling/Default.aspx' });
   await utility({ p: br, provider: 'IID', slug: 'iid', category: 'ELECTRIC', base: 28, season: 'summer', day: 6, habit: 'ontime', source: 'portal', serviceLabel: 'Vacant — minimum service' });
-  await utility({ p: br, provider: 'City of Brawley', slug: 'city-brawley', category: 'WATER', base: 61.5, season: 'flat', day: 18, habit: 'late', lateFee: 6.15, source: 'portal' });
+  await utility({ p: br, provider: 'City of Brawley', slug: 'city-brawley', category: 'WATER', base: 61.5, season: 'flat', day: 18, habit: 'late', lateFee: 6.15, source: 'portal', cardFee: 2.95 });
+  await utility({ p: br, provider: 'AT&T', slug: 'gmail-fallback', category: 'INTERNET', base: 65, season: 'flat', day: 8, habit: 'autopay', source: 'email', serviceLabel: 'Left on after the tenant moved out' });
   await utility({ p: pb, provider: 'FPL', slug: 'fpl', category: 'ELECTRIC', base: 41, season: 'summer', day: 10, habit: 'autopay', source: 'portal', serviceLabel: 'Common/irrigation meter' });
   await utility({ p: pb, provider: 'Brevard County Water', slug: 'gmail-fallback', category: 'WATER', base: 58.9, season: 'flat', day: 21, habit: 'ontime', source: 'email' });
   await utility({ p: pb, provider: 'Keystone HOA', slug: 'gmail-fallback', category: 'HOA', cadence: 'QUARTERLY', base: 145, season: 'flat', day: 1, dueAfter: 30, habit: 'ontime', source: 'email' });
@@ -465,6 +487,8 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
     lender: string; amount: number; rate: number; term: number; origin: Date; escrow?: number; dueDay?: number; interestOnly?: boolean;
     balloonYears?: number; method?: string; personal?: boolean; memberId?: string; utilityAccountId?: string; bank?: { id: string };
     paymentUrl?: string; returnedMonthsAgo?: number;
+    /** Payments logged in Sollux only for the last n months (Mark mortgages paid to date). */
+    loggedMonths?: number; rateIndex?: string; rateMargin?: number;
   }
   const loans: { id: string; spec: LoanSpec; monthly: number }[] = [];
   async function loan(s: LoanSpec) {
@@ -476,7 +500,7 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
       monthlyPayment: r2(monthly + (s.escrow ?? 0)), escrowAmount: s.escrow ?? null, dueDay: s.dueDay ?? 1, gracePeriodDays: 15,
       balloonPaymentAmount: null, isPersonal: !!s.personal, memberId: s.memberId ?? null, isActive: true, utilityAccountId: s.utilityAccountId ?? null,
       payFromBankAccountId: (s.bank ?? operating).id, paymentType: s.interestOnly ? 'INTEREST_ONLY' : 'AMORTIZING', paymentUrl: s.paymentUrl ?? null,
-      rateType: s.type === 'HELOC' ? 'VARIABLE' : 'FIXED',
+      rateType: s.type === 'HELOC' ? 'VARIABLE' : 'FIXED', rateIndex: s.rateIndex ?? null, rateMargin: s.rateMargin ?? null,
     } });
     bump('loans');
     // The balance month by month from the start, and the payments of the window.
@@ -490,7 +514,8 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
       if (due >= START) {
         const late = chance(0.06);
         const date = addDays(due, late ? int(16, 22) : int(-4, 3));
-        if (date <= TODAY) {
+        const unlogged = s.loggedMonths != null && due < addMonths(firstOf(TODAY), -(s.loggedMonths - 1));
+        if (date <= TODAY && !unlogged) {
           const amount = r2(monthly + (s.escrow ?? 0) + (late ? 45 : 0));
           const returned = s.returnedMonthsAgo != null && ym(due) === ym(addMonths(firstOf(TODAY), -s.returnedMonthsAgo));
           if (returned) {
@@ -515,10 +540,10 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
   const seaLoan = await loan({ p: seaview, type: 'MORTGAGE', lender: 'Harborline Home Loans', amount: 1_116_000, rate: 3.375, term: 360, origin: D(2020, 7, 14), escrow: 1_412.6, paymentUrl: 'https://example.com/harborline' });
   await loan({ p: storefront, type: 'COMMERCIAL', lender: 'Pacific Crest Bank', amount: 728_000, rate: 6.25, term: 300, origin: D(2023, 2, 2), balloonYears: 10, dueDay: 5 });
   const homeLoan = await loan({ p: home, type: 'MORTGAGE', lender: 'Summit Federal Credit Union', amount: 652_000, rate: 2.875, term: 360, origin: D(2021, 1, 19), escrow: 960.15, bank: personalChk });
-  await loan({ p: home, type: 'HELOC', lender: 'Summit Federal Credit Union', amount: 38_400, rate: 8.5, term: 120, origin: D(2024, 3, 2), interestOnly: true, dueDay: 15, bank: personalChk });
+  await loan({ p: home, type: 'HELOC', lender: 'Summit Federal Credit Union', amount: 38_400, rate: 8.5, term: 120, origin: D(2024, 3, 2), interestOnly: true, dueDay: 15, bank: personalChk, rateIndex: 'PRIME', rateMargin: 1 });
   await loan({ p: orchard, type: 'DSCR', lender: 'Northpoint Investor Lending', amount: 660_000, rate: 7.125, term: 360, origin: D(2024, 5, 7), escrow: 1_102.4 });
   const sellerNote = await loan({ p: elcentro, type: 'SELLER_FINANCING', lender: 'Seller note — H. Abernathy', amount: 241_500, rate: 6, term: 360, origin: D(2022, 3, 22), balloonYears: 5, method: 'CHECK' });
-  await loan({ p: imperial, type: 'MORTGAGE', lender: 'Valley Mortgage Co.', amount: 231_200, rate: 4.25, term: 360, origin: D(2019, 9, 30), escrow: 341.2 });
+  await loan({ p: imperial, type: 'MORTGAGE', lender: 'Valley Mortgage Co.', amount: 231_200, rate: 4.25, term: 360, origin: D(2019, 9, 30), escrow: 341.2, loggedMonths: 7 });
   await loan({ p: palmbay, type: 'MORTGAGE', lender: 'Sunshine Coast Mortgage', amount: 249_600, rate: 5.5, term: 360, origin: D(2022, 9, 12), escrow: 618.9, returnedMonthsAgo: 7 });
   await loan({ type: 'AUTO', lender: 'Desert Auto Finance', amount: 28_500, rate: 6.9, term: 72, origin: D(y - 2, 4, 20), dueDay: 20, personal: true, memberId: brother.id, bank: personalChk });
   // A solar loan billed like a utility: its own account with monthly statements, the loan linked to it.
@@ -533,7 +558,7 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
 
   // ── Insurance ───────────────────────────────────────────────────────────────────────────────────
   // Home insurance paid from the mortgage's escrow: an account whose yearly bill reads as paid.
-  const homeIns = await utility({ p: hm, provider: 'Safeco Insurance', slug: 'gmail-fallback', category: 'INSURANCE', cadence: 'ANNUAL', base: 2_284, season: 'flat', day: 20, dueAfter: 26, habit: 'escrow', source: 'email', escrowLoanId: homeLoan.id, from: D(y - 2, 0, 1) });
+  const homeIns = await utility({ p: hm, provider: 'Safeco Insurance', slug: 'gmail-fallback', category: 'INSURANCE', cadence: 'ANNUAL', base: 163.35, season: 'flat', day: 20, dueAfter: 26, habit: 'escrow', source: 'email', escrowLoanId: homeLoan.id, from: D(y - 2, 0, 1), growth: 1.17 });
   // A premium-financed policy: a down payment and nine monthly installments.
   const finance = await db.utilityAccount.create({ data: { propertyId: seaview.id, providerName: 'Harbor Premium Finance', providerSlug: 'gmail-fallback', category: 'INSURANCE', accountNumber: `PF-${digits(7)}`, billingCadence: 'MONTHLY', notes: 'Finances the Seaview policy' } });
   bump('utilityAccounts');
@@ -557,7 +582,6 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
     [orchard, 'Coastal Mutual Insurance', 'PROPERTY', 3_150, { dwellingLimit: 960_000, deductible: 2_500, effectiveDate: D(y, 5, 7), expirationDate: D(y + 1, 5, 7) }],
     [imperial, 'Valley Home Insurance', 'PROPERTY', 1_642, { dwellingLimit: 380_000, deductible: 1_000, effectiveDate: D(y, 8, 30), expirationDate: D(y + 1, 8, 30) }],
     [elcentro, 'Valley Home Insurance', 'PROPERTY', 2_376, { dwellingLimit: 445_000, deductible: 1_000, effectiveDate: D(y, 3, 22), expirationDate: D(y + 1, 3, 22) }],
-    [brawley, 'Desert Sun Insurance', 'PROPERTY', 984, { dwellingLimit: 210_000, deductible: 1_000, effectiveDate: D(y, 10, 1), expirationDate: D(y + 1, 10, 1), notes: 'Vacant dwelling endorsement' }],
     [palmbay, 'Bamboo Insurance', 'PROPERTY', 3_412, { dwellingLimit: 330_000, windHailDeductible: '2% ($6,600)', deductible: 2_500, effectiveDate: D(y, 8, 12), expirationDate: D(y + 1, 8, 12) }],
     [palmbay, 'Atlantic Flood Insurance', 'FLOOD', 812, { dwellingLimit: 250_000, deductible: 1_250, effectiveDate: D(y, 8, 12), expirationDate: D(y + 1, 8, 12) }],
     [home, 'Coastline Auto Insurance', 'AUTO', 1_968, { isPersonal: true, effectiveDate: D(y, 3, 1), expirationDate: D(y, 9, 1), premiumFrequency: 'SEMI_ANNUAL' }],
@@ -668,10 +692,10 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
   bump('incomingTransactions', 2);
   n = 0;
   for (const o of outLines) {
-    await db.outgoingTransaction.create({ data: { userId, bankAccountId: operating.id, plaidTransactionId: `demo-${userId}-out-${++n}`, amount: -o.amount, date: o.date, name: o.name, matchType: 'UTILITY', propertyId: o.propertyId, utilityAccountId: o.accountId, statementId: o.statementId, status: 'APPLIED', appliedType: 'STATEMENT' } });
+    await db.outgoingTransaction.create({ data: { userId, bankAccountId: operating.id, plaidTransactionId: `demo-${userId}-out-${++n}`, amount: o.amount, date: o.date, name: o.name, matchType: 'UTILITY', propertyId: o.propertyId, utilityAccountId: o.accountId, statementId: o.statementId, status: 'APPLIED', appliedType: 'STATEMENT' } });
     bump('outgoingTransactions');
   }
-  await db.outgoingTransaction.create({ data: { userId, bankAccountId: operating.id, plaidTransactionId: `demo-${userId}-out-${++n}`, amount: -186.42, date: addDays(TODAY, -4), name: 'THE HOME DEPOT #1234', matchType: 'HARDWARE', status: 'SUGGESTED', category: 'SUPPLIES' } });
+  await db.outgoingTransaction.create({ data: { userId, bankAccountId: operating.id, plaidTransactionId: `demo-${userId}-out-${++n}`, amount: 186.42, date: addDays(TODAY, -4), name: 'THE HOME DEPOT #1234', matchType: 'HARDWARE', status: 'SUGGESTED', category: 'SUPPLIES' } });
   bump('outgoingTransactions');
   await db.pendingOutflow.create({ data: { userId, bankAccountId: operating.id, amount: 1_350, description: 'Unit 1 rent (cash) deposited at the branch', kind: 'CHECK', direction: 'IN', expectedDate: addDays(TODAY, -1), sourceRef: 'demo:cash-deposit' } });
   bump('pendingOutflows');
@@ -818,6 +842,15 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
     }
   }
 
-  log(`demo: ${Object.entries(count).map(([k, v]) => `${v} ${k}`).join(', ')}`);
-  return count;
+  // The owner's personal checking runs low this month (the pay planner makes it up from checks on hand).
+  await db.bankBalance.updateMany({ where: { bankAccountId: personalChk.id, asOfDate: TODAY }, data: { balance: 1_240.55 } });
+
+  const scenarios = await runScenarios({
+    db, userId, today: TODAY,
+    props: { seaview, storefront, home, orchard, imperial, elcentro, brawley, palmbay, lot },
+    banks: { operating, reserve, personal: personalChk, mom: momChk }, people: { mom, brother },
+    accounts, leases, loans, premiumFinanceAccountId: finance.id, writePdf, bump,
+  });
+  log(`demo: ${Object.entries(count).map(([k, v]) => `${v} ${k}`).join(', ')}; ${scenarios.length} scenarios`);
+  return { count, scenarios };
 }

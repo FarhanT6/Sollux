@@ -3,6 +3,7 @@ import SetupChecklist from '../components/SetupChecklist';
 import ModulesCard from '../components/settings/ModulesCard';
 import MenuCard from '../components/settings/MenuCard';
 import SpeedCheck from '../components/settings/SpeedCheck';
+import DemoCard from '../components/settings/DemoCard';
 import AuditRequestsPanel from '../components/settings/AuditRequestsPanel';
 import { useModules } from '../lib/modules';
 import { faceIdLockEnabled, biometryName, setFaceIdLock } from '../components/NativeLock';
@@ -157,6 +158,7 @@ export default function SettingsPage() {
           <ModulesCard />
           <MenuCard />
           <SpeedCheck />
+          <DemoCard />
           <SignInSecurityCard />
           <PhoneLockCard />
           <SharedAccessCard />
@@ -231,6 +233,7 @@ export default function SettingsPage() {
         <ModulesCard />
           <MenuCard />
           <SpeedCheck />
+          <DemoCard />
 
         <div className="card p-5 mb-4">
           <h2 className="text-sm font-semibold text-white mb-4">Profile</h2>
