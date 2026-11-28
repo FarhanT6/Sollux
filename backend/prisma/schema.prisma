@@ -47,6 +47,9 @@ model User {
   // real money leaving the account, but neither is the cost of running the
   // property this month — so both are excluded by default and can be folded
   // back in for anyone who would rather see total cash out.
+  /// The demo portfolio (src/demo): invented data. Nothing fetches its accounts from real websites or
+  /// county sites, the nightly AI passes skip it, and the app shows a demo banner.
+  isDemo                Boolean   @default(false)
   includePenaltiesInOperating   Boolean @default(false)
   includePaymentPlanInOperating Boolean @default(false)
   // Who rent is payable to on the account's 3-day notices: { name, phone,

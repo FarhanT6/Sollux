@@ -121,7 +121,7 @@ async function runOne(propertyId: string): Promise<void> {
  * was never tried again. Checked every hour, so it runs when the computer is on.
  */
 export async function refreshTaxLookups(): Promise<number> {
-  const props = await db.property.findMany({ where: { apn: { not: null }, status: 'ACTIVE' }, select: { id: true, userId: true, taxLookupJson: true } });
+  const props = await db.property.findMany({ where: { apn: { not: null }, status: 'ACTIVE', user: { isDemo: false } }, select: { id: true, userId: true, taxLookupJson: true } });
   const online = new Map<string, boolean>();
   const connected = async (userId: string) => {
     if (!online.has(userId)) online.set(userId, !!(await connectorFor(userId).catch(() => null)));
@@ -134,7 +134,7 @@ export async function refreshTaxLookups(): Promise<number> {
   }
   // Lookups the AI budget stopped before they began are run once it allows:
   // the owner asked for them, so nobody has to press the button again.
-  const stopped = await db.property.findMany({ where: { status: 'ACTIVE' }, select: { id: true, userId: true, taxLookupJson: true } });
+  const stopped = await db.property.findMany({ where: { status: 'ACTIVE', user: { isDemo: false } }, select: { id: true, userId: true, taxLookupJson: true } });
   for (const p of stopped) {
     const s = p.taxLookupJson as Status | null;
     if (s?.status !== 'failed' || !/AI budget|allowance/i.test(s.note ?? '') || due.some(d => d.id === p.id)) continue;

@@ -1,0 +1,581 @@
+/**
+ * Every problem Sollux has been built to handle, staged in the demo portfolio (demo/portfolio.ts),
+ * so a developer finds each one on the page it belongs to. Each scenario says what it shows and
+ * where; the list goes into docs/DEMO.md and the demo panel (Settings → Account → Demo data).
+ *
+ * Bills that need the app's own follow-ups are filed through services/saveStatement.ts, and the
+ * after-filing passes (late fees folded into the next bill, billed loans, bill identity) run as they
+ * do on real bills — so what the demo shows is what the app itself makes of these situations.
+ * All people, numbers and amounts are invented.
+ */
+import type { PrismaClient, Prisma } from '@prisma/client';
+import { saveStatement, buildRawData } from '../services/saveStatement';
+import type { ExtractedBillData } from '../services/pdfImportService';
+import { settleCarriedFees } from '../services/carriedFees';
+import { linkBilledLoans } from '../services/billedLoans';
+import { encrypt } from '../crypto/encrypt';
+
+const DAY = 86_400_000;
+const D = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d, 12));
+const addDays = (d: Date, n: number) => new Date(d.getTime() + n * DAY);
+const addMonths = (d: Date, n: number) => D(d.getUTCFullYear(), d.getUTCMonth() + n, Math.min(d.getUTCDate(), 28));
+const firstOf = (d: Date) => D(d.getUTCFullYear(), d.getUTCMonth(), 1);
+const ymd = (d: Date) => d.toISOString().slice(0, 10);
+const r2 = (n: number) => Math.round(n * 100) / 100;
+const money = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+export interface DemoScenario {
+  id: string;
+  /** The problem, as the owner met it. */
+  title: string;
+  /** What the demo shows now that it is handled. */
+  shows: string;
+  /** Where to look in the app. */
+  where: string;
+}
+
+type Ref = { id: string };
+type Prop = { id: string; address: string; city: string; state: string; zip: string; nickname: string | null; apn: string | null };
+export interface DemoAccount { id: string; spec: { p: { id: string }; provider: string; category: string; serviceLabel?: string }; statements: { id: string; statementDate: Date; dueDate: Date; amountDue: number; carried: number }[] }
+export interface DemoLease { id: string; spec: { p: { id: string }; unit: string; rent: number; status?: string }; tenants: { id: string; fullName: string }[]; payments: { id: string; amount: number; paidDate: Date; method: string; periodDate: Date }[] }
+export interface DemoLoan { id: string; spec: { p?: { id: string }; lender: string; type: string }; monthly: number }
+
+export interface DemoContext {
+  db: PrismaClient;
+  userId: string;
+  today: Date;
+  props: Record<'seaview' | 'storefront' | 'home' | 'orchard' | 'imperial' | 'elcentro' | 'brawley' | 'palmbay' | 'lot', Prop>;
+  banks: Record<'operating' | 'reserve' | 'personal' | 'mom', Ref>;
+  people: Record<'mom' | 'brother', Ref>;
+  accounts: DemoAccount[];
+  leases: DemoLease[];
+  loans: DemoLoan[];
+  premiumFinanceAccountId: string;
+  writePdf: (key: string, title: string, lines: [string, string][], note?: string) => Promise<string | null>;
+  bump: (k: string, n?: number) => void;
+}
+
+export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
+  const { db, userId, today: TODAY, props: P, banks: B } = c;
+  const y = TODAY.getUTCFullYear();
+  const out: DemoScenario[] = [];
+  const scn = (id: string, title: string, shows: string, where: string) => out.push({ id, title, shows, where });
+  const acct = (p: Prop, provider: string, label?: string) => {
+    const a = c.accounts.find(x => x.spec.p.id === p.id && x.spec.provider === provider && (!label || x.spec.serviceLabel === label));
+    if (!a) throw new Error(`demo: no ${provider} at ${p.nickname}`);
+    return a;
+  };
+  const leaseAt = (p: Prop, unit: string) => {
+    const l = c.leases.find(x => x.spec.p.id === p.id && x.spec.unit === unit && x.spec.status !== 'ENDED');
+    if (!l) throw new Error(`demo: no lease ${unit} at ${p.nickname}`);
+    return l;
+  };
+  const loanOf = (lender: string) => { const l = c.loans.find(x => x.spec.lender === lender); if (!l) throw new Error(`demo: no loan ${lender}`); return l; };
+  const tryEncrypt = (s: string) => { try { return encrypt(s); } catch { return null; } };
+  const pdfKey = (p: Prop, accountId: string, at: Date, name = 'statement.pdf') => `${userId}/${p.id}/${accountId}/${at.toISOString().slice(0, 7)}/${name}`;
+
+  // ── 1. A portal that shows bills as pages (Tyler self service) ─────────────────────────────────
+  {
+    const ec = acct(P.elcentro, 'City of El Centro');
+    const older = ec.statements[ec.statements.length - 2];
+    if (older) await db.payment.deleteMany({ where: { statementId: older.id } });
+    await db.syncJob.create({ data: { utilityAccountId: ec.id, status: 'SUCCESS', startedAt: addDays(TODAY, -2), completedAt: addDays(TODAY, -2), statementsFound: 1, progress: 'Saved the newest bill’s page (this portal gives no PDFs)', costUsd: 0.06 } });
+    scn('tyler-pages', 'A city portal that shows each bill as a page, never a PDF',
+      'Each bill is the page Sollux saved (marked "Saved from the provider’s website"), the newest one saved the day it was billed. The bill before it is still unpaid: it stays Overdue — a newer page does not prove it paid — and Owed now counts both.',
+      `${P.elcentro.nickname} → City of El Centro (website login: customer ID and account number on a Tyler self-service page)`);
+  }
+
+  // ── 2. A late fee folded into the next bill (10% of the previous balance, not listed) ──────────
+  {
+    const imp = acct(P.imperial, 'City of Imperial');
+    const r = await settleCarriedFees(imp.id).catch(() => ({ changed: 0, findings: [] }));
+    c.bump('carriedFeesFound', r.changed);
+    scn('carried-fee', 'A city adds 10% to an unpaid balance without listing a late fee',
+      'Two bills left unpaid; each next bill carried the balance in 10% bigger. Sollux finds the difference and puts it on the bill paid late as a late fee ("Late fee (added to the next bill)"). A shut-off notice is open.',
+      `${P.imperial.nickname} → City of Imperial; Bills → Fees; Overview → Needs attention`);
+  }
+
+  // ── 3. An HOA's running ledger that reprints the months before it ───────────────────────────────
+  {
+    const hoa = acct(P.palmbay, 'Keystone HOA');
+    const sts = hoa.statements;
+    if (sts.length >= 3) {
+      const a = sts[sts.length - 3]!, b = sts[sts.length - 2]!;
+      const aTotal = r2(a.amountDue + a.carried);
+      const paidOn = addDays(a.dueDate, 12);
+      await db.payment.updateMany({ where: { statementId: a.id }, data: { paymentDate: paidOn, notes: 'Paid 12 days late (eCheck)' } });
+      const ledger = [
+        { date: ymd(addDays(a.statementDate, -80)), amount: aTotal, description: 'eCheck payment' },
+        { date: ymd(paidOn), amount: aTotal, description: 'eCheck payment' },
+      ];
+      const row = await db.statement.findUniqueOrThrow({ where: { id: b.id } });
+      const raw = { ...(row.rawDataJson as Record<string, unknown>), ledgerPayments: ledger, previousBalance: aTotal + 25, paymentsReceived: aTotal,
+        transactions: [{ date: ledger[0]!.date, description: 'eCheck payment', amount: -aTotal }, { date: ymd(addDays(a.dueDate, 1)), description: 'Late charge', amount: 25 }, { date: ledger[1]!.date, description: 'eCheck payment', amount: -aTotal }, { date: ymd(b.statementDate), description: 'Quarterly assessment', amount: b.amountDue }] };
+      await db.statement.update({ where: { id: b.id }, data: { pastDueCarried: 25, balance: r2(b.amountDue + 25), rawDataJson: raw as Prisma.InputJsonValue } });
+      // Its payment covered the late charge too.
+      const bPay = await db.payment.findFirst({ where: { statementId: b.id } });
+      if (bPay) await db.payment.update({ where: { id: bPay.id }, data: { amount: r2(Number(bPay.amount) + 25) } });
+      const r = await settleCarriedFees(hoa.id).catch(() => ({ changed: 0, findings: [] }));
+      c.bump('carriedFeesFound', r.changed);
+    }
+    scn('hoa-ledger', 'An HOA statement is a running ledger that reprints older payments',
+      'Only the ledger’s credits dated after the bill before count as payments since; a quarter paid late brought a $25 late charge into the next statement’s balance.',
+      `${P.palmbay.nickname} → Keystone HOA`);
+  }
+
+  // ── 4. A credit-union loan statement: the loan is updated from it ───────────────────────────────
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.home.id, providerName: 'Coastline Credit Union', providerSlug: 'gmail-fallback', category: 'LOAN', accountNumber: '0000881234', billingCadence: 'MONTHLY', serviceLabel: 'Auto loan — 2021 sample wagon' } });
+    c.bump('utilityAccounts');
+    let balance = 18_640.22;
+    const rate = 5.24, pay = 412.36;
+    for (let k = 6; k >= 1; k--) {
+      const at = D(TODAY.getUTCFullYear(), TODAY.getUTCMonth() - k + 1, 2);
+      if (at > TODAY) continue;
+      const interest = r2((balance * rate) / 1200), principal = r2(pay - interest);
+      const begin = balance; balance = r2(balance - principal);
+      const due = addDays(at, 18);
+      const ex = {
+        providerName: 'Coastline Credit Union', accountNumber: '0000881234', statementDate: ymd(at), dueDate: ymd(due), amountDue: pay, previousBalance: 0,
+        utilityType: 'LOAN', documentKind: 'loan_statement', chargeBreakdown: { 'Regular payment': pay },
+        loanStatement: { description: '2021 sample wagon', beginningBalance: begin, endingBalance: balance, regularPayment: pay, pastDue: 0, totalDue: pay, dueDate: ymd(due), apr: rate, ytdInterest: null,
+          payments: [{ date: ymd(addDays(at, -14)), amount: pay, principal, interest, fees: null, balance }] },
+      } as unknown as ExtractedBillData;
+      const key = pdfKey(P.home, a.id, at);
+      const written = await c.writePdf(key, 'Coastline Credit Union — loan statement', [['Loan:', '2021 sample wagon'], ['Beginning balance:', money(begin)], ['Ending balance:', money(balance)], ['Payment amount:', money(pay)], ['Past due:', money(0)], ['Total amount due:', money(pay)], ['Payment due date:', ymd(due)], ['APR:', `${rate}%`]]);
+      const s = await saveStatement({ accountId: a.id, ex, statementDate: at, existing: null, rawData: { ...buildRawData(ex, 'pdf_import', 'text'), demo: true }, pdfS3Key: written, pdf: 'replace' });
+      c.bump('statements');
+      if (due < TODAY) { await db.payment.create({ data: { utilityAccountId: a.id, statementId: s.id, amount: pay, paymentDate: addDays(due, -3), paymentMethod: 'AUTOPAY', status: 'PAID', bankAccountId: B.personal.id } }); c.bump('payments'); }
+    }
+    scn('loan-statement', 'A credit union’s loan statement prints everything on one run-together row',
+      'Each statement is read as a loan statement: the bill is the regular payment, and the loan on file takes the ending balance, rate, payment and due day; the loan page lists each payment split into principal and interest.',
+      `${P.home.nickname} → Coastline Credit Union (and the loan it made under Money → Loans)`);
+  }
+
+  // ── 5. A loan that is an account's bills (premium financing) ────────────────────────────────────
+  {
+    await db.loan.create({ data: { userId, propertyId: P.seaview.id, loanType: 'INSTALLMENT_PLAN', lender: 'Harbor Premium Finance', utilityAccountId: c.premiumFinanceAccountId, originalAmount: 4_609, monthlyPayment: 512.4, currentBalance: 2_049.6, interestRate: 9.9, dueDay: 1, isActive: true, notes: 'Finances the Seaview policy' } });
+    // The same debt typed in by hand before the account existed: set aside by the billed-loan pass.
+    await db.loan.create({ data: { userId, propertyId: P.seaview.id, loanType: 'OTHER', lender: 'Harbor Premium Financing', originalAmount: 4_609, monthlyPayment: 512.4, currentBalance: 2_561.99, dueDay: 1, isActive: true, notes: 'Entered by hand' } });
+    c.bump('loans', 2);
+    await linkBilledLoans(userId).catch(() => []);
+    scn('billed-loan', 'Premium financing showed as a loan and as bills — counted twice',
+      'The finance company’s loan lives on its account: off the Loans tab and the Bills page’s loan rows, counted once in costs. A copy entered by hand ("Financing" vs "Finance") was set aside with a note.',
+      `${P.seaview.nickname} → Harbor Premium Finance; Money → Loans (inactive copy)`);
+  }
+
+  // ── 6. An insurer's installments read wrong; line them up with the insurer's records ────────────
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.imperial.id, providerName: 'Granite Shield Insurance', providerSlug: 'gmail-fallback', category: 'INSURANCE', accountNumber: 'GSH1234567', billingCadence: 'MONTHLY', notes: 'Pays the policy in installments with the insurer' } });
+    c.bump('utilityAccounts');
+    const start = addDays(addMonths(firstOf(TODAY), -7), 2);
+    const inst = [{ label: 'Downpayment', date: start, amount: 312 }, ...Array.from({ length: 9 }, (_, k) => ({ label: `Installment ${k + 1} of 9`, date: addMonths(start, k + 1), amount: 187.2 }))];
+    const fees = [{ label: 'Late Fee', date: addDays(inst[2]!.date, 27), amount: 20 }, { label: 'Reinstatement Fee', date: addDays(inst[2]!.date, 47), amount: 50 }];
+    const paid: { date: Date; amount: number }[] = [
+      { date: addDays(inst[0]!.date, 14), amount: 312 }, { date: addDays(inst[1]!.date, 15), amount: 187.2 },
+      { date: addDays(inst[3]!.date, 18), amount: 444.4 },
+      ...inst.slice(4).filter(p => addDays(p.date, 16) <= TODAY).map(p => ({ date: addDays(p.date, 16), amount: 187.2 })),
+    ];
+    // What was on file before: read one bill at a time, each with its own mistakes.
+    const bills: { at: Date; amountDue: number; plan?: number; carried?: number; note?: string }[] = [
+      { at: inst[0]!.date, amountDue: 312, note: 'Down payment' }, { at: inst[1]!.date, amountDue: 187.2 },
+      { at: inst[2]!.date, amountDue: 187.2 },
+      { at: inst[3]!.date, amountDue: 394.4, note: 'Read wrong: the overdue installment and the late fee counted as this bill’s own charge' },
+      ...inst.slice(4).filter(p => p.date <= TODAY).map((p, k) => ({ at: p.date, amountDue: k === 0 ? 202.2 : 187.2, plan: k === 0 ? 15 : undefined, note: k === 0 ? 'Read wrong: an installment fee taken for a payment arrangement' : undefined })),
+    ];
+    let dupe: string | null = null;
+    for (const b of bills) {
+      const s = await db.statement.create({ data: { utilityAccountId: a.id, statementDate: b.at, dueDate: addDays(b.at, 20), amountDue: b.amountDue, balance: b.amountDue, paymentPlanAmount: b.plan ?? null, isDownPayment: b.note === 'Down payment', sourceType: 'EMAIL', notes: b.note ?? null, rawDataJson: { source: 'email', demo: true, chargeBreakdown: { 'Premium installment': b.amountDue } } as Prisma.InputJsonValue } });
+      c.bump('statements');
+      if (b.plan && !dupe) dupe = s.id;
+    }
+    if (dupe) { const d0 = await db.statement.findUniqueOrThrow({ where: { id: dupe } }); await db.statement.create({ data: { utilityAccountId: a.id, statementDate: addDays(d0.statementDate, 9), dueDate: d0.dueDate, amountDue: 187.2, balance: 187.2, sourceType: 'EMAIL', notes: 'A second copy of the same installment (from a reminder email)', rawDataJson: { source: 'email', demo: true } as Prisma.InputJsonValue } }); c.bump('statements'); }
+    // Payments as logged: one nine days off, one at the invoice's figure with the fee, one twice.
+    const logged = paid.map((p, k) => k === 2 ? { ...p, date: addDays(p.date, 9) } : k === 3 ? { ...p, amount: 202.2 } : p);
+    if (logged.length > 4) logged.push({ ...logged[4]!, date: addDays(logged[4]!.date, 1) });
+    for (const p of logged) { await db.payment.create({ data: { utilityAccountId: a.id, amount: p.amount, paymentDate: p.date, paymentMethod: 'CARD', status: 'PAID' } }); c.bump('payments'); }
+    // The insurer's own pages, to upload in Line up with the insurer's records.
+    const docKey1 = `${userId}/documents/granite-shield-policy-installments.pdf`, docKey2 = `${userId}/documents/granite-shield-payments-made.pdf`;
+    const k1 = await c.writePdf(docKey1, 'Granite Shield Insurance — Policy Installments', [['Policy GSH1234567', ''], ['', ''], ...inst.map(p => [`${p.label}:`, `${ymd(p.date)}   ${money(p.amount)}`] as [string, string]), ['', ''], ...fees.map(f => [`${f.label}:`, `${ymd(f.date)}   ${money(f.amount)}`] as [string, string])], 'Installment fee: not charged on this policy.');
+    const k2 = await c.writePdf(docKey2, 'Granite Shield Insurance — Payments Made', [['Policy GSH1234567', ''], ['', ''], ...paid.map(p => [`${ymd(p.date)}:`, `${money(p.amount)}   ${p.date > addDays(TODAY, -3) ? 'Pending' : 'Completed'}`] as [string, string])]);
+    for (const [title, key] of [['Granite Shield — Policy Installments (the insurer’s records)', k1 ?? docKey1], ['Granite Shield — Payments Made (the insurer’s records)', k2 ?? docKey2]] as const) {
+      await db.document.create({ data: { userId, propertyId: P.imperial.id, title, category: 'INSURANCE', s3Key: key, pageCount: 1, sourceType: 'UPLOAD', notes: 'Upload in Line up with the insurer’s records' } });
+      c.bump('documents');
+    }
+    await db.insurancePolicy.create({ data: { propertyId: P.imperial.id, utilityAccountId: a.id, carrier: 'Granite Shield Insurance', policyType: 'LIABILITY', premiumAmount: 187.2, premiumFrequency: 'MONTHLY', termPremium: 1_996.8, policyNumber: 'GSH1234567', effectiveDate: start, expirationDate: addMonths(start, 12), isActive: true, notes: 'Landlord liability, paid in installments' } });
+    c.bump('insurancePolicies');
+    scn('insurer-lineup', 'An insurer’s installment bills read one at a time didn’t add up',
+      'Bills on file carry an overdue installment counted as a bill’s own charge, a fee read as a payment arrangement and a second copy of one bill; payments were logged on other dates, once at the invoice’s figure and once twice. More… → Line up with Granite Shield’s records, with the insurer’s two pages (Documents), makes each installment one bill, puts each fee on the bill it was paid with, and corrects the payments (an extra $15 kept as a processing fee).',
+      `${P.imperial.nickname} → Granite Shield Insurance → More… → Line up with the insurer’s records`);
+  }
+
+  // ── 7. The California FAIR Plan: found by policy number and mailing ZIP ────────────────────────
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.brawley.id, providerName: 'California FAIR Plan', providerSlug: 'gmail-fallback', category: 'INSURANCE', accountNumber: 'CFP 0012345', loginUrl: 'https://action.cfpnet.com/#/make-payment', lookupZip: '92227', billingCadence: 'ANNUAL', notes: 'A vacant house: the standard carrier would not renew' } });
+    c.bump('utilityAccounts');
+    for (const yr of [y - 1, y]) {
+      const at = D(yr, 9, 12), amount = yr === y ? 1_384 : 1_212;
+      if (at > TODAY) continue;
+      const s = await db.statement.create({ data: { utilityAccountId: a.id, statementDate: at, dueDate: addDays(at, 19), amountDue: amount, balance: amount, sourceType: 'SCRAPER', notes: 'Saved from the make-a-payment page (amount due)', rawDataJson: { source: 'portal', demo: true, pageSaved: true, pdfToCome: false, chargeBreakdown: { 'Annual premium': amount } } as Prisma.InputJsonValue } });
+      c.bump('statements');
+      if (addDays(at, 19) < TODAY) { await db.payment.create({ data: { utilityAccountId: a.id, statementId: s.id, amount, paymentDate: addDays(at, 15), paymentMethod: 'ACH', status: 'PAID', bankAccountId: B.operating.id } }); c.bump('payments'); }
+    }
+    await db.insurancePolicy.create({ data: { propertyId: P.brawley.id, utilityAccountId: a.id, carrier: 'California FAIR Plan', policyType: 'PROPERTY', premiumAmount: 1_384, termPremium: 1_384, policyNumber: 'CFP 0012345', dwellingLimit: 210_000, deductible: 1_000, effectiveDate: D(y, 9, 31), expirationDate: D(y + 1, 9, 31), isActive: true, notes: 'Vacant dwelling' } });
+    c.bump('insurancePolicies');
+    scn('fair-plan', 'An insurer with no statement login — only a make-a-payment page',
+      'The account’s website is the FAIR Plan’s make-payment page; Portal login asks for the mailing ZIP, and the policy number is typed with its space ("CFP 0012345"). Sollux saves the amount-due page as the bill and never pays.',
+      `${P.brawley.nickname} → California FAIR Plan → Portal login`);
+  }
+
+  // ── 8. A policy statement that prints the payment already logged ────────────────────────────────
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.orchard.id, providerName: 'Summit Surplus Lines', providerSlug: 'gmail-fallback', category: 'INSURANCE', accountNumber: 'SSL7781200 001', billingCadence: 'ANNUAL' } });
+    c.bump('utilityAccounts');
+    const at = D(TODAY.getUTCMonth() >= 7 ? y : y - 1, 6, 1);
+    const s = await db.statement.create({ data: { utilityAccountId: a.id, statementDate: at, dueDate: addDays(at, 14), amountDue: 3_980.4, amountPaid: 2_400, balance: 1_580.4, chargesExcludingFees: 3_980.4, sourceType: 'MANUAL', notes: 'Renewal billing statement: premium, payments received, balance', rawDataJson: { source: 'pdf_import', demo: true, chargeBreakdown: { 'Term premium': 3_712.9, 'Surplus lines tax and fees': 267.5 }, paymentsReceived: 2_400, statedTotalDue: 1_580.4 } as Prisma.InputJsonValue } });
+    await db.payment.create({ data: { utilityAccountId: a.id, statementId: s.id, amount: 2_400, paymentDate: addDays(at, 76), paymentMethod: 'ACH', status: 'PAID', bankAccountId: B.operating.id, notes: 'Logged toward the renewal' } });
+    await db.insurancePolicy.create({ data: { propertyId: P.orchard.id, utilityAccountId: a.id, carrier: 'Summit Surplus Lines', policyType: 'LIABILITY', premiumAmount: 3_980.4, termPremium: 3_980.4, policyNumber: 'SSL7781200 001', effectiveDate: at, expirationDate: addMonths(at, 12), isActive: true } });
+    c.bump('statements'); c.bump('payments'); c.bump('insurancePolicies');
+    scn('printed-payment', 'A part payment on a new policy read as Paid',
+      'The statement printed "payments received $2,400.00" and the same $2,400.00 is logged against it; it is counted once, so the bill reads Overdue with $1,580.40 owed, and Owed now takes the part payment off.',
+      `${P.orchard.nickname} → Summit Surplus Lines`);
+  }
+
+  // ── 9. A bill known only from its email ─────────────────────────────────────────────────────────
+  {
+    const w = acct(P.palmbay, 'Brevard County Water');
+    const n = w.statements.length;
+    if (n >= 2) {
+      const prev = w.statements[n - 2]!, last = w.statements[n - 1]!;
+      await db.payment.deleteMany({ where: { statementId: prev.id } });
+      const prevTotal = r2(prev.amountDue + prev.carried);
+      const row = await db.statement.findUniqueOrThrow({ where: { id: last.id } });
+      await db.statement.update({ where: { id: last.id }, data: { pastDueCarried: prevTotal, balance: r2(last.amountDue + prevTotal), pdfS3Key: null, sourceType: 'EMAIL', notes: 'From the "your bill is ready" email — the PDF replaces it when it comes',
+        rawDataJson: { ...(row.rawDataJson as Record<string, unknown>), source: 'email', emailNotice: true, statedTotalDue: r2(last.amountDue + prevTotal), previousBalance: prevTotal } as Prisma.InputJsonValue } });
+    }
+    scn('email-total', 'A bill known only from an email that gives one total',
+      'The email’s total included last month’s unpaid bill; Sollux carries the bill before’s total and makes only the rest this bill’s charge, so nothing is counted twice.',
+      `${P.palmbay.nickname} → Brevard County Water`);
+  }
+
+  // ── 10. A bill whose own figures don't add up ───────────────────────────────────────────────────
+  {
+    const wm = acct(P.storefront, 'Waste Management');
+    const last = wm.statements[wm.statements.length - 1];
+    if (last) {
+      const row = await db.statement.findUniqueOrThrow({ where: { id: last.id } });
+      await db.statement.update({ where: { id: last.id }, data: { rawDataJson: { ...(row.rawDataJson as Record<string, unknown>), statedTotalDue: r2(last.amountDue + 48.35) } as Prisma.InputJsonValue } });
+    }
+    scn('bill-identity', 'A bill whose charge plus carried balance isn’t its printed total',
+      'The bill printed a total $48.35 above its charge with no carried balance read; Sollux cannot tell which figure is wrong, so it waits in Needs you → Bills that don’t add up.',
+      `Overview → Needs you; ${P.storefront.nickname} → Waste Management`);
+  }
+
+  // ── 11. Bills from the latest email run to look at; the owner's figures vs the PDF ─────────────
+  {
+    const vid = acct(P.home, 'Vista Irrigation District');
+    const edited = vid.statements[vid.statements.length - 1]!;
+    const row = await db.statement.findUniqueOrThrow({ where: { id: edited.id } });
+    await db.statement.update({ where: { id: edited.id }, data: { notes: 'Corrected by hand: the usage charge', rawDataJson: { ...(row.rawDataJson as Record<string, unknown>), ownerEditedAt: addDays(TODAY, -12).toISOString() } as Prisma.InputJsonValue } });
+    const batch = `demo-${ymd(TODAY)}`;
+    const items: { filename: string; extracted: Record<string, unknown>; match: Record<string, unknown> }[] = [
+      { filename: 'Statement_Oct.pdf', extracted: { providerName: 'Rainbow Municipal Water', statementDate: ymd(addDays(TODAY, -6)), dueDate: ymd(addDays(TODAY, 15)), amountDue: 118.42, serviceAddress: '77 Unknown Ridge Rd, Fallbrook, CA', accountNumber: '55-0099-01', documentKind: 'utility_bill', utilityType: 'WATER' }, match: { confidence: 'low', reason: 'No property at this service address' } },
+      { filename: 'eBill_notice.pdf', extracted: { providerName: 'SDG&E', statementDate: ymd(addDays(TODAY, -4)), dueDate: ymd(addDays(TODAY, 17)), amountDue: 61.07, accountNumber: '9999 888 777 6', documentKind: 'utility_bill', utilityType: 'ELECTRIC' }, match: { propertyId: P.orchard.id, confidence: 'low', reason: 'Two SDG&E accounts could be this one' } },
+      { filename: 'VID_bill.pdf', extracted: { providerName: 'Vista Irrigation District', statementDate: ymd(edited.statementDate), dueDate: ymd(edited.dueDate), amountDue: r2(edited.amountDue + 9), documentKind: 'utility_bill', utilityType: 'WATER' }, match: { utilityAccountId: vid.id, propertyId: P.home.id, confidence: 'high', conflict: { statementId: edited.id, ownerAmount: edited.amountDue, statementAmount: r2(edited.amountDue + 9) } } },
+    ];
+    const review = [];
+    for (const i of items) {
+      const key = `pending-review/${userId}/${batch}/${i.filename}`;
+      await c.writePdf(key, `${i.extracted.providerName} — statement`, [['Statement date:', String(i.extracted.statementDate)], ['Due date:', String(i.extracted.dueDate)], ['Amount due', money(Number(i.extracted.amountDue))]]);
+      review.push({ ...i, s3Key: key });
+    }
+    await db.driveImportJob.create({ data: { userId, source: 'email', folderName: 'Bills by email', status: 'PARTIAL', totalFiles: 9, processedFiles: 9, autoImported: 6, needsReviewJson: review as unknown as Prisma.InputJsonValue, startedAt: addDays(TODAY, -1), finishedAt: addDays(TODAY, -1) } });
+    scn('review', 'Bills an email run couldn’t place, and a bill whose PDF disagrees with figures typed by hand',
+      'Two bills wait for an account (one unknown address, one of two SDG&E accounts); the Vista Irrigation bill typed by hand and its PDF disagree by $9.00 — choose which is right.',
+      'Overview → Needs you; Add → Bills by email → Review');
+  }
+
+  // ── 12. Logins a site rejected, and a site that turns Sollux away ───────────────────────────────
+  {
+    const pass = tryEncrypt('demo-password'), user = tryEncrypt('owner@example.com');
+    const withLogin = c.accounts.filter(a => ['SDG&E', 'SoCalGas', 'IID', 'FPL', 'Waste Management', 'Republic Services', 'City of Oceanside', 'City of Brawley', 'Cox Business'].includes(a.spec.provider));
+    if (pass && user) for (const a of withLogin) await db.utilityAccount.update({ where: { id: a.id }, data: { usernameEnc: user, passwordEnc: pass } });
+    const sdge = acct(P.seaview, 'SDG&E'), cox = acct(P.storefront, 'Cox Business');
+    await db.utilityAccount.update({ where: { id: sdge.id }, data: { lastSyncStatus: 'FAILED', lastSyncError: 'Login failed: the site said the password is incorrect', lastAgentRunAt: addDays(TODAY, -1) } });
+    await db.utilityAccount.update({ where: { id: cox.id }, data: { lastSyncStatus: 'FAILED', lastSyncError: 'The site turned the browser away (Access Denied) — open the connector on your computer and try again', lastAgentRunAt: addDays(TODAY, -2) } });
+    for (const a of withLogin) {
+      for (let k = 1; k <= 4; k++) {
+        const at = addDays(TODAY, -k * 7);
+        const failed = (a.id === sdge.id || a.id === cox.id) && k === 1;
+        await db.syncJob.create({ data: { utilityAccountId: a.id, status: failed ? 'FAILED' : 'SUCCESS', startedAt: at, completedAt: addDays(at, 0.002), error: failed ? (a.id === sdge.id ? 'Login failed: the site said the password is incorrect' : 'Access Denied') : null, statementsFound: !failed && k === 4 ? 1 : 0, progress: failed ? null : k === 4 ? `Filed 1 statement: ${a.spec.provider} — new` : 'Nothing new since the last bill', costUsd: r2(0.03 + k * 0.01) } });
+        c.bump('syncJobs');
+      }
+    }
+    // A run the owner cancelled: the account is left as it was (still fetching fine).
+    const fpl = acct(P.palmbay, 'FPL');
+    await db.syncJob.create({ data: { utilityAccountId: fpl.id, status: 'FAILED', startedAt: addDays(TODAY, -3), completedAt: addDays(TODAY, -3), error: 'Cancelled by you', progress: 'Stopped before signing in', costUsd: 0.01 } });
+    scn('logins', 'A website rejected the saved password; another turns automated sign-in away',
+      'SDG&E (Seaview) needs its password fixed — listed in Needs you and Settings → Setup; Cox Business is a site that blocks robots, listed but not counted, with the connector as the way round; a run the owner cancelled on FPL left that account as it was. Each account’s fetch history is on its page.',
+      `Overview → Needs you; ${P.seaview.nickname} → SDG&E; Settings → Setup`);
+  }
+
+  // ── 13–15. Loan payments: to check, from a servicer's receipt, scheduled, sent by Zelle ────────
+  {
+    const note = loanOf('Seller note — H. Abernathy'), valley = loanOf('Valley Mortgage Co.'), sunshine = loanOf('Sunshine Coast Mortgage');
+    await db.outgoingTransaction.create({ data: { userId, bankAccountId: B.operating.id, plaidTransactionId: `email:demo-${userId}-zelle-1`, amount: r2(note.monthly + 2.08), date: addDays(TODAY, -9), name: 'You sent $' + r2(note.monthly + 2.08).toFixed(2) + ' to H ABERNATHY (Zelle)', matchType: 'LOAN', loanId: note.id, propertyId: P.elcentro.id, status: 'SUGGESTED' } });
+    await db.outgoingTransaction.create({ data: { userId, bankAccountId: B.operating.id, plaidTransactionId: `demo-${userId}-out-valley`, amount: 1_478.66, date: addDays(TODAY, -16), name: 'VALLEY MTG PMT WEB', matchType: 'LOAN', loanId: valley.id, propertyId: P.imperial.id, status: 'UNMATCHED' } });
+    c.bump('outgoingTransactions', 2);
+    const zelle = await db.loanPayment.findMany({ where: { loanId: note.id }, orderBy: { date: 'desc' }, take: 4 });
+    for (const p of zelle.slice(1)) await db.loanPayment.update({ where: { id: p.id }, data: { method: 'ZELLE', confirmationNumber: `ZL${p.id.slice(-8).toUpperCase()}`, notes: `Zelle to H. Abernathy — memo "412 Palo Verde ${p.periodDate?.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })} payment"` } });
+    const last = await db.loanPayment.findFirst({ where: { loanId: sunshine.id }, orderBy: { date: 'desc' } });
+    if (last) {
+      await db.loanPayment.update({ where: { id: last.id }, data: { method: 'ONLINE', confirmationNumber: 'SCM-88412907', notes: 'From Sunshine Coast Mortgage’s payment confirmation email' } });
+      const nextPeriod = D(last.periodDate!.getUTCFullYear(), last.periodDate!.getUTCMonth() + 1, 1);
+      if (nextPeriod > TODAY) {
+        const sched = await db.loanPayment.create({ data: { loanId: sunshine.id, date: addDays(nextPeriod, -1), amount: last.amount, billAmount: last.billAmount, periodDate: nextPeriod, method: 'ONLINE', confirmationNumber: 'SCM-88419350', notes: 'Scheduled on the servicer’s website ("Your payment is scheduled")', status: 'PAID' } });
+        await db.pendingOutflow.create({ data: { userId, bankAccountId: B.operating.id, amount: last.amount, description: 'Sunshine Coast Mortgage — scheduled payment', kind: 'SCHEDULED', direction: 'OUT', sourceRef: `loanpay:${sched.id}`, expectedDate: addDays(nextPeriod, -1), loanId: sunshine.id } });
+        c.bump('loanPayments'); c.bump('pendingOutflows');
+      }
+    }
+    // This month's seller-note check, in the mail.
+    const thisPeriod = firstOf(TODAY);
+    let check = await db.loanPayment.findFirst({ where: { loanId: note.id, periodDate: thisPeriod } });
+    if (!check) { check = await db.loanPayment.create({ data: { loanId: note.id, date: addDays(TODAY, -3), amount: note.monthly, billAmount: note.monthly, periodDate: thisPeriod, method: 'CHECK', status: 'PAID' } }); c.bump('loanPayments'); }
+    await db.loanPayment.update({ where: { id: check.id }, data: { method: 'CHECK', notes: 'Check #2187 mailed — it hasn’t come out of the account yet' } });
+    await db.pendingOutflow.create({ data: { userId, bankAccountId: B.operating.id, amount: check.amount, description: 'Check #2187 to H. Abernathy (seller note)', kind: 'CHECK', direction: 'OUT', sourceRef: `loanpay:${check.id}`, expectedDate: check.date, loanId: note.id } });
+    c.bump('pendingOutflows');
+    scn('loan-payments', 'Loan payments seen in an email or the bank that Sollux couldn’t be sure of',
+      'A Zelle to the seller-note holder for $2.08 more than the payment, and a bank debit to Valley Mortgage a few cents off, wait in Payments to check; earlier seller-note payments were logged from the Zelle emails by their memo; Sunshine Coast’s receipt email logged its payment, and next month’s scheduled payment is pending on the account; this month’s seller-note check is in the mail.',
+      'Money → Loans → Payments to check; Settings → Banking (pending); Overview → Needs you');
+  }
+
+  // ── 16. Records that start partway: catch up ────────────────────────────────────────────────────
+  scn('catch-up', 'Records that start partway make paid months look unpaid',
+    'Valley Mortgage has payments logged only for the last seven months and Palo Verde unit 3’s rent only for six (and every lease before the two years of history): Mark mortgages paid to date and Mark rent paid to date fill them in, undone in one stroke. Republic Services’ bills before nine months ago have no payments on file and still read paid, because the bills after them carry nothing in.',
+    'Money → Loans → Mark mortgages paid to date; Rent → Mark rent paid to date; Quail Run → Republic Services');
+
+  // ── 17. A bank deposit of several checks ────────────────────────────────────────────────────────
+  {
+    const impLease = leaseAt(P.imperial, 'House'), ec3 = leaseAt(P.elcentro, 'Unit 3');
+    const thisPeriod = firstOf(TODAY);
+    for (const l of [impLease, ec3]) await db.rentPayment.deleteMany({ where: { leaseId: l.id, periodDate: thisPeriod } });
+    const checks = [{ who: impLease.tenants[0]!.fullName, amount: 1_925, number: 2231, memo: `${thisPeriod.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })} rent + water` }, { who: ec3.tenants[0]!.fullName, amount: 1_195, number: 1187, memo: 'rent' }];
+    const key = `${userId}/documents/deposit-details-${ymd(addDays(TODAY, -3))}.pdf`;
+    const written = await c.writePdf(key, 'First Harbor Bank — deposit details', [['Deposit to Operating Checking ··4821', ''], ['Posted:', ymd(addDays(TODAY, -3))], ['Total:', money(3_120)], ['', ''], ...checks.map(ch => [`Check #${ch.number} — ${ch.who}:`, `${money(ch.amount)}  memo "${ch.memo}"`] as [string, string])], 'Upload in Read a bank deposit… — the bank feed shows only the total.');
+    await db.document.create({ data: { userId, propertyId: P.imperial.id, title: 'Deposit details — 2 checks, $3,120.00', category: 'OTHER', s3Key: written ?? key, pageCount: 1, sourceType: 'UPLOAD' } });
+    c.bump('documents');
+    scn('deposit', 'A bank deposit of several checks matches no one’s rent',
+      'The feed shows one $3,120.00 DEPOSIT; this month’s rent from the Sandpiper and Palo Verde unit 3 tenants isn’t logged. Read a bank deposit… with the deposit details (Documents) splits it into the two checks, rent first and the rest utilities.',
+      'Money → Income → Incoming payments → Read a bank deposit…; Documents');
+  }
+
+  // ── 18. Checks and deposits in flight; cleared lately; one kept as still pending ────────────────
+  {
+    const back = leaseAt(P.orchard, 'Back');
+    const thisMonth = await db.rentPayment.findFirst({ where: { leaseId: back.id, periodDate: firstOf(TODAY) } });
+    if (thisMonth) {
+      await db.rentPayment.update({ where: { id: thisMonth.id }, data: { depositedAt: addDays(TODAY, -2), bankAccountId: B.operating.id } });
+      await db.pendingOutflow.create({ data: { userId, bankAccountId: B.operating.id, amount: thisMonth.amount, description: `Deposit: ${back.tenants[0]!.fullName} rent check`, kind: 'CHECK', direction: 'IN', sourceRef: `slip:r:${thisMonth.id}`, expectedDate: addDays(TODAY, -2) } });
+    }
+    await db.pendingOutflow.create({ data: { userId, bankAccountId: B.operating.id, amount: 420, description: 'Check #2099 to Green Tide Landscaping', kind: 'CHECK', direction: 'OUT', expectedDate: addDays(TODAY, -11), cleared: true, clearedAt: addDays(TODAY, -5), clearedBy: `plaid:demo-${userId}-2099` } });
+    await db.pendingOutflow.create({ data: { userId, bankAccountId: B.operating.id, amount: 61.5, description: 'Check #2104 to City of Brawley', kind: 'CHECK', direction: 'OUT', expectedDate: addDays(TODAY, -15), clearedBy: 'kept', notes: 'Put back as still pending — the bank’s $61.50 that day was another payment' } });
+    c.bump('pendingOutflows', 3);
+    scn('in-flight', 'Money the bank hasn’t moved yet',
+      'A rent check deposited two days ago (in, not credited), the seller-note check and the scheduled mortgage payment (out), a check that cleared last week, and one the owner put back as still pending; each account’s balance after they clear.',
+      'Settings → Banking; Ask Sollux → pay plan');
+  }
+
+  // ── 19. Wallets: moves seen in the bank and the app's email are one entry ──────────────────────
+  {
+    const venmo = await db.wallet.findFirst({ where: { userId, kind: 'VENMO' } });
+    const cash = await db.wallet.findFirst({ where: { userId, kind: 'CASH' } });
+    const plaidId = `demo-${userId}-venmo-cashout`;
+    await db.incomingTransaction.create({ data: { userId, bankAccountId: B.operating.id, plaidTransactionId: plaidId, amount: 1_850, date: addDays(TODAY, -6), name: 'VENMO CASHOUT', status: 'IGNORED', reviewNote: 'A move from Venmo — recorded in Cash, checks & apps, not rent' } });
+    if (venmo) await db.walletMovement.create({ data: { walletId: venmo.id, date: addDays(TODAY, -6), amount: -1_850, type: 'TO_BANK', bankAccountId: B.operating.id, description: 'Transfer to Operating Checking', source: 'email+bank', sourceRef: `plaid:${plaidId}`, seenRefs: [`email:demo-venmo-${userId}`, `plaid:${plaidId}`] } });
+    const atm = `demo-${userId}-atm`;
+    await db.outgoingTransaction.create({ data: { userId, bankAccountId: B.operating.id, plaidTransactionId: atm, amount: 300, date: addDays(TODAY, -8), name: 'ATM WITHDRAWAL 4821', status: 'IGNORED' } });
+    if (cash) await db.walletMovement.create({ data: { walletId: cash.id, date: addDays(TODAY, -8), amount: 300, type: 'FROM_BANK', bankAccountId: B.operating.id, description: 'ATM withdrawal', source: 'bank', sourceRef: `plaid:${atm}`, seenRefs: [`plaid:${atm}`] } });
+    // A cash balance typed in by hand before the Cash wallet: shown, not counted.
+    const pool = await db.bankAccount.create({ data: { userId, name: 'Cash on hand (typed in)', accountType: 'CASH_POOL', sortOrder: 9 } });
+    await db.bankBalance.create({ data: { bankAccountId: pool.id, balance: 900, asOfDate: addDays(TODAY, -200), source: 'manual' } });
+    c.bump('walletMovements', 2); c.bump('bankAccounts');
+    scn('wallets', 'Cash, checks on hand and app balances were invisible',
+      'A Venmo cash-out seen in both the bank feed and Venmo’s email is one move (never read as rent); an ATM withdrawal went into Cash; cash and check rent shows in the wallets until deposited; an old typed-in cash balance is shown but not counted.',
+      'Money → Cash, checks & apps; Settings → Banking; Overview → Cash position');
+  }
+
+  // ── 20. Rent with the utilities in one payment; a payment moved to utilities ───────────────────
+  {
+    const d = leaseAt(P.seaview, 'D');
+    const inv = await db.reimbursementPayment.findFirst({ where: { leaseId: d.id }, orderBy: { paidDate: 'desc' } });
+    const rent = d.payments.filter(p => p.periodDate < firstOf(TODAY)).sort((a, b) => b.paidDate.getTime() - a.paidDate.getTime())[0];
+    if (inv && rent) {
+      await db.reimbursementPayment.update({ where: { id: inv.id }, data: { paidDate: rent.paidDate, notes: `Paid with the rent: one Zelle of ${money(rent.amount + Number(inv.amount))}` } });
+      await db.rentPayment.update({ where: { id: rent.id }, data: { notes: `Rent ${money(rent.amount)} of one Zelle of ${money(rent.amount + Number(inv.amount))} — the rest went to the water/trash invoice` } });
+    }
+    await db.reimbursementPayment.create({ data: { leaseId: d.id, amount: 64.12, paidDate: addDays(TODAY, -70), method: 'ZELLE', bankAccountId: B.operating.id, notes: 'Moved from rent (Edit → It was utilities)' } });
+    scn('rent-utilities', 'A tenant pays the water and trash back with the rent',
+      'One Zelle covers the rent and the utility invoice: the month’s rent first, the rest to the invoice; a payment logged as rent was moved to utilities.',
+      `${P.seaview.nickname} → unit D; Rent → Tenants`);
+  }
+
+  // ── 21. Rent paid in the tenant portal (Stripe) ─────────────────────────────────────────────────
+  {
+    const a = leaseAt(P.seaview, 'A');
+    const now = await db.rentPayment.findFirst({ where: { leaseId: a.id, periodDate: firstOf(TODAY) } });
+    if (now) await db.rentPayment.update({ where: { id: now.id }, data: { method: 'ACH', status: 'PENDING', stripePaymentIntentId: `pi_demo_${userId.slice(-10)}_1`, expectedDate: addDays(TODAY, 3), notes: 'Paid in the tenant portal — the bank debit is clearing' } });
+    const before = await db.rentPayment.findFirst({ where: { leaseId: a.id, periodDate: addMonths(firstOf(TODAY), -2) } });
+    if (before) await db.rentPayment.update({ where: { id: before.id }, data: { method: 'CARD', stripePaymentIntentId: `pi_demo_${userId.slice(-10)}_2`, tenantFee: r2(Number(before.amount) * 0.029 + 0.3), notes: 'Paid by card in the tenant portal (the card fee is the tenant’s)' } });
+    scn('rent-portal', 'Tenants paying in the portal',
+      'This month’s rent from Seaview unit A is a bank debit still clearing (pending), an earlier month was by card with the fee on the tenant.',
+      `Rent → This month; ${P.seaview.nickname} → unit A`);
+  }
+
+  // ── 22. Payments: split across bills, toward an arrangement, failed, scheduled, late fee logged ─
+  {
+    const sdge = acct(P.seaview, 'SDG&E');
+    const two = sdge.statements.slice(-6, -4);
+    if (two.length === 2) {
+      await db.payment.deleteMany({ where: { statementId: { in: two.map(s => s.id) } } });
+      const group = `demo-split-${userId.slice(-8)}`;
+      for (const s of two) await db.payment.create({ data: { utilityAccountId: sdge.id, statementId: s.id, amount: r2(s.amountDue + s.carried), paymentDate: addDays(two[1]!.dueDate, -2), paymentMethod: 'ONLINE', status: 'PAID', bankAccountId: B.operating.id, splitGroupId: group, notes: 'One payment for two bills' } });
+    }
+    const gas = acct(P.seaview, 'SoCalGas');
+    const planBill = gas.statements[gas.statements.length - 4];
+    if (planBill) await db.payment.create({ data: { utilityAccountId: gas.id, amount: 165, paymentDate: addDays(planBill.dueDate, 4), paymentMethod: 'ONLINE', status: 'PAID', towardPlan: true, bankAccountId: B.operating.id, notes: 'An extra installment toward the payment arrangement' } });
+    const planStart = gas.statements.find(s => s.statementDate >= addMonths(firstOf(TODAY), -8));
+    if (planStart) await db.paymentPlan.create({ data: { utilityAccountId: gas.id, totalAmount: 990, remainingBalance: 330, monthlyAmount: 165, startDate: planStart.statementDate, endDate: addMonths(planStart.statementDate, 6), description: 'Past-due balance in six installments', status: 'ACTIVE' } });
+    const cox = acct(P.storefront, 'Cox Business');
+    const coxBill = cox.statements[cox.statements.length - 3];
+    if (coxBill) {
+      const p = await db.payment.findFirst({ where: { statementId: coxBill.id } });
+      if (p) { await db.payment.update({ where: { id: p.id }, data: { status: 'FAILED', notes: 'Autopay returned — card expired' } }); await db.payment.create({ data: { utilityAccountId: cox.id, statementId: coxBill.id, amount: p.amount, paymentDate: addDays(p.paymentDate, 3), paymentMethod: 'ONLINE', status: 'PAID', bankAccountId: B.operating.id, notes: 'Paid again after the autopay failed' } }); }
+    }
+    const att = acct(P.home, 'AT&T');
+    const attLast = att.statements[att.statements.length - 1];
+    if (attLast && attLast.dueDate > TODAY) await db.payment.create({ data: { utilityAccountId: att.id, statementId: attLast.id, amount: attLast.amountDue, paymentDate: addDays(attLast.dueDate, -1), paymentMethod: 'AUTOPAY', status: 'PENDING', bankAccountId: B.personal.id, notes: 'Autopay scheduled' } });
+    const bw = acct(P.brawley, 'City of Brawley');
+    const lateBill = bw.statements[bw.statements.length - 3];
+    if (lateBill) { await db.payment.create({ data: { utilityAccountId: bw.id, statementId: lateBill.id, amount: 6.15, paymentDate: addDays(lateBill.dueDate, 6), paymentMethod: 'CARD', status: 'PAID', lateFeeAdded: 6.15, feesAddedJson: [{ kind: 'late', amount: 6.15 }] as unknown as Prisma.InputJsonValue, feeAmount: 2.95, notes: 'The late fee, paid on its own' } }); }
+    c.bump('payments', 5);
+    scn('payments', 'Payments that aren’t one payment for one bill',
+      'SDG&E at Seaview: one payment split across two bills. SoCalGas: a payment arrangement with an extra installment toward it. Cox Business: an autopay that failed and was paid again. AT&T at home: autopay scheduled. City of Brawley: paid by card with a convenience fee each time, and a late fee logged on its own.',
+      'The accounts named; Log payment on any of them');
+  }
+
+  // ── 23. Where you can save ──────────────────────────────────────────────────────────────────────
+  scn('savings', 'Money leaking out in small ways',
+    'Late fees (SDG&E Suite 100, City of Brawley), card convenience fees (City of Brawley), a bill up a third on last year (SDG&E Suite 100), the home insurance premium up, internet left on at the vacant Mesquite Cottage, two internet accounts at home, and high-rate loans (DSCR, HELOC) — each with a yearly figure and one action; Look into it researches offers.',
+    'Insights → Where you can save');
+
+  // ── 24. Personal money and family ───────────────────────────────────────────────────────────────
+  {
+    const email = `rosa.morgan+${userId.slice(-8)}@example.com`;
+    const rosa = await db.user.upsert({ where: { email }, create: { email, fullName: 'Rosa Morgan', ownerUserId: userId }, update: { ownerUserId: userId } });
+    await db.householdMember.update({ where: { id: c.people.mom.id }, data: { loginUserId: rosa.id } });
+    scn('household', 'A parent’s and a brother’s money tracked alongside the owner’s',
+      'Personal shows Everyone, Me, Rosa and Daniel: Rosa’s card, phone bill and expenses (she has her own family login), Daniel’s car loan; the owner’s personal bills sit with the home but stay out of the property’s costs.',
+      'Personal; Bills → Personal');
+  }
+
+  // ── 25. A property manager's monthly statement ─────────────────────────────────────────────────
+  {
+    const heron = leaseAt(P.palmbay, 'House');
+    const profile = await db.reconciliationProfile.create({ data: { userId, name: 'Sunrise Property Management', propertyId: P.palmbay.id, leaseId: heron.id, loanIds: [] as unknown as Prisma.InputJsonValue, managementFeeCategory: 'PROPERTY_MANAGEMENT', emailFrom: 'statements@sunrise-pm.example.com' } });
+    for (const k of [2, 1]) {
+      const m = addMonths(firstOf(TODAY), -k);
+      const lines = [
+        { type: 'RENT', targetId: heron.id, targetLabel: 'Heron Cove — House', description: `Rent ${m.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })}`, amount: 2_190, direction: 'CREDIT', date: ymd(addDays(m, 3)) },
+        { type: 'EXPENSE', description: 'Management fee 9%', amount: 197.1, direction: 'DEBIT', date: ymd(addDays(m, 5)), category: 'PROPERTY_MANAGEMENT', propertyId: P.palmbay.id },
+        ...(k === 1 ? [{ type: 'EXPENSE', description: 'Dishwasher repair', amount: 145, direction: 'DEBIT', date: ymd(addDays(m, 11)), category: 'REPAIRS_MAINTENANCE', propertyId: P.palmbay.id }] : []),
+      ];
+      const net = r2(lines.reduce((t, l) => t + (l.direction === 'CREDIT' ? l.amount : -l.amount), 0));
+      const key = `${userId}/documents/sunrise-statement-${ym(m)}.pdf`;
+      const written = await c.writePdf(key, `Sunrise Property Management — owner statement ${ym(m)}`, lines.map(l => [`${l.description}:`, `${l.direction === 'CREDIT' ? '' : '-'}${money(l.amount)}`] as [string, string]).concat([['', ''], ['Net to owner', money(net)]]));
+      await db.reconciliationStatement.create({ data: { userId, profileId: profile.id, statementDate: addDays(addMonths(m, 1), 2), lineItems: lines as unknown as Prisma.InputJsonValue, netAmount: net, status: k === 2 ? 'APPLIED' : 'DRAFT', appliedAt: k === 2 ? addDays(addMonths(m, 1), 5) : null, documentS3Key: written, source: 'upload' } });
+    }
+    scn('manager-statement', 'A property manager’s statement mixes rent, fees and repairs',
+      'Sunrise’s statements for Heron Cove: last month’s applied (its rent already on record is flagged, not doubled), this month’s waiting for review with a repair to record.',
+      'Money → Income → Manager statements');
+  }
+
+  // ── 26. Cards: a login on the issuer's website, a card entered twice ────────────────────────────
+  {
+    const cards = await db.creditCard.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } });
+    const biz = cards[0];
+    const pass = tryEncrypt('demo-password'), user = tryEncrypt('owner@example.com');
+    if (biz && pass && user) await db.cardLogin.create({ data: { cardId: biz.id, userId, loginUrl: 'https://secure.chase.com', usernameEnc: user, passwordEnc: pass, status: 'done', lastRunAt: addDays(TODAY, -4), lastFetchedAt: addDays(TODAY, -4) } });
+    const store = cards[1];
+    if (store) { const s = await db.cardStatement.findFirst({ where: { cardId: store.id }, orderBy: { closingDate: 'desc' } }); if (s) await db.cardStatement.update({ where: { id: s.id }, data: { feesCharged: 40, pastDueAmount: 35 } }); }
+    await db.creditCard.create({ data: { userId, name: 'Chase Business Cash', issuer: 'Chase', network: 'VISA', last4: '2210', isBusiness: true, status: 'ACTIVE', notes: 'Added again from a statement — the same card as Business Cash Visa' } });
+    c.bump('creditCards');
+    scn('cards', 'Card statements, card fees, and a card entered twice',
+      'Business Cash Visa’s statements come from the issuer’s website (login saved, fetched after each closing date); the store card paid at the minimum shows interest and a late fee; the same Visa was added twice — Cards offers to merge.',
+      'Personal → Credit cards');
+  }
+
+  // ── 27. A bill filed twice ──────────────────────────────────────────────────────────────────────
+  {
+    const wm = acct(P.seaview, 'Waste Management');
+    const last = wm.statements[wm.statements.length - 1];
+    if (last) { await db.statement.create({ data: { utilityAccountId: wm.id, statementDate: last.statementDate, dueDate: last.dueDate, amountDue: last.amountDue, balance: last.amountDue, sourceType: 'EMAIL', notes: 'The same bill from the email', rawDataJson: { source: 'email', demo: true } as Prisma.InputJsonValue } }); c.bump('statements'); }
+    scn('duplicates', 'The same bill on file twice (the portal’s PDF and the email)',
+      'Waste Management at Seaview has this month’s bill twice; Bills → Duplicates finds it.',
+      `Bills → Duplicates; ${P.seaview.nickname} → Waste Management`);
+  }
+
+  // ── 28. Statements by month: a bill expected and not here ───────────────────────────────────────
+  scn('fetch-month', 'Did every bill come in this month?',
+    'Statements by month lists each account’s bill and how it came (portal, email, upload, saved page); IID at Sandpiper House is expected and not here yet, with when it is due and why; Fetch now / Fetch the missing.',
+    'Settings → AI usage → Statements by month');
+
+  // ── 29. The connector, property tax lookups ────────────────────────────────────────────────────
+  {
+    await db.connectorDevice.create({ data: { userId, name: "Alex's MacBook Air", tokenHash: `demo-${userId}-${Math.random().toString(36).slice(2)}`, lastSeenAt: addDays(TODAY, -2), agent: 'sollux-connector v3' } });
+    const stamp = addDays(TODAY, -9).toISOString();
+    await db.property.update({ where: { id: P.seaview.id }, data: { taxLookupJson: { status: 'done', at: stamp, years: 3, added: 1, costUsd: 0.38, note: 'Read 3 years from the county site in your Chrome' } as Prisma.InputJsonValue } });
+    await db.property.update({ where: { id: P.brawley.id }, data: { taxLookupJson: { status: 'done', at: stamp, years: 3, defaults: 1, added: 0, costUsd: 0.44, note: 'Found the defaulted year and the amount to redeem' } as Prisma.InputJsonValue } });
+    await db.property.update({ where: { id: P.palmbay.id }, data: { taxLookupJson: { status: 'failed', at: stamp, note: 'The county site turned Sollux’s browser away — it ran there because the connector was offline. Open the connector and Look up again.' } as Prisma.InputJsonValue } });
+    await db.property.update({ where: { id: P.lot.id }, data: { apn: null, taxLookupJson: { status: 'choose', at: stamp, note: 'No parcel number on file: pick the parcel', candidates: [{ apn: '051-330-18-00', situsAddress: '0 OCOTILLO RD SEELEY', owner: 'DRIFTWOOD HOLDINGS LLC', note: 'Situs matches' }, { apn: '051-330-19-00', situsAddress: '0 OCOTILLO RD SEELEY', owner: 'SAMPLE FAMILY TRUST', note: 'Next parcel' }] } as Prisma.InputJsonValue } });
+    scn('tax-lookup', 'County tax sites block automated browsers',
+      'The connector (your own Chrome) is offline since two days ago; Seaview’s lookup read three years, Mesquite Cottage’s found a defaulted year with the amount to redeem, Heron Cove’s failed with why, and the lot has no parcel number — pick from the parcels found.',
+      'Taxes; Settings → AI usage → Connector');
+  }
+
+  // ── 30. Loans: a variable rate, parts, an extension ─────────────────────────────────────────────
+  {
+    for (const [at, rate] of [[D(y - 2, 0, 1), 8.5], [D(y - 1, 8, 19), 8.0], [D(y - 1, 10, 8), 7.75], [D(y - 1, 11, 19), 7.5], [D(y, 8, 18), 7.25]] as const) await db.indexRate.create({ data: { userId, indexName: 'PRIME', rate, effectiveDate: at } });
+    const comm = loanOf('Pacific Crest Bank');
+    await db.loanComponent.createMany({ data: [{ loanId: comm.id, label: 'Term loan', loanKind: 'TERM', originalAmount: 650_000, interestRate: 6.25, sortOrder: 1 }, { loanId: comm.id, label: 'Tenant improvement draw', loanKind: 'LINE', originalAmount: 78_000, interestRate: 7.1, sortOrder: 2 }] });
+    const note = loanOf('Seller note — H. Abernathy');
+    await db.loanExtension.create({ data: { loanId: note.id, months: 12, newMaturityDate: D(2028, 3, 1), previousMaturityDate: D(2027, 3, 1), notes: 'Balloon pushed back a year in exchange for a $5,000 principal payment' } });
+    scn('loans', 'Loans that aren’t one fixed payment',
+      'The HELOC floats on prime (rate history kept), the storefront loan has two parts, the seller note’s balloon was extended a year, one Heron Cove payment came back (NSF) and was sent again.',
+      'Money → Loans');
+  }
+
+  // ── 31. A message ready to send; Check against PDFs findings ───────────────────────────────────
+  {
+    const cTen = leaseAt(P.seaview, 'C');
+    await db.messageDraft.create({ data: { userId, leaseId: cTen.id, kind: 'RENT_REMINDER', toName: cTen.tenants[0]!.fullName, toEmail: `${cTen.tenants[0]!.fullName.toLowerCase().replace(/[^a-z]+/g, '.')}@example.com`, subject: 'Rent past due — Seaview unit C', body: 'Hi — rent for this month is past due and the balance from earlier months is still open. Please call me to set a date.', amountDue: 2_700, dedupeKey: `demo:${userId}:rent-reminder` } });
+    const oce = acct(P.seaview, 'City of Oceanside');
+    const s1 = oce.statements[oce.statements.length - 1]!;
+    const finding = (field: string, stored: number | string | null, read: number | string | null, s: { id: string; statementDate: Date }, fixable = true) => ({ accountId: oce.id, propertyId: P.seaview.id, provider: 'City of Oceanside', property: P.seaview.nickname, last4: null, statementId: s.id, statementDate: ymd(s.statementDate), field, stored, read, ownerEdited: false, fixable });
+    const run = { startedAt: addDays(TODAY, -3).toISOString(), finishedAt: addDays(TODAY, -3).toISOString(), accounts: 31, total: 93, checked: 93, failed: 1, perAccount: 3, fixed: [] as string[],
+      findings: [finding('charge', s1.amountDue, r2(s1.amountDue + 12.4), s1), finding('dueDate', ymd(s1.dueDate), ymd(addDays(s1.dueDate, 2)), s1)] };
+    await db.appSetting.upsert({ where: { key: `statement-audit:${userId}` }, create: { key: `statement-audit:${userId}`, value: JSON.stringify(run) }, update: { value: JSON.stringify(run) } });
+    scn('audit', 'Stored figures that drifted from what the PDF says',
+      'Check against PDFs found the newest City of Oceanside bill’s charge $12.40 short and its due date two days early — Fix re-reads that one bill.',
+      'Bills → Check against PDFs…');
+  }
+
+  // ── 32. A shut-off notice resolved; the rest already in the portfolio ──────────────────────────
+  await db.serviceNotice.create({ data: { userId, utilityAccountId: acct(P.storefront, 'Waste Management').id, kind: 'FINAL_NOTICE', provider: 'Waste Management', noticeDate: addDays(TODAY, -95), amountDemanded: 211.75, summary: 'Final notice before service suspension.', status: 'RESOLVED', resolvedAt: addDays(TODAY, -90), resolvedReason: 'Paid', source: 'email' } });
+  scn('everyday', 'Everyday situations across the portfolio',
+    'Net-metering true-up (home SDG&E), escrowed home insurance and Seaview property tax, a premium-financed policy, a payment arrangement, a tenant falling behind with a 3-day notice and an eviction case, Section 8, a commercial NNN tenant, a pending lease, a vacant house in turnover, a property-tax default, insurance claims, code citations, repairs with messages, a project abroad, tax forms.',
+    'Throughout');
+
+  return out;
+}
+
+const ym = (d: Date) => d.toISOString().slice(0, 7);

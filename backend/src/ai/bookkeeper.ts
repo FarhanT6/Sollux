@@ -281,7 +281,8 @@ async function upsertDigest(id: string | undefined, propertyId: string, key: str
 
 /** Every owner, for the nightly run. */
 export async function runBookkeeperForEveryone(): Promise<void> {
-  const users = await db.user.findMany({ select: { id: true } });
+  // Not the demo portfolio (src/demo): its insights are part of the demo, and no AI is spent on it.
+  const users = await db.user.findMany({ where: { isDemo: false }, select: { id: true } });
   for (const u of users) {
     try {
       const r = await withAiContext({ userId: u.id }, () => runBookkeeperForUser(u.id));

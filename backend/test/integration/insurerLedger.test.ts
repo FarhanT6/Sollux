@@ -89,3 +89,23 @@ test('applied: the bills and payments are the records\', and the fee is no "paym
   assert.equal(pays.reduce((t, p) => t + Number(p.amount), 0), 870);
   assert.ok(pays.every(p => p.statementId == null), 'left to pay the oldest bills first');
 });
+
+test('a payment logged the same day at the invoice figure is matched before one of the same amount logged twice', { skip }, async () => {
+  const { planLineUp } = await import('../../src/services/insurerLedger');
+  const { db } = api;
+  const acct = await db.utilityAccount.findUniqueOrThrow({ where: { id: ids.acct } });
+  const b = await db.utilityAccount.create({ data: { propertyId: acct.propertyId, providerName: 'Sample Insurer Two', providerSlug: 'gmail-fallback', category: 'INSURANCE' } });
+  const at = (s: string) => new Date(`${s}T12:00:00Z`);
+  // Logged the same day at $215 (the invoice with a fee), and the next month's $200 logged twice.
+  const sameDay = await db.payment.create({ data: { utilityAccountId: b.id, amount: 215, paymentDate: at('2026-05-19'), status: 'PAID' } });
+  const june = await db.payment.create({ data: { utilityAccountId: b.id, amount: 200, paymentDate: at('2026-06-19'), status: 'PAID' } });
+  const twice = await db.payment.create({ data: { utilityAccountId: b.id, amount: 200, paymentDate: at('2026-06-20'), status: 'PAID' } });
+  const plan = (await planLineUp(ids.me, b.id, {
+    policyNumber: null,
+    installments: [{ label: 'Installment 1 of 2', date: '2026-05-01', amount: 200 }, { label: 'Installment 2 of 2', date: '2026-06-01', amount: 200 }],
+    fees: [],
+    payments: [{ date: '2026-05-19', amount: 200, status: 'Completed' }, { date: '2026-06-19', amount: 200, status: 'Completed' }],
+  }))!;
+  assert.deepEqual(plan.payments.map(p => [p.paymentId, p.keptAsFee]), [[sameDay.id, 15], [june.id, null]]);
+  assert.deepEqual(plan.removePayments.map(p => p.paymentId), [twice.id]);
+});

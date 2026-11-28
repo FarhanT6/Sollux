@@ -11,7 +11,7 @@ export DATABASE_URL=postgresql://localhost:5432/sollux_dev
 export DIRECT_DATABASE_URL=$DATABASE_URL
 cd backend
 npx prisma db push          # create the tables
-npm run seed:dev            # wipes and fills the demo: 10 properties, 32 accounts, 2 years of history
+npm run seed:dev            # wipes and fills the demo: 10 properties, 38 accounts, 2 years of history and every staged situation
 ```
 `seed:dev` refuses any DATABASE_URL that is not on localhost.
 

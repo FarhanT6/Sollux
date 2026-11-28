@@ -157,6 +157,10 @@ const hasStreetNumber = (a: string) => /^\s*\d+[A-Za-z]?\s+\S/.test(a);
 export async function lookupPropertyTax(propertyId: string, onProgress?: (t: string) => void, cancelled: () => Promise<boolean> = async () => false): Promise<LookupRun> {
   const p = await db.property.findUnique({ where: { id: propertyId }, select: { id: true, userId: true, address: true, city: true, state: true, zip: true, county: true, apn: true, ownerEntity: true } });
   if (!p) return { ok: false, report: null, error: 'Property not found', steps: 0, costUsd: 0 };
+  // The demo portfolio's parcels are invented: no county site is searched for them (src/demo).
+  if ((await db.user.findUnique({ where: { id: p.userId }, select: { isDemo: true } }))?.isDemo) {
+    return { ok: false, report: null, error: 'This is the demo account: its parcels are made up, so Sollux does not search the county site.', steps: 0, costUsd: 0 };
+  }
   return withAiContext({ userId: p.userId }, async () => {
     if (!process.env.ANTHROPIC_API_KEY) return { ok: false, report: null, error: 'AI is not configured.', steps: 0, costUsd: 0 };
     // Before any browser opens: a run the budget would stop at its first step

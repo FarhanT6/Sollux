@@ -9,6 +9,8 @@
 if (process.env.NODE_ENV === 'production' || process.env.RENDER) {
   throw new Error('devAuth is for local development only');
 }
+// The local dev stack (routes/demo.ts keeps the mock tenant's portal sign-in when it loads the demo).
+process.env.SOLLUX_DEV_STACK = '1';
 const Module = require('module');
 const path = require('path');
 const stubs = {

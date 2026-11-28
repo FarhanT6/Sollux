@@ -532,6 +532,10 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
     },
   });
   if (!account) return { ok: false, filed: 0, review: 0, applied: 0, downloads: 0, summary: '', error: isCard ? 'Card not found' : 'Account not found' };
+  // The demo portfolio's accounts are invented: never sign in to a real site with them (src/demo).
+  if ((await db.user.findUnique({ where: { id: account.property.userId }, select: { isDemo: true } }))?.isDemo) {
+    return { ok: false, filed: 0, review: 0, applied: 0, downloads: 0, summary: '', error: 'This is the demo account: its accounts and their numbers are made up, so Sollux does not visit the provider’s website for them.' };
+  }
   // The login page: the one the owner saved (or a bill printed), else the
   // provider directory's; the agent finds "Sign in" from a home page.
   // An account with no login starts on the provider's bill lookup page when

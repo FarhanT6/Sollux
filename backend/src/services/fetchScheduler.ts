@@ -53,7 +53,8 @@ export async function lastScheduleRun(): Promise<Date | null> {
 /** Queue a fetch for every login with an account due. Returns how many were queued and why the rest were not. */
 export async function scheduleAllScrapes(now = new Date()): Promise<{ queued: number; accounts: number; notDue: number }> {
   const rows = await db.utilityAccount.findMany({
-    where: { syncEnabled: true, isActive: true, escrowLoanId: null, billingCadence: { not: 'ONE_TIME' } },
+    // The demo portfolio's accounts are invented (src/demo): never fetched.
+    where: { syncEnabled: true, isActive: true, escrowLoanId: null, billingCadence: { not: 'ONE_TIME' }, property: { user: { isDemo: false } } },
     select: {
       id: true, providerName: true, providerSlug: true, loginUrl: true, usernameEnc: true, passwordEnc: true, lookupCustomerId: true,
       billingCadence: true, termMonths: true, lastAgentRunAt: true, property: { select: { userId: true } },

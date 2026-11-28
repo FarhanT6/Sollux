@@ -41,3 +41,11 @@ test('an insurance premium up on the year before, and a loan at a high rate', ()
   assert.equal(s.find(x => x.kind === 'INSURANCE_UP')?.perYear, 300);
   assert.equal(s.find(x => x.kind === 'HIGH_RATE_LOAN')?.perYear, 3000);
 });
+
+test('the owner\'s and the family\'s own bills are never idle or duplicates', () => {
+  const months = { '2026-08': 70, '2026-09': 70, '2026-10': 70 };
+  // A personal phone plan and a parent's phone at a property with no lease: neither idle nor a pair.
+  const mine = acct({ id: 'p1', category: 'PHONE', providerName: 'Phone Co', charges: months, personal: true });
+  const theirs = acct({ id: 'p2', category: 'PHONE', providerName: 'Other Phone Co', charges: months, personal: true });
+  assert.deepEqual(findSavings([mine, theirs], [], new Set(), '2026-11').map(x => x.kind), []);
+});

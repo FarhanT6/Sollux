@@ -1,0 +1,84 @@
+/**
+ * The demo portfolio (src/demo) loaded from the app the way the team's shared dev login does it
+ * (routes/demo.ts, DEMO_LOGINS): every staged situation lands where the app looks for it, the account
+ * becomes a demo that nothing fetches from real websites, starting over replaces it, and an account
+ * with real records is never touched.
+ */
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startApi, skip, OWNER, TEST_DB, type TestApi } from './server';
+
+let api: TestApi;
+let userId = '';
+const send = (method: string, path: string, body?: unknown) => fetch(`${api.url}/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+const json = async (method: string, path: string) => (await send(method, path)).json() as Promise<any>;
+
+async function load(): Promise<any> {
+  const r = await send('POST', '/demo/load');
+  assert.equal(r.status, 202, await r.text());
+  for (let i = 0; i < 120; i++) {
+    const d = await json('GET', '/demo');
+    if (d.status?.state !== 'running') return d;
+    await new Promise(res => setTimeout(res, 1000));
+  }
+  throw new Error('the demo did not finish loading');
+}
+
+before(async () => {
+  if (skip) return;
+  api = await startApi({ DEMO_LOGINS: OWNER.email });
+  process.env.DATABASE_URL = TEST_DB;
+  userId = (await api.db.user.create({ data: { ...OWNER, trialEndsAt: new Date(Date.now() + 10 * 86_400_000) } })).id;
+});
+after(async () => {
+  if (skip) return;
+  // The scheduler's queues hold Redis connections open: close them so the file ends.
+  const queues = await import('../../src/workers/queues') as Record<string, any>;
+  for (const q of Object.values(queues)) if (q && typeof q.disconnect === 'function') await Promise.resolve(q.disconnect()).catch(() => {});
+  const { db } = await import('../../src/config/db');
+  await db.$disconnect().catch(() => {});
+  await api.stop();
+});
+
+test('the shared dev login loads the demo, and every staged situation is where the app looks', { skip }, async () => {
+  const first = await json('GET', '/demo');
+  assert.deepEqual([first.isDemo, first.allowed, first.canLoad], [false, true, true]);
+  const d = await load();
+  assert.equal(d.status.state, 'done', d.status.error);
+  assert.ok(d.status.scenarios.length >= 30, `${d.status.scenarios.length} scenarios`);
+
+  const u = await api.db.user.findUniqueOrThrow({ where: { id: userId } });
+  assert.deepEqual([u.isDemo, u.subscriptionTier, u.subscriptionStatus], [true, 'PORTFOLIO', 'active']);
+  assert.equal(await api.db.property.count({ where: { userId } }), 10);
+  assert.equal(await api.db.aiUsage.count({ where: { userId } }), 0, 'no made-up AI spend in a hosted account');
+
+  const needs = await json('GET', '/dashboard/needs-you');
+  assert.deepEqual(needs.sections.map((s: any) => s.key).sort(), ['blocked', 'conflicts', 'figures', 'loan-payments', 'logins', 'review', 'transfers']);
+  const fees = await json('GET', '/statements/carried-fees');
+  assert.ok(fees.rows.filter((r: any) => r.provider === 'City of Imperial').length >= 2, 'the 10% folded into the next bill is found');
+  const savings = await json('GET', '/insights/savings');
+  const kinds = new Set((savings.items ?? savings.savings ?? []).map((s: any) => s.kind));
+  for (const k of ['LATE_FEES', 'CARD_FEES', 'RISING_BILL', 'INSURANCE_UP', 'IDLE_SERVICE', 'DUPLICATE_SERVICE', 'HIGH_RATE_LOAN']) assert.ok(kinds.has(k), `savings: ${k}`);
+  const loans = await api.db.loan.findMany({ where: { userId }, select: { lender: true, isActive: true, utilityAccountId: true } });
+  assert.ok(loans.some(l => l.lender === 'Coastline Credit Union' && l.utilityAccountId), 'the credit-union statements made their loan');
+  assert.ok(loans.some(l => l.lender === 'Harbor Premium Financing' && !l.isActive), 'the hand-typed copy of the billed loan is set aside');
+});
+
+test('a demo account is never fetched from a real website', { skip }, async () => {
+  const { scheduleAllScrapes } = await import('../../src/services/fetchScheduler');
+  const r = await scheduleAllScrapes(new Date());
+  assert.equal(r.accounts, 0, 'the demo’s accounts with saved logins are left out of the schedule');
+});
+
+test('starting over replaces the demo; an account with real records is refused', { skip }, async () => {
+  const before = await api.db.statement.count({ where: { utilityAccount: { property: { userId } } } });
+  const d = await load();
+  assert.equal(d.status.state, 'done', d.status.error);
+  assert.equal(await api.db.property.count({ where: { userId } }), 10);
+  assert.equal(await api.db.statement.count({ where: { utilityAccount: { property: { userId } } } }), before);
+  // The same records, no longer marked as the demo: never cleared.
+  await api.db.user.update({ where: { id: userId }, data: { isDemo: false } });
+  const refused = await send('POST', '/demo/load');
+  assert.equal(refused.status, 409);
+  assert.equal(await api.db.property.count({ where: { userId } }), 10);
+});

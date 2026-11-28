@@ -36,6 +36,9 @@ export interface AccountFacts {
   cardFeesLast12: number;
   /** Bills paid after their due day in the last 12 months, of those paid. */
   latePaid: number;
+  /** The owner's or a family member's own bill (utility_accounts.isPersonal): never "idle", and one
+   *  person's phone is not a duplicate of another's. */
+  personal?: boolean;
 }
 
 export interface LoanFacts { id: string; propertyName: string | null; lender: string; rate: number; balance: number }
@@ -89,7 +92,7 @@ export function findSavings(accounts: AccountFacts[], loans: LoanFacts[], occupi
         propertyId: a.propertyId, propertyName: a.propertyName, link: ACCOUNT_LINK(a),
       });
     }
-    if (IDLE.includes(a.category) && !occupied.has(a.propertyId)) {
+    if (IDLE.includes(a.category) && !a.personal && !occupied.has(a.propertyId)) {
       const recent = sum(a, last3);
       if (recent > 0) out.push({
         kind: 'IDLE_SERVICE', title: `${name(a)} at a property with no tenant`, perYear: r0((recent / 3) * 12),
@@ -101,7 +104,7 @@ export function findSavings(accounts: AccountFacts[], loans: LoanFacts[], occupi
 
   // Two of the same service at one property, both billing.
   const byKey = new Map<string, AccountFacts[]>();
-  for (const a of accounts) if (IDLE.includes(a.category) && sum(a, last3) > 0) {
+  for (const a of accounts) if (IDLE.includes(a.category) && !a.personal && sum(a, last3) > 0) {
     const k = `${a.propertyId}|${a.category}`; byKey.set(k, [...(byKey.get(k) ?? []), a]);
   }
   for (const list of byKey.values()) if (list.length > 1) {

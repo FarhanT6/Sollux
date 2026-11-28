@@ -18,7 +18,7 @@ export async function savingsReport(userId: string) {
   const [accounts, statements, payments, loans, leased] = await Promise.all([
     db.utilityAccount.findMany({
       where: { isActive: true, property: { userId, status: { not: 'SOLD' } } },
-      select: { id: true, propertyId: true, providerName: true, category: true, accountNumber: true, property: { select: { nickname: true, address: true } } },
+      select: { id: true, propertyId: true, providerName: true, category: true, accountNumber: true, isPersonal: true, property: { select: { nickname: true, address: true, type: true } } },
     }),
     db.statement.findMany({
       where: { utilityAccount: { isActive: true, property: { userId } }, statementDate: { gte: twoYears }, isScheduled: false, isDownPayment: false },
@@ -52,12 +52,14 @@ export async function savingsReport(userId: string) {
       feesLast12: mine.filter(s => s.statementDate >= yearAgo).reduce((t, s) => t + n(s.penaltiesFees), 0),
       cardFeesLast12: paid.reduce((t, p) => t + n(p.feeAmount), 0),
       latePaid: paid.filter(p => { const d = p.statementId ? due.get(p.statementId) : null; return !!d && p.paymentDate.getTime() > d.getTime() + 86400000; }).length,
+      personal: a.isPersonal,
     };
   });
   const loanFacts: LoanFacts[] = loans
     .filter(l => l.interestRate != null)
     .map(l => ({ id: l.id, lender: l.lender, rate: n(l.interestRate), balance: n(l.currentBalance ?? l.originalAmount), propertyName: l.property ? l.property.nickname || l.property.address : null }));
-  const occupied = new Set(leased.map(l => l.unit.propertyId));
+  // Lived in: leased, or the owner's own home (a home has no lease, and its internet is not idle).
+  const occupied = new Set([...leased.map(l => l.unit.propertyId), ...accounts.filter(a => a.property.type === 'PRIMARY').map(a => a.propertyId)]);
 
   const savings = findSavings(facts, loanFacts, occupied, month);
   return { savings, total: savings.filter(s => s.kind !== 'HIGH_RATE_LOAN').reduce((t, s) => t + s.perYear, 0) };

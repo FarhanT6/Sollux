@@ -5,7 +5,8 @@ import { TRIAL_DAYS, canWrite, isPlatformAdmin, accessOf } from '../lib/plans';
 import { withAiContext } from '../ai/meter';
 
 const WRITE = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-const WRITE_ALWAYS = /^\/api\/(billing|settings|telemetry|account|auth)(\/|$|\?)/;
+// demo: loading the demo portfolio sets the plan itself (routes/demo.ts, DEMO_LOGINS only).
+const WRITE_ALWAYS = /^\/api\/(billing|settings|telemetry|account|auth|demo)(\/|$|\?)/;
 
 // Extend Express Request to include userId
 declare global {
