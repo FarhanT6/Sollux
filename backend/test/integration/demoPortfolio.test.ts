@@ -45,7 +45,7 @@ test('the shared dev login loads the demo, and every staged situation is where t
   assert.deepEqual([first.isDemo, first.allowed, first.canLoad], [false, true, true]);
   const d = await load();
   assert.equal(d.status.state, 'done', d.status.error);
-  assert.ok(d.status.scenarios.length >= 30, `${d.status.scenarios.length} scenarios`);
+  assert.ok(d.status.scenarios.length >= 31, `${d.status.scenarios.length} scenarios`);
 
   const u = await api.db.user.findUniqueOrThrow({ where: { id: userId } });
   assert.deepEqual([u.isDemo, u.subscriptionTier, u.subscriptionStatus], [true, 'PORTFOLIO', 'active']);
@@ -56,6 +56,11 @@ test('the shared dev login loads the demo, and every staged situation is where t
   assert.deepEqual(needs.sections.map((s: any) => s.key).sort(), ['blocked', 'conflicts', 'figures', 'loan-payments', 'logins', 'review', 'transfers']);
   const fees = await json('GET', '/statements/carried-fees');
   assert.ok(fees.rows.filter((r: any) => r.provider === 'City of Imperial').length >= 2, 'the 10% folded into the next bill is found');
+  // A payment on file the city had not received: the new bill keeps its past due, and the bill before has the 10%.
+  const meter = await api.db.utilityAccount.findFirstOrThrow({ where: { property: { userId }, providerName: 'City of Imperial', serviceLabel: 'Irrigation meter' } });
+  const [newest, before] = await api.db.statement.findMany({ where: { utilityAccountId: meter.id }, orderBy: { statementDate: 'desc' }, take: 2 });
+  assert.deepEqual([Number(newest!.amountDue), Number(newest!.pastDueCarried)], [61.35, 70.51]);
+  assert.equal(Number(before!.carriedFee), 6.41);
   const savings = await json('GET', '/insights/savings');
   const kinds = new Set((savings.items ?? savings.savings ?? []).map((s: any) => s.kind));
   for (const k of ['LATE_FEES', 'CARD_FEES', 'RISING_BILL', 'INSURANCE_UP', 'IDLE_SERVICE', 'DUPLICATE_SERVICE', 'HIGH_RATE_LOAN']) assert.ok(kinds.has(k), `savings: ${k}`);
