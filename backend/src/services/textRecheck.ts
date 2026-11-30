@@ -1,7 +1,8 @@
 /**
  * Statements already on file read again by the free text readers that check their own arithmetic:
- * an HOA manager's running ledger (applyLedgerFromText) and a credit union's loan statement
- * (applyLoanStatementFromText). Bills those layouts were read wrong — an HOA bill as its whole
+ * an HOA manager's running ledger (applyLedgerFromText), a credit union's loan statement
+ * (applyLoanStatementFromText), and — from the page-ordered text — a previous-balance summary box
+ * (applyPreviousBalanceBoxFromText, City of Imperial) and IID's lines (applyIidFromText). Bills those layouts were read wrong — an HOA bill as its whole
  * balance, a loan bill as its total plus the past due again, or as $0 — kept their figures until
  * the owner re-read each account, and re-reading needed the model. This reads each saved PDF's
  * text layer (no model), and where a reader takes the bill and its figures differ from what is
@@ -13,7 +14,8 @@
 import { Prisma } from '@prisma/client';
 import { db } from '../config/db';
 import { downloadDocument } from './s3Service';
-import { applyLedgerFromText, applyLoanStatementFromText, type ExtractedBillData } from './pdfImportService';
+import { applyLedgerFromText, applyLoanStatementFromText, applyPreviousBalanceBoxFromText, applyIidFromText, type ExtractedBillData } from './pdfImportService';
+import { layoutText } from './pdfForms';
 import { restoreLateFees } from './lateFees';
 import { settleCarriedFees } from './carriedFees';
 import { syncLoanFromStatement } from './loanStatements';
@@ -30,18 +32,23 @@ export async function recheckStoredStatements(opts: {
   userId?: string; categories?: string[]; textOf?: (pdfKey: string) => Promise<string>;
   /** Only these accounts (any category). */
   accountIds?: string[];
+  /** Only these bills (any category). */
+  statementIds?: string[];
   /** Also bills the owner edited by hand: the owner asked for the PDF's figures. */
   includeOwnerEdited?: boolean;
   /** Only bills dated in the last this many days (the nightly check). */
   recentDays?: number;
+  /** The page-ordered text (the box and IID readers need labels beside their amounts); else read from the PDF. */
+  rowsOf?: (pdfKey: string) => Promise<string>;
 } = {}): Promise<{ checked: number; fixed: number; loans: number; lines: RecheckLine[] }> {
   const rows = await db.statement.findMany({
     where: {
       pdfS3Key: { not: null }, isDownPayment: false, isScheduled: false,
       ...(opts.recentDays ? { statementDate: { gte: new Date(Date.now() - opts.recentDays * 86_400_000) } } : {}),
       ...(opts.accountIds ? { utilityAccountId: { in: opts.accountIds } } : {}),
+      ...(opts.statementIds ? { id: { in: opts.statementIds } } : {}),
       utilityAccount: {
-        ...(opts.accountIds ? {} : { category: { in: (opts.categories ?? ['LOAN', 'HOA', 'OTHER']) as never[] } }),
+        ...(opts.accountIds || opts.statementIds ? {} : { category: { in: (opts.categories ?? ['LOAN', 'HOA', 'OTHER']) as never[] } }),
         ...(opts.userId ? { property: { userId: opts.userId } } : {}),
       },
     },
@@ -57,11 +64,26 @@ export async function recheckStoredStatements(opts: {
     if (raw.emailNotice) { lines.push({ ...line, outcome: 'email' }); continue; }
     if (raw.ownerEditedAt && !opts.includeOwnerEdited) { lines.push({ ...line, outcome: 'owner-edited' }); continue; }
     let text = '';
-    try { text = opts.textOf ? await opts.textOf(s.pdfS3Key!) : (await pdfParse(await downloadDocument(s.pdfS3Key!))).text ?? ''; } catch { lines.push(line); continue; }
+    let buffer: Buffer | null = null;
+    try {
+      if (opts.textOf) text = await opts.textOf(s.pdfS3Key!);
+      else { buffer = await downloadDocument(s.pdfS3Key!); text = (await pdfParse(buffer)).text ?? ''; }
+    } catch { lines.push(line); continue; }
     checked++;
     const ex = {} as ExtractedBillData;
     applyLedgerFromText(text, ex);
     if (ex.amountDue == null) applyLoanStatementFromText(text, ex);
+    // A "previous balance / payment received / total current charges" box (City of Imperial) and IID's
+    // lines: read from the page-ordered text, each only when its figures add up to a total the bill prints.
+    let boxRead = false;
+    if (ex.amountDue == null) {
+      const pageText = opts.rowsOf ? await opts.rowsOf(s.pdfS3Key!).catch(() => '') : buffer ? await layoutText(buffer).catch(() => '') : text;
+      if (pageText) {
+        applyPreviousBalanceBoxFromText(pageText, ex);
+        if (ex.amountDue == null) applyIidFromText(pageText, ex);
+        boxRead = ex.amountDue != null;
+      }
+    }
     if (ex.amountDue == null || ex.statedTotalDue == null) {
       // A loan statement whose figures do not add up still tells its loan the balance and rate.
       if (ex.loanStatement) { ex.statementDate = s.statementDate.toISOString().slice(0, 10); if (await syncLoanFromStatement(s.utilityAccountId, ex).catch(() => null)) loans++; }
@@ -82,15 +104,18 @@ export async function recheckStoredStatements(opts: {
           chargesExcludingFees: ex.currentCharges ?? ex.amountDue,
           pastDueCarried: carried,
           balance: ex.statedTotalDue,
-          penaltiesFees: null,
+          // A ledger's or loan statement's fees come back below; a summary box says nothing of fees, so they stay.
+          ...(boxRead ? {} : { penaltiesFees: null }),
           ...(ex.dueDate ? { dueDate: new Date(`${ex.dueDate}T00:00:00Z`) } : {}),
           rawDataJson: {
             ...raw,
             statedTotalDue: ex.statedTotalDue, totalDue: ex.statedTotalDue, previousBalance: ex.previousBalance ?? null, pastDue: carried ?? undefined,
             currentCharges: ex.currentCharges ?? ex.amountDue, paymentsReceived: ex.paymentsReceived ?? null,
             ...(ex.chargeBreakdown ? { chargeBreakdown: ex.chargeBreakdown } : {}),
-            ledgerPayments: ex.ledgerPayments ?? null, loanStatement: ex.loanStatement ?? null,
+            ...(boxRead ? {} : { ledgerPayments: ex.ledgerPayments ?? null, loanStatement: ex.loanStatement ?? null }),
             recheckedFromText: new Date().toISOString().slice(0, 10),
+            // The PDF's own figures replace whatever the identity check made of the old ones.
+            identityFixed: undefined,
             // The owner asked for the PDF's figures over their own: theirs are no longer kept.
             ...(raw.ownerEditedAt && opts.includeOwnerEdited ? { ownerEditedAt: undefined, ownerFiguresReplacedAt: new Date().toISOString() } : {}),
           } as Prisma.InputJsonValue,

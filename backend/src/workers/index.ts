@@ -186,6 +186,19 @@ setTimeout(() => void (async () => {
   console.log(`[BillIdentity] carried fixed ${counts.carried}, charge fixed ${counts.charge}, double-carried ${counts['double-carried']}, unsure ${counts.unsure}`);
 })().catch(err => console.warn('[BillIdentity] failed:', err instanceof Error ? err.message : err)), 5 * 60_000);
 
+// Once: bills whose past due the check above dropped as "counted twice" because a payment Sollux had
+// logged said nothing was owed — while the bill printed nothing received and a previous balance with
+// its penalty (City of Imperial). Read again from their PDFs, free, and checked against their own
+// printed breakdown; late fees folded into the next bill settled again (services/accountRecheck.ts).
+setTimeout(() => void (async () => {
+  const { db } = await import('../config/db');
+  const KEY = 'bill-identity:v2';
+  if (await db.appSetting.findUnique({ where: { key: KEY } }).catch(() => null)) return;
+  const r = await (await import('../services/accountRecheck')).repairDoubleCarried();
+  await db.appSetting.upsert({ where: { key: KEY }, create: { key: KEY, value: JSON.stringify({ ...r, at: new Date().toISOString() }) }, update: { value: JSON.stringify({ ...r, at: new Date().toISOString() }) } });
+  console.log(`[BillIdentity] v2: ${r.found} bill(s) whose past due was dropped, ${r.reread} read again from the PDF, ${r.restored} restored from their printed breakdown, ${r.left} left`);
+})().catch(err => console.warn('[BillIdentity] v2 failed:', err instanceof Error ? err.message : err)), 6 * 60_000);
+
 // Every night (2–6 am Pacific, once a day by the last run kept in app_settings, so a deploy
 // neither repeats it nor skips it): each active account's recent bills checked against their PDFs
 // with the free readers and their own arithmetic (services/accountRecheck.ts).

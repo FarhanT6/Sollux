@@ -11,7 +11,7 @@ import { recheckStoredStatements, type RecheckLine } from './textRecheck';
 import { repairEmailTotals } from './emailTotals';
 import { settleCarriedFees } from './carriedFees';
 import { syncLoanFromStatement } from './loanStatements';
-import { reconcileRecent } from './billIdentity';
+import { reconcileRecent, reconcileStatement } from './billIdentity';
 import type { ExtractedBillData } from './pdfImportService';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -89,4 +89,26 @@ export async function nightlyFigureCheck(): Promise<{ accounts: number; fixed: n
     if (r.loan && !('none' in r.loan)) loans++;
   }
   return { accounts: accounts.length, fixed, feesRemoved, emailSplit, loans };
+}
+
+/**
+ * Once (`bill-identity:v2`): bills whose carried balance the identity check dropped as "counted
+ * twice" because Sollux's own payments said nothing was owed. Some had printed "payment received
+ * $0.00" against a previous balance with a penalty in it (City of Imperial), so the past due was
+ * real. Each is read again from its PDF with the free readers (the previous-balance box among them),
+ * then checked against its own printed breakdown; the account's late fees folded into the next bill
+ * are worked out again. A bill neither puts right is left as it is and counted.
+ */
+export async function repairDoubleCarried(opts: { textOf?: (pdfKey: string) => Promise<string>; rowsOf?: (pdfKey: string) => Promise<string> } = {}): Promise<{ found: number; reread: number; restored: number; left: number }> {
+  const rows = await db.statement.findMany({
+    where: { rawDataJson: { path: ['identityFixed'], equals: 'double-carried' } },
+    select: { id: true, utilityAccountId: true },
+  });
+  if (!rows.length) return { found: 0, reread: 0, restored: 0, left: 0 };
+  const r = await recheckStoredStatements({ statementIds: rows.map(s => s.id), textOf: opts.textOf, rowsOf: opts.rowsOf });
+  let restored = 0;
+  for (const s of rows) if (await reconcileStatement(s.id).catch(() => 'skipped') === 'printed') restored++;
+  for (const id of new Set(rows.map(s => s.utilityAccountId))) await settleCarriedFees(id).catch(() => null);
+  const left = await db.statement.count({ where: { id: { in: rows.map(s => s.id) }, rawDataJson: { path: ['identityFixed'], equals: 'double-carried' } } });
+  return { found: rows.length, reread: r.fixed, restored, left };
 }

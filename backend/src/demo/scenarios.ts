@@ -13,6 +13,7 @@ import { saveStatement, buildRawData } from '../services/saveStatement';
 import type { ExtractedBillData } from '../services/pdfImportService';
 import { settleCarriedFees } from '../services/carriedFees';
 import { linkBilledLoans } from '../services/billedLoans';
+import { recheckStoredStatements } from '../services/textRecheck';
 import { encrypt } from '../crypto/encrypt';
 
 const DAY = 86_400_000;
@@ -93,6 +94,42 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     scn('carried-fee', 'A city adds 10% to an unpaid balance without listing a late fee',
       'Two bills left unpaid; each next bill carried the balance in 10% bigger. Sollux finds the difference and puts it on the bill paid late as a late fee ("Late fee (added to the next bill)"). A shut-off notice is open.',
       `${P.imperial.nickname} → City of Imperial; Bills → Fees; Overview → Needs attention`);
+  }
+
+  // ── 2b. A payment logged in Sollux that the city had not received by its next bill ─────────────
+  // The next bill printed "Payment received $0.00" and the balance carried in with its 10% added. It was
+  // read with the whole total as its own charge; the identity check took the payment Sollux had on file
+  // as proof nothing was owed and dropped the past due as "counted twice". Now the bill's own breakdown
+  // decides: the past due stays, the free re-read takes the bill's box, and the 10% lands on the bill before.
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.imperial.id, providerName: 'City of Imperial', providerSlug: 'gmail-fallback', category: 'WATER', accountNumber: '123456-654321', billingCadence: 'MONTHLY', serviceLabel: 'Irrigation meter' } });
+    c.bump('utilityAccounts');
+    const thisAt = firstOf(TODAY), lastAt = addMonths(thisAt, -1), priorAt = addMonths(thisAt, -2);
+    const prevBox = r2(64.1 * 1.1), current = 61.35, total = r2(prevBox + current);
+    const bill = async (at: Date, ex: Partial<ExtractedBillData>, lines: [string, string][]) => {
+      const full = { providerName: 'City of Imperial', accountNumber: '123456-654321', statementDate: ymd(at), dueDate: ymd(addDays(at, 14)), utilityType: 'WATER', ...ex } as ExtractedBillData;
+      const key = pdfKey(P.imperial, a.id, at);
+      const written = await c.writePdf(key, 'City of Imperial — water statement', [['BILLING DATE', ymd(at)], ...lines, ['DUE BY:', ymd(addDays(at, 14))]]);
+      c.bump('statements');
+      return saveStatement({ accountId: a.id, ex: full, statementDate: at, existing: null, rawData: { ...buildRawData(full, 'pdf_import', 'ai'), demo: true }, pdfS3Key: written ?? key, pdf: 'replace' });
+    };
+    const box = (prev: number, paid: number, cur: number): [string, string][] => [['PREVIOUS BALANCE', money(prev)], ['PAYMENT RECEIVED', money(paid)], ['TOTAL CURRENT CHARGES', money(cur)], ['TOTAL AMOUNT DUE', money(r2(prev - paid + cur))]];
+    const prior = await bill(priorAt, { amountDue: 58.4, currentCharges: 58.4, previousBalance: null, statedTotalDue: 58.4 }, box(0, 0, 58.4));
+    await db.payment.create({ data: { utilityAccountId: a.id, statementId: prior.id, amount: 58.4, paymentDate: addDays(priorAt, 10), paymentMethod: 'ONLINE', status: 'PAID', bankAccountId: B.operating.id } });
+    const last = await bill(lastAt, { amountDue: 64.1, currentCharges: 64.1, previousBalance: null, paymentsReceived: 58.4, statedTotalDue: 64.1 }, box(58.4, 58.4, 64.1));
+    // Paid on the city's website three days before the next bill went out; the city had not posted it.
+    await db.payment.create({ data: { utilityAccountId: a.id, statementId: last.id, amount: 64.1, paymentDate: addDays(thisAt, -3), paymentMethod: 'ONLINE', status: 'PAID', bankAccountId: B.operating.id, notes: 'Paid online; the next bill printed it as not received' } });
+    c.bump('payments', 2);
+    // Read the way it was: the whole total as this month's own charge, the past due on top.
+    const now = await bill(thisAt, { amountDue: total, currentCharges: total, previousBalance: prevBox, paymentsReceived: 0, statedTotalDue: total }, box(prevBox, 0, current));
+    // The nightly free re-read of the bill's own page (services/textRecheck.ts): its box adds up, so it is taken.
+    const page = [`BILLING DATE ${ymd(thisAt)}`, `PREVIOUS BALANCE ${money(prevBox)}`, `DUE BY: ${ymd(addDays(thisAt, 14)).slice(5).replace('-', '/')}/${String(thisAt.getUTCFullYear()).slice(2)}`,
+      'PAYMENT RECEIVED $0.00', `TOTAL CURRENT CHARGES ${money(current)}`, 'TOTAL AMOUNT DUE', money(total)].join('\n');
+    await recheckStoredStatements({ statementIds: [now.id], textOf: async () => page });
+    await settleCarriedFees(a.id).catch(() => null);
+    scn('logged-not-received', 'A payment logged in Sollux that the city had not received by its next bill',
+      `Last month’s bill has a payment logged three days before the new bill went out, but the city’s bill printed "Payment received $0.00" and carried ${money(prevBox)} in (the balance plus 10%). The past due stays on the new bill — it is not dropped as "counted twice" because of the payment on file — its own charge is the ${money(current)} its box prints, and last month’s bill shows the 10% as a late fee. Check with the city whether the payment posted.`,
+      `${P.imperial.nickname} → City of Imperial (Irrigation meter)`);
   }
 
   // ── 3. An HOA's running ledger that reprints the months before it ───────────────────────────────
