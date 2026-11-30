@@ -14,6 +14,7 @@ import type { ExtractedBillData } from '../services/pdfImportService';
 import { settleCarriedFees } from '../services/carriedFees';
 import { linkBilledLoans } from '../services/billedLoans';
 import { recheckStoredStatements } from '../services/textRecheck';
+import { repairNoticesFiledAsBills } from '../services/noticesAsBills';
 import { encrypt } from '../crypto/encrypt';
 
 const DAY = 86_400_000;
@@ -130,6 +131,39 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     scn('logged-not-received', 'A payment logged in Sollux that the city had not received by its next bill',
       `Last month’s bill has a payment logged three days before the new bill went out, but the city’s bill printed "Payment received $0.00" and carried ${money(prevBox)} in (the balance plus 10%). The past due stays on the new bill — it is not dropped as "counted twice" because of the payment on file — its own charge is the ${money(current)} its box prints, and last month’s bill shows the 10% as a late fee. Check with the city whether the payment posted.`,
       `${P.imperial.nickname} → City of Imperial (Irrigation meter)`);
+  }
+
+  // ── 2c. A water district's late notice filed as a bill ───────────────────────────────────────────
+  // Vista Irrigation District's late notice demands the last bill's balance plus a $20 late payment
+  // penalty by a shut-off date. The penalty was read as new charges, so the notice became a "bill": a
+  // fake month due on the shut-off day, its $20 against the last bill ("down 96.6%"), the past due laid
+  // back onto bills already paid. Filed the old way here, then put back as a notice the way the one-time
+  // pass does it (services/noticesAsBills.ts); new ones are read as notices (applyLateNoticeFromText).
+  {
+    const vid = acct(P.orchard, 'Vista Irrigation District');
+    const late = [...vid.statements].reverse().find(s => s.dueDate < addDays(TODAY, -20));
+    if (late) {
+      await db.payment.deleteMany({ where: { statementId: late.id } });
+      const owed = r2(late.amountDue + late.carried), total = r2(owed + 20);
+      const mailed = addDays(late.dueDate, 12), cutoff = addDays(TODAY, 2);
+      const us = (d: Date) => `${d.getUTCMonth() + 1}/${d.getUTCDate()}/${d.getUTCFullYear()}`;
+      const key = pdfKey(P.orchard, vid.id, mailed, 'late-notice.pdf');
+      const written = await c.writePdf(key, 'Vista Irrigation District — late notice', [['LATE NOTICE', ''], ['Ending balance on last bill', owed.toFixed(2)], ['Late payment penalty', '20.00'], ['Balance due', total.toFixed(2)], ['Date mailed', us(mailed)], ['Service discontinued after 5 PM', us(cutoff)]],
+        'Your water service will be discontinued if payment is not received by 5:00 PM on the date above.');
+      // As it used to be filed: a "bill" of the penalty, the past due carried in, due on the shut-off day.
+      await db.statement.create({ data: { utilityAccountId: vid.id, statementDate: mailed, dueDate: cutoff, amountDue: 20, pastDueCarried: owed, balance: total, pdfS3Key: written ?? key,
+        rawDataJson: { source: 'pdf_import', extractedBy: 'ai', statedTotalDue: total, previousBalance: owed, currentCharges: 20, demo: true } } });
+      c.bump('statements');
+      const page = [`[Record*VI1*1*1234-5678-01*KEY=1234-5678-01*Index]`, `${owed.toFixed(2)} 20.00`, '', total.toFixed(2), '', `${String(mailed.getUTCMonth() + 1).padStart(2, '0')}/${String(mailed.getUTCDate()).padStart(2, '0')}/${mailed.getUTCFullYear()}${total.toFixed(2)}`,
+        `<A:CUTOFF_DT>${us(cutoff)}</A:CUTOFF_DT> <A:NO>1234-5678-01</A:NO> <A:TOT_LATE_BAL>${total.toFixed(2)}</A:TOT_LATE_BAL>`, 'ECNALAB NO TSAL LLIB LATE PAYMENT PENALTY',
+        'Please be aware that if your payment is not received by 5:00 PM , your water service will be discontinued until payment is received. www.vidwater.org',
+        '* * * L A T E N O T I C E * * *', us(cutoff), 'To avoid having your water service discontinued and incurring additional fees, please pay your bill immediately. However, this will result in a $49.00 fee if FedEx delivers OR a $91.00 fee if VID delivers as well as an additional $204.00 if water service is disconnected.'].join('\n');
+      const r = await repairNoticesFiledAsBills({ userId, today: TODAY, quiet: true, textOf: async k => (k === (written ?? key) ? page : '') });
+      c.bump('noticesFromBills', r.converted);
+    }
+    scn('late-notice', 'A water district’s late notice was filed as a bill',
+      'The late notice (the last bill’s balance plus a $20 late payment penalty, due by a shut-off date) is a notice, not a month of its own: the account shows a shut-off countdown and "Service shut off … unless paid" instead of "Pay by … to avoid a penalty", no fake bill compared with the last one, and the overdue bill it is about.',
+      `${P.orchard.nickname} → Vista Irrigation District; Overview → urgent notices`);
   }
 
   // ── 3. An HOA's running ledger that reprints the months before it ───────────────────────────────

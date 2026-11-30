@@ -35,7 +35,7 @@ const isReinstatement = (ex: ExtractedBillData) => (ex.alerts ?? []).some(a => /
  * Saves the notice (or updates the same one read again) and alerts the owner
  * when it is new. A reinstatement notice closes the open cancellation instead.
  */
-export async function recordNotice(userId: string, utilityAccountId: string | null, ex: ExtractedBillData, opts: { subject?: string; pdfS3Key?: string | null; source?: string } = {}) {
+export async function recordNotice(userId: string, utilityAccountId: string | null, ex: ExtractedBillData, opts: { subject?: string; pdfS3Key?: string | null; source?: string; quiet?: boolean } = {}) {
   if (isReinstatement(ex)) {
     if (utilityAccountId) {
       await db.serviceNotice.updateMany({
@@ -80,7 +80,9 @@ export async function recordNotice(userId: string, utilityAccountId: string | nu
     data: { userId, utilityAccountId, kind, provider, accountLast4: last4, noticeDate, cutoffDate, amountDemanded: amount, summary, pdfS3Key: opts.pdfS3Key ?? null, source: opts.source ?? null },
   });
   // Already covered by payments made since the notice: nothing to alert about.
-  if (await resolveIfPaid(notice.id)) return notice;
+  if (await resolveIfPaid(notice.id)) return db.serviceNotice.findUniqueOrThrow({ where: { id: notice.id } });
+  // An old notice found again (services/noticesAsBills.ts) is history, not news.
+  if (opts.quiet) return notice;
   await alertOwner(notice.id, 'new').catch(err => console.warn('[Notices] alert failed:', err instanceof Error ? err.message : err));
   return notice;
 }

@@ -336,7 +336,7 @@ Schema (use null for any field not present in the document):
   "agingBuckets": object or null — when the bill prints an aging table (commonly "Past Due | 30 Days | 60 Days | 90+ Days"), report it as {"current": n, "days30": n, "days60": n, "days90plus": n}, omitting any bucket the bill does not show. Report each bucket's own figure, not a running total,
   "creditCard": object or null — ONLY for a credit card, store card (Home Depot, Lowe's), PayPal Credit or similar revolving-credit statement, or its "minimum payment due" alert: {"issuer": "Citi", "cardName": "The Home Depot Consumer Credit Card", "network": "Visa | Mastercard | American Express | Discover or null", "last4": "8361", "cardholderName": string, "closingDate": "YYYY-MM-DD (statement closing date)", "periodStart": "YYYY-MM-DD", "dueDate": "YYYY-MM-DD", "previousBalance": n, "paymentsCredits": n (positive), "purchases": n, "feesCharged": n, "interestCharged": n, "newBalance": n, "minimumPayment": n, "creditLimit": n, "availableCredit": n, "purchaseApr": n (percent)}. Use documentKind 'credit_card_statement' for these, put the new balance in statedTotalDue and the minimum payment in amountDue,
   "expenseCategory": "string or null — ONLY for documentKind 'service_invoice': REPAIRS_MAINTENANCE | HANDYMAN | LANDSCAPING | LEGAL | PROPERTY_MANAGEMENT | CAPITAL_IMPROVEMENT | SUPPLIES | PERMITS | CITATIONS_FINES | ADVERTISING | OTHER",
-  "documentKind": "bill | past_due_notice | policy_document | not_a_bill | credit_card_statement | receipt | estimate | service_invoice — 'receipt' for a charge already paid: a payment receipt, a subscription or membership charge (Anthropic, Apple, a gym, software), an order confirmation; 'estimate' for a quote, proposal or estimate that asks for no payment yet; 'service_invoice' for a one-time invoice from a contractor, vendor or professional for work or goods (plumbing, repairs, landscaping, legal fees) — not a recurring utility, insurance or loan bill; put the vendor in providerName, the invoice number in accountNumber, the total in statedTotalDue, the job site in serviceAddress, and fill expenseCategory. 'credit_card_statement' for a credit card / store card / PayPal Credit statement or payment alert (fill creditCard). 'not_a_bill' when the document asks for no payment and is none of the kinds below: correspondence, a legal filing or court notice, a loan approval or title document, a money-transfer or payment receipt, a marketing email. For it, leave every amount null. Otherwise: 'policy_document' when the document describes an insurance policy and how it will be billed but does not itself bill a period: a renewal offer ('Your Auto Renewal Is All Set Up'), a welcome letter, a declarations page, an ID card, a payment-schedule notice. For it: fill 'insurance' (above) in full, put the document's own date in statementDate, and leave amountDue, currentCharges, previousBalance and dueDate null — its installments are in insurance.paymentSchedule. A service interruption, disconnection, shut-off, suspension or collections notice that bills nothing new is 'past_due_notice' even when it states no amount (the amount is often only in a picture in the email): fill providerName, accountNumber (a 'Customer ID' counts), serviceAddress, any cut-off date in penaltyDate, and put its wording in alerts; leave the amounts null. 'past_due_notice' ONLY when the document bills nothing new: it demands an already-overdue balance, shows no service period and no new charges. A regular invoice that carries a PAST DUE or suspension banner but also bills a new period's service is a 'bill', never a notice ('PAST DUE STATEMENT', 'FINAL NOTICE', 'service will be locked/disconnected'). For a notice: the demanded amount goes in previousBalance, currentCharges is null, any stated lock-up/disconnection or penalty date goes in penaltyDate, and its aging table in agingBuckets. Everything else is 'bill'",
+  "documentKind": "bill | past_due_notice | policy_document | not_a_bill | credit_card_statement | receipt | estimate | service_invoice — 'receipt' for a charge already paid: a payment receipt, a subscription or membership charge (Anthropic, Apple, a gym, software), an order confirmation; 'estimate' for a quote, proposal or estimate that asks for no payment yet; 'service_invoice' for a one-time invoice from a contractor, vendor or professional for work or goods (plumbing, repairs, landscaping, legal fees) — not a recurring utility, insurance or loan bill; put the vendor in providerName, the invoice number in accountNumber, the total in statedTotalDue, the job site in serviceAddress, and fill expenseCategory. 'credit_card_statement' for a credit card / store card / PayPal Credit statement or payment alert (fill creditCard). 'not_a_bill' when the document asks for no payment and is none of the kinds below: correspondence, a legal filing or court notice, a loan approval or title document, a money-transfer or payment receipt, a marketing email. For it, leave every amount null. Otherwise: 'policy_document' when the document describes an insurance policy and how it will be billed but does not itself bill a period: a renewal offer ('Your Auto Renewal Is All Set Up'), a welcome letter, a declarations page, an ID card, a payment-schedule notice. For it: fill 'insurance' (above) in full, put the document's own date in statementDate, and leave amountDue, currentCharges, previousBalance and dueDate null — its installments are in insurance.paymentSchedule. A service interruption, disconnection, shut-off, suspension or collections notice that bills nothing new is 'past_due_notice' even when it states no amount (the amount is often only in a picture in the email): fill providerName, accountNumber (a 'Customer ID' counts), serviceAddress, any cut-off date in penaltyDate, and put its wording in alerts; leave the amounts null. 'past_due_notice' ONLY when the document bills nothing new: it demands an already-overdue balance, shows no service period and no new charges. A late payment penalty the notice itself adds is not new service: a 'LATE NOTICE' with an ending balance, a late payment penalty and a cut-off date is a 'past_due_notice' (the penalty in lateFee, the total in previousBalance, the cut-off in penaltyDate). A regular invoice that carries a PAST DUE or suspension banner but also bills a new period's service is a 'bill', never a notice ('PAST DUE STATEMENT', 'FINAL NOTICE', 'service will be locked/disconnected'). For a notice: the demanded amount goes in previousBalance, currentCharges is null, any stated lock-up/disconnection or penalty date goes in penaltyDate, and its aging table in agingBuckets. Everything else is 'bill'",
   "chargeBreakdown": { "line item name": dollar_amount, ... } or null — every individual charge the bill itemises, using the bill's own wording as the key ({"Water": 118.53, "Sewer": 121.50} for a bill splitting the two). Include credits and discounts as negative values. This is how a total is explained later, so itemise whenever the bill does,
   "alerts": ["string", ...] — notable flags: past due, late fees, NSF, payment plan, high usage, leak, outage credit, SCRA, debt collection notice, legal action warning, etc.
 }
@@ -3709,6 +3709,66 @@ export function applyCancellationNoticeFromText(ex: ExtractedBillData, text: str
   }
 }
 
+/**
+ * A water district's late notice (Vista Irrigation District, printed by InfoSend): "L A T E  N O T I C E",
+ * the ending balance on the last bill, a LATE PAYMENT PENALTY and their total, the date mailed, and a
+ * cut-off date by which "your water service will be discontinued" (5 PM). It bills nothing new — "the late
+ * fee can be paid on the next regular cycle billing" — but the penalty read as new charges made it a bill:
+ * a fake month due on the shut-off day, its $20 compared with the last bill ("down 96.6%"), and the past
+ * due laid back onto bills already paid. Read here as the notice it is: the total demanded, the penalty
+ * as a fee, the cut-off as the shut-off date. The page's own data tags (CUTOFF_DT, TOT_LATE_BAL, NO) are
+ * taken first; the printed figures only when the ending balance and the penalty add up to the total.
+ */
+export function applyLateNoticeFromText(ex: ExtractedBillData, text: string): void {
+  const spacedLate = /L\s?A\s?T\s?E\s+N\s?O\s?T\s?I\s?C\s?E/.test(text);
+  const tagCutoff = /<\s*A:CUTOFF_DT\s*>\s*(\d{1,2}\/\d{1,2}\/\d{4})/i.exec(text);
+  const discontinued = /service\s+will\s+be\s+discontinued|water\s+service\s+discontinued/i.test(text);
+  if (!discontinued || !(spacedLate || tagCutoff)) return;
+  // A regular bill prints new service (meter readings, a service period, "current charges"): never this.
+  if (/TOTAL\s+CURRENT\s+CHARGES|Current\s+Reading|Prior\s+Reading/i.test(text)) return;
+  const num = (s: string) => Number(s.replace(/,/g, ''));
+  const tagTotal = /<\s*A:TOT_LATE_BAL\s*>\s*([\d,]+\.\d{2})/i.exec(text);
+  let total = tagTotal ? num(tagTotal[1]!) : null;
+  // "412.30 20.00 … 432.30": the ending balance on the last bill, the late payment penalty, their total.
+  let ending: number | null = null, penalty: number | null = null;
+  for (const m of text.matchAll(/(?<![\d.])([\d,]+\.\d{2})\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})(?![\d])/g)) {
+    const a = num(m[1]!), b = num(m[2]!), t = num(m[3]!);
+    if (Math.abs(a + b - t) > 0.005 || b <= 0 || (total != null && Math.abs(t - total) > 0.005)) continue;
+    ending = a; penalty = b; total = t;
+    break;
+  }
+  if (total == null || total <= 0) return;
+  const cutoff = tagCutoff ? parseDate(tagCutoff[1]!) : (() => {
+    const m = /(\d{1,2}\/\d{1,2}\/\d{4})\s*To\s+avoid\s+having\s+your\s+water\s+service\s+discontinued/i.exec(text);
+    return m ? parseDate(m[1]!) : null;
+  })();
+  // The date mailed prints against the total ("11/10/2026432.30").
+  const totalText = total.toFixed(2);
+  const mailed = new RegExp(`(\\d{2}\\/\\d{2}\\/\\d{4})\\s*${totalText.replace('.', '\\.')}`).exec(text);
+  const acct = /<\s*A:NO\s*>\s*([\d-]{6,})/i.exec(text)?.[1] ?? /\b(\d{4}-\d{4}-\d{2})\b/.exec(text)?.[1] ?? null;
+  const threatened = [...text.matchAll(/\$\s*([\d,]+\.\d{2})\s+fee\s+if\s+([A-Za-z]+)\s+delivers|additional\s+\$\s*([\d,]+\.\d{2})\s+if\s+water\s+service\s+is\s+disconnected/gi)];
+  const doorHanger = threatened.filter(m => m[1]).map(m => `$${m[1]} if ${m[2]} delivers a door hanger`);
+  const shutOffFee = threatened.find(m => m[3])?.[3];
+
+  if (/vidwater|Vista\s+Irrigation/i.test(text)) ex.providerName = 'Vista Irrigation District';
+  if (acct) ex.accountNumber = acct;
+  ex.documentKind = 'past_due_notice';
+  if (mailed) ex.statementDate = parseDate(mailed[1]!) ?? ex.statementDate;
+  ex.billingPeriodStart = null; ex.billingPeriodEnd = null;
+  ex.amountDue = null; ex.currentCharges = null; ex.paymentsReceived = null; ex.isPaid = false;
+  ex.chargeBreakdown = null;
+  ex.previousBalance = total;
+  ex.statedTotalDue = total;
+  ex.lateFee = penalty;
+  ex.dueDate = cutoff ?? ex.dueDate;
+  ex.penaltyDate = cutoff ?? ex.penaltyDate;
+  ex.alerts = [
+    `Late notice: ${'$' + total.toFixed(2)} due${cutoff ? ` by 5 PM ${cutoff}` : ''} or water service is discontinued`
+      + (ending != null && penalty != null ? ` (${'$' + ending.toFixed(2)} past due + ${'$' + penalty.toFixed(2)} late payment penalty)` : ''),
+    ...(doorHanger.length || shutOffFee ? [`Further fees: ${[...doorHanger, ...(shutOffFee ? [`$${shutOffFee} if service is disconnected`] : [])].join('; ')}`] : []),
+  ];
+}
+
 export function sanitiseLateFee(ex: ExtractedBillData): void {
   const FEE_LINE = /late\s*(?:fee|charge|payment\s*(?:fee|charge|penalty))|penalt|overdue\s*charge|nsf|returned\s*(?:check|payment)|finance\s*charge|interest\s*charge|reinstatement\s*fee/i;
   if (ex.chargeBreakdown) {
@@ -4396,8 +4456,12 @@ export async function parseBill(
     // also bills the next two months of service; classified as a notice it
     // was attached instead of filed, and the cycle went missing. The
     // classification is only trusted when the document truly bills nothing.
+    // A late payment penalty the notice itself adds is not a new period's service: Vista Irrigation
+    // District's late notice charges $20 and bills nothing else, and read as a bill it became a fake month.
+    const onlyPenalty = (extracted.currentCharges ?? 0) > 0 && extracted.lateFee != null
+      && (extracted.currentCharges ?? 0) <= Math.abs(extracted.lateFee) + 0.01;
     if (extracted.documentKind === 'past_due_notice'
-        && ((extracted.currentCharges ?? 0) > 0 || extracted.billingPeriodStart || extracted.billingPeriodEnd)) {
+        && (((extracted.currentCharges ?? 0) > 0 && !onlyPenalty) || extracted.billingPeriodStart || extracted.billingPeriodEnd)) {
       extracted.documentKind = 'bill';
     }
     // A card statement keeps its figures as read: the fixers below are for
@@ -4424,6 +4488,7 @@ export async function parseBill(
         applyInsuranceFromText(extracted, text);
         applyPayInFullFromText(extracted, text);
         applyCancellationNoticeFromText(extracted, text);
+        applyLateNoticeFromText(extracted, text);
         applyPremiumFinanceFromText(extracted, text);
         applyBalanceForwardFromText(text, extracted);
         applyStudentLoanFromText(text, extracted);

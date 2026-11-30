@@ -161,7 +161,7 @@ export default function UtilityAccountScreen(v: UtilityAccountView) {
             return (
               <Row key={s.id} onClick={() => setBill(s)}
                 title={<>{billMonthLabel(s)}{s.id === v.latestId && <span className="ios-tint" style={{ fontSize: 13, marginLeft: 6 }}>Latest</span>}{s.id === nextUpId && <span className="ios-tint" style={{ fontSize: 13, marginLeft: 6 }}>Next installment</span>}</>}
-                subtitle={<><span className={TONE[st.color]}>{st.label}</span>{s.dueDate ? ` · due ${fmtDate(s.dueDate, 'MMM d')}` : ''}</>}
+                subtitle={<><span className={TONE[st.color]}>{st.label}</span>{s.dueDate ? ` · due ${fmtDate(s.dueDate, 'MMM d')}` : ''}{Number(s.carriedFee ?? 0) > 0.005 && <span className="ios-red">{` · +${fmtMoney(Number(s.carriedFee))} late fee after`}</span>}</>}
                 value={<span className={total < 0 ? 'ios-green' : 'strong'}>{total < 0 ? `−${fmtMoney(-total)}` : fmtMoney(total)}</span>}
                 swipe={v.isPaid(s)
                   ? [{ label: 'Unpaid', color: 'var(--ios-orange)', onClick: () => v.markUnpaid(s) }]
@@ -292,7 +292,9 @@ export default function UtilityAccountScreen(v: UtilityAccountView) {
 
 function BillDetail({ s, v, status, close }: { s: any; v: UtilityAccountView; status: { color: 'green' | 'amber' | 'red'; label: string }; close: () => void }) {
   const total = v.totalDueOf(s) ?? Number(s.amountDue ?? 0);
-  const charge = Number(s.amountDue ?? 0);
+  // As the bill printed it; a late fee charged after it went out is its own line.
+  const lateAfter = Number(s.carriedFee ?? 0) > 0.005 ? Number(s.carriedFee) : 0;
+  const charge = Number(s.amountDue ?? 0) - lateAfter;
   const pastDue = s.pastDueCarried != null ? Number(s.pastDueCarried) : null;
   const breakdown = (s.rawDataJson?.chargeBreakdown ?? {}) as Record<string, number>;
   const txns = (Array.isArray(s.rawDataJson?.transactions) ? s.rawDataJson.transactions : []) as { date: string; description: string; amount: number }[];
@@ -315,7 +317,8 @@ function BillDetail({ s, v, status, close }: { s: any; v: UtilityAccountView; st
           <Row title={pastDue > 0 ? 'Past due carried in' : 'Credit carried in'} chevron={false}
             value={<span className={pastDue > 0 ? (paid ? '' : 'ios-red') : 'ios-green'}>{pastDue > 0 ? fmtMoney(pastDue) : `−${fmtMoney(-pastDue)}`}</span>} />
         )}
-        {Number(s.penaltiesFees ?? 0) > 0 && <Row title="Penalties and fees" chevron={false} value={<span className="ios-red">{fmtMoney(s.penaltiesFees)}</span>} />}
+        {lateAfter > 0 && <Row title="Late fee charged after this bill" subtitle="In the next bill's balance" chevron={false} value={<span className="ios-red">{fmtMoney(lateAfter)}</span>} />}
+        {Number(s.penaltiesFees ?? 0) - lateAfter > 0.005 && <Row title="Penalties and fees" chevron={false} value={<span className="ios-red">{fmtMoney(Number(s.penaltiesFees) - lateAfter)}</span>} />}
         {s.penaltyDate && !paid && <Row title={new Date(s.penaltyDate) >= new Date() ? 'Penalty after' : 'Penalty assessed'} chevron={false} value={<span className="ios-tint">{fmtDate(s.penaltyDate, 'MMM d, yyyy')}</span>} />}
         {s.trueUpDeferred != null && Number(s.trueUpDeferred) !== 0 && <Row title="Deferred to true-up" chevron={false} value={fmtMoney(s.trueUpDeferred)} />}
         {s.usageValue && <Row title="Usage" chevron={false} value={`${s.usageValue} ${s.usageUnit ?? ''}`} />}

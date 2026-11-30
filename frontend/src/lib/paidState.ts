@@ -499,6 +499,37 @@ export function olderOpenBills(statements: any[], payments: any[], paidMap: Map<
 }
 
 /** Money filed against this bill itself (not failed or pending). */
+/**
+ * A late fee Sollux found folded into the next bill (statements.carriedFee, services/carriedFees.ts):
+ * charged after this bill went out, so not printed on it. It counts toward what the bill cost and
+ * what is owed, but the row shows the bill as printed with the fee on its own line — a water
+ * district's $400.00 bill read as $420.00, and a $900.00 one as $1,173.00, matching no bill.
+ */
+export function addedFeeOf(s: any): number {
+  const f = Number(s?.carriedFee ?? 0);
+  return f > 0.005 ? Number(f.toFixed(2)) : 0;
+}
+
+/** What the statement itself printed as its total: its total less a fee charged after it went out. */
+export function printedTotalOf(s: any): number | null {
+  const t = openBalanceOf(s);
+  return t == null ? null : Number((t - addedFeeOf(s)).toFixed(2));
+}
+
+/**
+ * What "Mark paid" records for a bill: its total, less what has been paid since it printed toward the
+ * older bills it carried in, less what is already filed against it. Marking August paid and then
+ * October recorded October's whole $780.00 — August's $400.00 inside it a second time — and the
+ * $400.00 too many paid the bill after it.
+ */
+export function leftToMarkPaid(s: any, payments: any[] = [], statements: any[] = []): number {
+  const t = openBalanceOf(s);
+  if (t == null) return 0;
+  const carried = Math.max(0, Number(s?.pastDueCarried ?? 0));
+  const towardCarried = Math.min(carried, arrearsPaidSince(s, payments, statements));
+  return Math.max(0, Number((t - towardCarried - linkedTo(s, payments)).toFixed(2)));
+}
+
 export function linkedTo(s: any, payments: any[] = []): number {
   if (!s?.id) return 0;
   return Number(payments.filter(p => p.statementId === s.id && p.status !== 'FAILED' && p.status !== 'PENDING')
