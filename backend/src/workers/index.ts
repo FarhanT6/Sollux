@@ -212,6 +212,29 @@ setTimeout(() => void (async () => {
   console.log(`[Notices] ${r.converted} late notice(s) filed as bills put back as notices (${r.checked} statement(s) without a service period read)`);
 })().catch(err => console.warn('[Notices] repair failed:', err instanceof Error ? err.message : err)), 7 * 60_000);
 
+// Once: late notices filed as bills that carried a service period or the notice's own charge lines (v1 read
+// only bills with no period); notices Sollux closed as paid whose payments were since removed opened again;
+// and every account with a recent notice has the fees charged since its last bill worked out against it
+// (services/carriedFees.ts: the notice's balance is the newest bill's checkpoint).
+setTimeout(() => void (async () => {
+  const { db } = await import('../config/db');
+  const KEY = 'late-notices:v2';
+  if (await db.appSetting.findUnique({ where: { key: KEY } }).catch(() => null)) return;
+  const r = await (await import('../services/noticesAsBills')).repairNoticesFiledAsBills();
+  const tracker = await import('../services/noticeTracker');
+  const { settleCarriedFees } = await import('../services/carriedFees');
+  const accounts = await db.serviceNotice.findMany({ where: { utilityAccountId: { not: null }, noticeDate: { gte: new Date(Date.now() - 120 * 86_400_000) } }, select: { utilityAccountId: true }, distinct: ['utilityAccountId'] });
+  let reopened = 0, feesSet = 0;
+  for (const a of accounts) {
+    reopened += await tracker.reopenUncoveredNotices(a.utilityAccountId!).catch(() => 0);
+    await tracker.resolveAccountNotices(a.utilityAccountId!).catch(() => {});
+    feesSet += (await settleCarriedFees(a.utilityAccountId!).catch(() => null))?.changed ?? 0;
+  }
+  const value = JSON.stringify({ checked: r.checked, converted: r.converted, reopened, feesSet, at: new Date().toISOString() });
+  await db.appSetting.upsert({ where: { key: KEY }, create: { key: KEY, value }, update: { value } });
+  console.log(`[Notices] v2: ${r.converted} more notice(s) filed as bills put back, ${reopened} reopened, ${feesSet} bill(s) given fees from a notice`);
+})().catch(err => console.warn('[Notices] v2 failed:', err instanceof Error ? err.message : err)), 8 * 60_000);
+
 // Every night (2–6 am Pacific, once a day by the last run kept in app_settings, so a deploy
 // neither repeats it nor skips it): each active account's recent bills checked against their PDFs
 // with the free readers and their own arithmetic (services/accountRecheck.ts).

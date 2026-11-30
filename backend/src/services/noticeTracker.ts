@@ -67,6 +67,8 @@ export async function recordNotice(userId: string, utilityAccountId: string | nu
     },
   });
   if (same) {
+    // The same notice read again after Sollux closed it as paid: open again if the payments no longer cover it.
+    if (same.status === 'RESOLVED' && same.utilityAccountId) await reopenUncoveredNotices(same.utilityAccountId).catch(() => 0);
     return db.serviceNotice.update({
       where: { id: same.id },
       data: {
@@ -79,6 +81,8 @@ export async function recordNotice(userId: string, utilityAccountId: string | nu
   const notice = await db.serviceNotice.create({
     data: { userId, utilityAccountId, kind, provider, accountLast4: last4, noticeDate, cutoffDate, amountDemanded: amount, summary, pdfS3Key: opts.pdfS3Key ?? null, source: opts.source ?? null },
   });
+  // What the notice demands is the account's balance on its date: fees charged since the last bill show up against it.
+  if (utilityAccountId) await import('./carriedFees').then(m => m.settleCarriedFees(utilityAccountId)).catch(() => null);
   // Already covered by payments made since the notice: nothing to alert about.
   if (await resolveIfPaid(notice.id)) return db.serviceNotice.findUniqueOrThrow({ where: { id: notice.id } });
   // An old notice found again (services/noticesAsBills.ts) is history, not news.
@@ -186,6 +190,36 @@ export async function clearNoticeAlert(noticeId: string) {
 export async function resolveAccountNotices(utilityAccountId: string): Promise<void> {
   const open = await db.serviceNotice.findMany({ where: { utilityAccountId, status: 'OPEN' }, select: { id: true } });
   for (const n of open) await resolveIfPaid(n.id);
+}
+
+/**
+ * After a payment is removed or changed: a notice closed because payments covered it opens again when
+ * they no longer do. Marking two bills paid "paid" a shut-off notice; taking the marks off left it
+ * closed, and the account showed no shut-off two days before it. Only notices Sollux closed itself
+ * ("Paid … since the notice"), whose cut-off is not long past.
+ */
+export async function reopenUncoveredNotices(utilityAccountId: string): Promise<number> {
+  const closed = await db.serviceNotice.findMany({
+    where: { utilityAccountId, status: 'RESOLVED', resolvedReason: { startsWith: 'Paid ' }, amountDemanded: { not: null },
+      OR: [{ cutoffDate: null }, { cutoffDate: { gte: new Date(Date.now() - 14 * DAY) } }] },
+  });
+  let reopened = 0;
+  for (const n of closed) {
+    const paid = await db.payment.aggregate({
+      where: { utilityAccountId, status: { in: ['PAID', 'PARTIAL'] }, paymentDate: { gte: new Date(n.noticeDate.getTime() - 2 * DAY) } },
+      _sum: { amount: true },
+    });
+    if (Number(paid._sum.amount ?? 0) + 0.01 >= Number(n.amountDemanded)) continue;
+    await db.serviceNotice.update({ where: { id: n.id }, data: { status: 'OPEN', resolvedAt: null, resolvedReason: null } });
+    reopened++;
+  }
+  return reopened;
+}
+
+/** A payment removed or changed: notices it had closed open again, and ones now covered close. */
+export async function recheckAccountNotices(utilityAccountId: string): Promise<void> {
+  await reopenUncoveredNotices(utilityAccountId);
+  await resolveAccountNotices(utilityAccountId);
 }
 
 /**
