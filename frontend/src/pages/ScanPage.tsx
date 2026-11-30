@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { format } from 'date-fns';
 import { PageHeader } from '../components/ui';
 import { Screen, Segmented, Section, Row, Sheet, usePhone } from '../ios';
+import AddSwitch from '../components/AddSwitch';
 import { loadOpenCv } from '../lib/opencvLoader';
 import {
   analyzeScannedDocument, confirmScannedDocument,
@@ -201,8 +202,7 @@ export default function ScanPage() {
   if (phone) {
     return (
       <Screen title="Scan" subtitle={mainTab === 'library' ? 'Everything you have scanned' : 'Photograph mail; Sollux files it'}>
-        <Segmented label="Scan or library" value={mainTab} onChange={setTab}
-          options={[{ value: 'capture', label: 'Scan' }, { value: 'library', label: 'Library' }]} />
+        <AddSwitch value={mainTab === 'library' ? 'library' : 'scan'} />
         {mainTab === 'library' ? <DocumentLibraryPhone /> : (
           <>
             {error && <div className="ios-card ios-red" style={{ marginBottom: 16, fontSize: 15 }}>{error}</div>}

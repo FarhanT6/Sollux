@@ -14,6 +14,7 @@ const TABLE: [RegExp, PhoneRoute | ((m: RegExpMatchArray) => PhoneRoute)][] = [
   // Tab roots: no Back.
   [/^\/(dashboard)?$/, { title: 'Overview' }],
   [/^\/properties$/, { title: 'Bills' }],
+  [/^\/import$/, { title: 'Add' }],
   [/^\/scan$/, { title: 'Scan' }],
   [/^\/finances$/, { title: 'Finances' }],
   [/^\/payments$/, { title: 'Payments' }],

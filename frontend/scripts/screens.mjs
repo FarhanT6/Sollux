@@ -169,9 +169,12 @@ if (!only.length || process.env.FLOWS) {
     await page.getByRole('link', { name: 'More' }).last().click(); await expectPath(/^\/more$/);
     await page.locator('a.ios-row', { hasText: 'Insights' }).click(); await expectPath(/^\/insights$/);
   });
-  await step('Add → Library segment', async () => {
-    await page.getByRole('link', { name: 'Add' }).last().click(); await expectPath(/^\/scan/);
+  await step('Add → files, then the Scan and Library segments', async () => {
+    await page.getByRole('link', { name: 'Add' }).last().click(); await expectPath(/^\/import/);
+    await page.getByText('Tap to choose files').waitFor();
+    await page.getByRole('tab', { name: 'Scan' }).click(); await expectPath(/^\/scan$/);
     await page.getByRole('tab', { name: 'Library' }).click(); await expectPath(/tab=library/);
+    await page.getByRole('tab', { name: 'Files' }).click(); await expectPath(/^\/import/);
   });
   await step('property: section opens, Back names the property', async () => {
     await page.goto(`${base}/portfolio`, { waitUntil: 'networkidle' });
