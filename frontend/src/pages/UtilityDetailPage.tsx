@@ -4,7 +4,7 @@ import { FEE_LINE, FEE_KIND_IDS, FEE_KIND_LABELS, billOwnFees, paymentFees, feeK
 import { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import PortalCodeBanner from '../components/utility/PortalCodeBanner';
 import PaymentBreakdownLine from '../components/utility/PaymentBreakdownLine';
-import { runningBalanceOwed, owedByBillWithMarks, openBalanceOf, isStatementPaid, computeResolvedByFutureCheckpoint, computePaidMap, isEffectivelyPaid, isPriorStatementPaid, statementStatus, coveredByCredit, liveCarriedOf, newestIssued, isUpcoming, arrearsPaidSince, unlinkedPaidSince, paidSinceSplit, deferredOf, olderOpenBills, linkedTo } from '../lib/paidState';
+import { runningBalanceOwed, owedByBillWithMarks, openBalanceOf, addedFeeOf, printedTotalOf, leftToMarkPaid, isStatementPaid, computeResolvedByFutureCheckpoint, computePaidMap, isEffectivelyPaid, isPriorStatementPaid, statementStatus, coveredByCredit, liveCarriedOf, newestIssued, isUpcoming, arrearsPaidSince, unlinkedPaidSince, paidSinceSplit, deferredOf, olderOpenBills, linkedTo } from '../lib/paidState';
 import { bankAccountLabel } from '../lib/bankAccountLabel';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
@@ -809,8 +809,9 @@ export default function UtilityDetailPage() {
   }
 
   async function handleMarkPaid(s: any) {
-    // Marking a bill paid records a real payment for its full open balance —
-    // the bill's own charge plus everything carried into it — dated today and
+    // Marking a bill paid records a real payment for what is still open on it —
+    // the bill's own charge plus what it carried in, less what has been paid
+    // since toward the bills it carried in (leftToMarkPaid) — dated today and
     // linked to the bill. A payment, rather than a flag on one statement,
     // because that is what settles the older open cycles too: the paid check
     // sums payments made since each bill's date, so one lump payment clears
@@ -825,7 +826,14 @@ export default function UtilityDetailPage() {
       if (marked) {
         await deletePayment(marked.id);
       } else {
-        let amount = Number(openBalanceOf(s) ?? s.amountDue ?? 0);
+        const open = openBalanceOf(s);
+        let amount = open == null ? Number(s.amountDue ?? 0) : leftToMarkPaid(s, payments, statements);
+        // Already covered (the bills it carried in were paid since): nothing to record, only the mark.
+        if (open != null && open > 0.005 && amount <= 0.005) {
+          await patchStatement(s.id, { paidOverride: 'PAID' });
+          await reloadAccount();
+          return;
+        }
         if (amount <= 0) {
           // No amount on file: ask, and put it on the bill so it stops being unknown.
           const typed = prompt('This bill has no amount on file. How much did you pay?');
@@ -1465,7 +1473,7 @@ export default function UtilityDetailPage() {
       feesData={feesData as any}
       statusOf={(s, idx) => statementStatus(s, payments, statements[idx - 1], s.id === latestStmt?.id, resolvedByFuture, paidMap)}
       isPaid={s => isEffectivelyPaid(s, payments, resolvedByFuture, paidMap)}
-      totalDueOf={s => openBalanceOf(s)}
+      totalDueOf={s => printedTotalOf(s)}
       markingPaid={markingPaid} markPaid={s => void handleMarkPaid(s)} markUnpaid={s => void handleMarkUnpaid(s)}
       openPdf={s => void openPdf(s)} editStatement={setEditingStatement}
       reload={reloadAccount} sync={() => void handleSync()} syncing={syncing}
@@ -1954,11 +1962,13 @@ export default function UtilityDetailPage() {
                         {(() => {
                           const amt = Number(s.amountDue ?? 0);
                           const plan = Number(s.paymentPlanAmount ?? 0);
-                          const own = plan > 0 && amt > plan ? Number((amt - plan).toFixed(2)) : amt;
+                          const fee = addedFeeOf(s);
+                          const own = Number(((plan > 0 && amt > plan ? amt - plan : amt) - fee).toFixed(2));
                           return (
                             <>
                               <p className="text-sm text-gray-300">{s.amountDue != null ? fmtMoney(own) : '—'}</p>
                               {plan > 0 && amt > plan && <p className="text-xs text-gray-500" title="The arrangement installment billed inside this bill">+ {fmtMoney(plan)} plan</p>}
+                              {fee > 0 && <p className="text-xs text-red-400" title="Charged after this bill went out, while it was unpaid; it shows in the next bill's balance">+ {fmtMoney(fee)} late fee after</p>}
                             </>
                           );
                         })()}
@@ -1974,7 +1984,8 @@ export default function UtilityDetailPage() {
                           // whatever it carried in (or less a credit).
                           const isFullyPaid = isPaid || (totalDue === 0 && Number(s.amountDue ?? 0) > 0);
                           const amt = Number(s.amountDue ?? 0);
-                          const primary = totalDue ?? amt;
+                          // As the statement printed it: a late fee charged afterwards is shown under the bill.
+                          const primary = printedTotalOf(s) ?? amt;
                           const plan = Number(s.paymentPlanAmount ?? 0);
                           // A negative amount is a credit memo: money the
                           // provider owes, offsetting the next bill. Rendering

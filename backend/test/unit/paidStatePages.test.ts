@@ -53,3 +53,26 @@ test("a payment logged toward a bill that printed it is counted once: a part pay
   const plain = [{ id: 'aug', statementDate: '2026-08-01', dueDate: '2026-08-20', amountDue: 300, pastDueCarried: null }];
   assert.equal(accountView(plain, [{ id: 'r', statementId: 'aug', amount: 120, paymentDate: '2026-08-10', status: 'PAID' }]).owed, 180);
 });
+
+test('Mark paid on a bill whose carried-in bill was marked paid first records only its own part', async () => {
+  const { leftToMarkPaid, runningBalanceOwed } = await import('../../../frontend/src/lib/paidState');
+  // August asked $400.00; October carried it in with its own $380.00 ($780.00 printed).
+  const aug = { id: 'aug', statementDate: '2026-07-29', dueDate: '2026-08-13', amountDue: 400, pastDueCarried: null };
+  const oct = { id: 'oct', statementDate: '2026-09-30', dueDate: '2026-10-15', amountDue: 380, pastDueCarried: 400 };
+  const statements = [oct, aug];
+  // August marked paid today.
+  const marked = [{ id: 'p1', statementId: 'aug', amount: 400, paymentDate: '2026-11-30', status: 'PAID' }];
+  assert.equal(leftToMarkPaid(oct, marked, statements), 380, 'not $780 again');
+  // Marked the other way round, October first, August is already covered.
+  const octFirst = [{ id: 'p2', statementId: 'oct', amount: 780, paymentDate: '2026-11-30', status: 'PAID' }];
+  assert.equal(runningBalanceOwed(statements, octFirst)?.get('aug'), 0);
+  // A part payment already filed against the bill comes off too.
+  assert.equal(leftToMarkPaid(oct, [...marked, { id: 'p3', statementId: 'oct', amount: 100, paymentDate: '2026-10-10', status: 'PAID' }], statements), 280);
+});
+
+test('a bill shows what it printed: a late fee charged after it is its own line', async () => {
+  const { printedTotalOf, addedFeeOf, openBalanceOf } = await import('../../../frontend/src/lib/paidState');
+  // Printed $400.00; a $20.00 penalty went on after it (found in the next bill's balance).
+  const s = { id: 'a', statementDate: '2026-07-29', amountDue: 420, pastDueCarried: null, carriedFee: '20.00' };
+  assert.deepEqual([printedTotalOf(s), addedFeeOf(s), openBalanceOf(s)], [400, 20, 420]);
+});
