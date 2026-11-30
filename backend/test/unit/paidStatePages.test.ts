@@ -75,4 +75,8 @@ test('a bill shows what it printed: a late fee charged after it is its own line'
   // Printed $400.00; a $20.00 penalty went on after it (found in the next bill's balance).
   const s = { id: 'a', statementDate: '2026-07-29', amountDue: 420, pastDueCarried: null, carriedFee: '20.00' };
   assert.deepEqual([printedTotalOf(s), addedFeeOf(s), openBalanceOf(s)], [400, 20, 420]);
+  // A late fee logged with the payment that paid it is not on the bill either.
+  const b = { id: 'b', statementDate: '2026-07-29', amountDue: 420, pastDueCarried: null };
+  const paid = [{ id: 'p', statementId: 'b', amount: 420, lateFeeAdded: 20, paymentDate: '2026-09-20', status: 'PAID' }];
+  assert.deepEqual([printedTotalOf(b, paid), addedFeeOf(b, paid)], [400, 20]);
 });

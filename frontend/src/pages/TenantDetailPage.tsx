@@ -18,6 +18,7 @@ import UtilityReimbursementPanel from '../components/tenant/UtilityReimbursement
 import LeaseSummary from '../components/tenant/LeaseSummary';
 import { usePhone, Screen, Section, Row, Sheet, Field, BarButton, Icon } from '../ios';
 import { openUrl } from '../lib/native';
+import { openFetched } from '../lib/native';
 
 const money = (n?: number | string | null) =>
   n == null ? '—' : Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -537,8 +538,7 @@ function LeaseDocuments({ leaseId, legacyUrl, onLegacyRemoved }: { leaseId: stri
     if (failed.length) alert(`Could not upload: ${failed.join(', ')}`);
   }
   async function view(id: string) {
-    const { url } = await getLeaseDocumentViewUrl(leaseId, id);
-    window.open(url, '_blank');
+    await openFetched(async () => (await getLeaseDocumentViewUrl(leaseId, id)).url);
   }
   async function remove(id: string) {
     if (!confirm('Delete this document?')) return;
@@ -547,8 +547,7 @@ function LeaseDocuments({ leaseId, legacyUrl, onLegacyRemoved }: { leaseId: stri
     onLegacyRemoved();
   }
   async function viewLegacy() {
-    const { url } = await getLeaseDocumentUrl(leaseId);
-    window.open(url, '_blank');
+    await openFetched(async () => (await getLeaseDocumentUrl(leaseId)).url);
   }
 
   const categories = Object.entries(DOCUMENT_CATEGORY_LABELS).filter(([k]) => ['LEASE', 'APPLICATION', 'IDENTITY', 'SCREENING', 'OTHER'].includes(k));

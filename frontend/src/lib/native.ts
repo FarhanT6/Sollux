@@ -62,6 +62,25 @@ export async function tap(): Promise<void> {
 // to the in-app Safari sheet or the share sheet instead (which offers Print,
 // Save to Files, Mail, AirDrop), and Google sign-ins to the Safari sheet.
 
+/**
+ * Open a link that has to be fetched first (a signed PDF link). Safari on the iPhone opens a new tab only
+ * from the tap itself, not after waiting for the server, so "View statement PDF" did nothing on the phone.
+ * The tab is opened blank at the tap and pointed at the link when it arrives; when the tab was refused,
+ * this page goes to the link instead. Throws (after closing the blank tab) when the link cannot be had.
+ */
+export async function openFetched(get: () => Promise<string>): Promise<void> {
+  const w = isNative ? null : window.open('', '_blank');
+  let url: string;
+  try { url = await get(); } catch (e) { try { w?.close(); } catch { /* already gone */ } throw e; }
+  if (isNative) { await openUrl(url); return; }
+  if (w && !w.closed) {
+    try { w.opener = null; } catch { /* cross-origin already */ }
+    w.location.href = url;
+  } else {
+    window.location.href = url;
+  }
+}
+
 /** Open a link: a page of the app in the app, anything else in the Safari sheet (native) or a new tab (web). */
 export async function openUrl(url: string): Promise<void> {
   if (!url) return;

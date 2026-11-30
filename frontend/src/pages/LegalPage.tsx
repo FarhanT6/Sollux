@@ -13,6 +13,7 @@ import {
 } from '../types';
 import { PageHeader, LoadFailed } from '../components/ui';
 import { fmtDate, todayISO } from '../lib/date';
+import { openFetched } from '../lib/native';
 
 const money = (n?: number | string | null) =>
   n == null || n === '' ? '—'
@@ -463,8 +464,7 @@ function MatterDetail({ matter: m, onChanged }: { matter: LegalMatter; onChanged
   }
 
   async function openDoc(docId: string) {
-    const { url } = await getLegalDocumentUrl(m.id, docId);
-    window.open(url, '_blank');
+    await openFetched(async () => (await getLegalDocumentUrl(m.id, docId)).url);
   }
 
   async function removeDoc(docId: string, title: string) {

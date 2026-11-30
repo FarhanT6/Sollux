@@ -11,6 +11,7 @@ import { fmtMoney } from '../lib/money';
 import { fmtDate } from '../lib/date';
 import { fileToPayload } from '../lib/files';
 import { describeApiError } from '../lib/apiError';
+import { openFetched } from '../lib/native';
 
 /**
  * Manager statements: upload the property manager's monthly owner
@@ -123,7 +124,7 @@ export default function ManagerStatementsPage({ initialFile }: { /** Handed over
   }
 
   async function openFile(id: string) {
-    try { const { url } = await getReconciliationDocumentUrl(id); window.open(url, '_blank', 'noopener,noreferrer'); }
+    try { await openFetched(async () => (await getReconciliationDocumentUrl(id)).url); }
     catch (e) { setError(describeApiError(e, 'Could not open the file.')); }
   }
 

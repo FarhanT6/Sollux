@@ -17,6 +17,7 @@ import { BillsSheet } from './BillsPage';
 import { fmtDate } from '../lib/date';
 import { computeMonthlySpend } from '../lib/monthlySpend';
 import AddressInput from '../components/AddressInput';
+import { openFetched } from '../lib/native';
 
 type Tab = 'sheet' | 'utilities' | 'payments' | 'insights' | 'documents';
 
@@ -498,8 +499,7 @@ export default function PropertyDetailPage({ embedded }: { embedded?: boolean } 
                             onClick={async () => {
                               if (!stmt.pdfS3Key) return;
                               try {
-                                const res = await getStatementDownloadUrl(stmt.id);
-                                window.open(res.url, '_blank', 'noopener,noreferrer');
+                                await openFetched(async () => (await getStatementDownloadUrl(stmt.id)).url);
                               } catch {
                                 alert('Could not open PDF. Please try again.');
                               }

@@ -19,6 +19,7 @@ import { ViewSwitch } from './FinancesPage';
 import AddUtilityModal from '../components/utility/AddUtilityModal';
 import StatementAuditDialog from '../components/utility/StatementAuditDialog';
 import { setUtilitiesPersonal } from '../api/client';
+import { openFetched } from '../lib/native';
 
 const OTHER_LOANS = 'other-loans';
 
@@ -555,7 +556,7 @@ function BillPanel({ bills, month, onClose, onChanged }: { bills: Bill[]; month:
     finally { setBusy(''); }
   }
   async function openPdf(b: Bill) {
-    try { const r = await getStatementDownloadUrl(b.s.id); window.open(r.url, '_blank', 'noopener,noreferrer'); }
+    try { await openFetched(async () => (await getStatementDownloadUrl(b.s.id)).url); }
     catch { setErr('Could not open the PDF.'); }
   }
 

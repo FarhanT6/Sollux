@@ -11,6 +11,7 @@ import {
 import type { DocumentCategory, DocumentClassification, DocumentMatch, Document, Property } from '../types';
 import { DOCUMENT_CATEGORY_LABELS } from '../types';
 import { fmtDate } from '../lib/date';
+import { openFetched } from '../lib/native';
 
 type Corners = {
   topLeftCorner: { x: number; y: number };
@@ -386,8 +387,7 @@ function DocumentLibrary() {
   }, [propertyFilter, categoryFilter]);
 
   async function view(doc: Document) {
-    const url = await getDocumentUrl(doc.id);
-    window.open(url, '_blank');
+    await openFetched(() => getDocumentUrl(doc.id));
   }
   async function remove(doc: Document) {
     if (!confirm('Delete this scanned document?')) return;
@@ -596,7 +596,7 @@ function DocumentLibraryPhone() {
       .then(setDocuments).catch(() => setDocuments([]));
   }, [propertyFilter, categoryFilter]);
 
-  async function view(doc: Document) { window.open(await getDocumentUrl(doc.id), '_blank'); }
+  async function view(doc: Document) { await openFetched(() => getDocumentUrl(doc.id)); }
   async function remove(doc: Document) {
     if (!confirm(`Delete "${doc.title}"?`)) return;
     await deleteDocument(doc.id);

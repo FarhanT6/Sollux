@@ -3763,7 +3763,7 @@ export function applyLateNoticeFromText(ex: ExtractedBillData, text: string): vo
   ex.dueDate = cutoff ?? ex.dueDate;
   ex.penaltyDate = cutoff ?? ex.penaltyDate;
   ex.alerts = [
-    `Late notice: ${'$' + total.toFixed(2)} due${cutoff ? ` by 5 PM ${cutoff}` : ''} or water service is discontinued`
+    `Late notice: ${'$' + total.toFixed(2)} due${cutoff ? ` by 5 PM ${new Date(`${cutoff}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}` : ''} or water service is discontinued`
       + (ending != null && penalty != null ? ` (${'$' + ending.toFixed(2)} past due + ${'$' + penalty.toFixed(2)} late payment penalty)` : ''),
     ...(doorHanger.length || shutOffFee ? [`Further fees: ${[...doorHanger, ...(shutOffFee ? [`$${shutOffFee} if service is disconnected`] : [])].join('; ')}`] : []),
   ];
