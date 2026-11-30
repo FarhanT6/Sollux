@@ -1337,13 +1337,21 @@ export default function UtilityDetailPage() {
                       09/09/2026" — is the date that actually costs money, and
                       it always comes from the newest bill, so it rolls
                       forward on its own as each new bill imports. */}
-                  {latestStmt?.penaltyDate && !isLatestPaid && (
-                    <span className="block text-amber-400">
-                      {new Date(latestStmt.penaltyDate) >= new Date()
-                        ? `Pay by ${fmtDate(latestStmt.penaltyDate, 'MMM d')} to avoid a penalty`
-                        : `Penalty applied ${fmtDate(latestStmt.penaltyDate, 'MMM d')}`}
-                    </span>
-                  )}
+                  {latestStmt?.penaltyDate && !isLatestPaid && (() => {
+                    // A shut-off notice's cut-off goes on the bill it is about (applyPastDueNotice): that
+                    // date is when service stops, not a penalty ("Pay by Dec 2 to avoid a penalty" was a
+                    // water shut-off).
+                    const shutOff = ((latestStmt.rawDataJson as any)?.alerts ?? []).some((a: unknown) => typeof a === 'string' && /discontinu|shut.?off|disconnect/i.test(a));
+                    const ahead = new Date(latestStmt.penaltyDate) >= new Date();
+                    return (
+                      <span className={`block ${shutOff ? 'text-red-400' : 'text-amber-400'}`}>
+                        {shutOff
+                          ? (ahead ? `Service shut off ${fmtDate(latestStmt.penaltyDate, 'MMM d')} unless paid` : `Shut-off date passed ${fmtDate(latestStmt.penaltyDate, 'MMM d')}`)
+                          : ahead ? `Pay by ${fmtDate(latestStmt.penaltyDate, 'MMM d')} to avoid a penalty`
+                            : `Penalty applied ${fmtDate(latestStmt.penaltyDate, 'MMM d')}`}
+                      </span>
+                    );
+                  })()}
                 </span>
               );
 

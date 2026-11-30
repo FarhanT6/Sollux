@@ -45,7 +45,7 @@ test('the shared dev login loads the demo, and every staged situation is where t
   assert.deepEqual([first.isDemo, first.allowed, first.canLoad], [false, true, true]);
   const d = await load();
   assert.equal(d.status.state, 'done', d.status.error);
-  assert.ok(d.status.scenarios.length >= 31, `${d.status.scenarios.length} scenarios`);
+  assert.ok(d.status.scenarios.length >= 32, `${d.status.scenarios.length} scenarios`);
 
   const u = await api.db.user.findUniqueOrThrow({ where: { id: userId } });
   assert.deepEqual([u.isDemo, u.subscriptionTier, u.subscriptionStatus], [true, 'PORTFOLIO', 'active']);
@@ -61,6 +61,11 @@ test('the shared dev login loads the demo, and every staged situation is where t
   const [newest, before] = await api.db.statement.findMany({ where: { utilityAccountId: meter.id }, orderBy: { statementDate: 'desc' }, take: 2 });
   assert.deepEqual([Number(newest!.amountDue), Number(newest!.pastDueCarried)], [61.35, 70.51]);
   assert.equal(Number(before!.carriedFee), 6.41);
+  // A water district's late notice is tracked as a shut-off notice, not filed as a bill.
+  const vid = await api.db.utilityAccount.findFirstOrThrow({ where: { property: { userId, nickname: 'Quail Run Duplex + ADU' }, providerName: 'Vista Irrigation District' } });
+  const notice = await api.db.serviceNotice.findFirst({ where: { utilityAccountId: vid.id, status: 'OPEN' } });
+  assert.equal(notice?.kind, 'DISCONNECTION');
+  assert.equal(await api.db.statement.count({ where: { utilityAccountId: vid.id, amountDue: 20, billingPeriodStart: null } }), 0, 'no fake bill of the penalty');
   const savings = await json('GET', '/insights/savings');
   const kinds = new Set((savings.items ?? savings.savings ?? []).map((s: any) => s.kind));
   for (const k of ['LATE_FEES', 'CARD_FEES', 'RISING_BILL', 'INSURANCE_UP', 'IDLE_SERVICE', 'DUPLICATE_SERVICE', 'HIGH_RATE_LOAN']) assert.ok(kinds.has(k), `savings: ${k}`);

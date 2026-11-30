@@ -199,6 +199,19 @@ setTimeout(() => void (async () => {
   console.log(`[BillIdentity] v2: ${r.found} bill(s) whose past due was dropped, ${r.reread} read again from the PDF, ${r.restored} restored from their printed breakdown, ${r.left} left`);
 })().catch(err => console.warn('[BillIdentity] v2 failed:', err instanceof Error ? err.message : err)), 6 * 60_000);
 
+// Once: late notices filed as bills (Vista Irrigation District's: the $20 late payment penalty read as new
+// charges) put back as notices — taken off the bills, tracked with their shut-off date, an open one alerted
+// (services/noticesAsBills.ts).
+setTimeout(() => void (async () => {
+  const { db } = await import('../config/db');
+  const KEY = 'late-notices:v1';
+  if (await db.appSetting.findUnique({ where: { key: KEY } }).catch(() => null)) return;
+  const r = await (await import('../services/noticesAsBills')).repairNoticesFiledAsBills();
+  const value = JSON.stringify({ checked: r.checked, converted: r.converted, open: r.lines.filter(l => l.open).length, at: new Date().toISOString() });
+  await db.appSetting.upsert({ where: { key: KEY }, create: { key: KEY, value }, update: { value } });
+  console.log(`[Notices] ${r.converted} late notice(s) filed as bills put back as notices (${r.checked} statement(s) without a service period read)`);
+})().catch(err => console.warn('[Notices] repair failed:', err instanceof Error ? err.message : err)), 7 * 60_000);
+
 // Every night (2–6 am Pacific, once a day by the last run kept in app_settings, so a deploy
 // neither repeats it nor skips it): each active account's recent bills checked against their PDFs
 // with the free readers and their own arithmetic (services/accountRecheck.ts).
