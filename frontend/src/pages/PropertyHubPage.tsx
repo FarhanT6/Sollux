@@ -46,6 +46,7 @@ import DriveButton from '../components/DriveButton';
 import TenantDetailPage from './TenantDetailPage';
 import PropertyHubScreen from './phone/PropertyHubScreen';
 import AddressInput from '../components/AddressInput';
+import { openFetched } from '../lib/native';
 
 const LEASE_DOC_CATEGORIES = ['LEASE', 'APPLICATION', 'IDENTITY', 'SCREENING', 'OTHER'] as const;
 
@@ -1557,8 +1558,7 @@ function TenantsTab({ propertyId, leases, setLeases, propertyType }: {
 
   async function viewLeaseDoc(leaseId: string, docId: string) {
     try {
-      const { url } = await getLeaseDocumentViewUrl(leaseId, docId);
-      window.open(url, '_blank', 'noopener,noreferrer');
+      await openFetched(async () => (await getLeaseDocumentViewUrl(leaseId, docId)).url);
     } catch { alert('Could not open document.'); }
   }
 
@@ -4227,8 +4227,7 @@ function ScannedDocuments({ propertyId, category }: { propertyId: string; catego
   }, [propertyId, category]);
 
   async function view(doc: Document) {
-    const url = await getDocumentUrl(doc.id);
-    window.open(url, '_blank');
+    await openFetched(() => getDocumentUrl(doc.id));
   }
   async function remove(doc: Document) {
     if (!confirm('Delete this scanned document?')) return;
@@ -4271,8 +4270,7 @@ function DocumentsTab({ propertyId, documents, setDocuments }: {
   const [filterCategory, setFilterCategory] = useState<string>('');
 
   async function view(doc: Document) {
-    const url = await getDocumentUrl(doc.id);
-    window.open(url, '_blank');
+    await openFetched(() => getDocumentUrl(doc.id));
   }
   async function remove(doc: Document) {
     if (!confirm('Delete this document?')) return;

@@ -4,6 +4,7 @@ import type { Statement } from '../types';
 import { PageHeader, EmptyState, Skeleton } from '../components/ui';
 import { format } from 'date-fns';
 import { fmtDate } from '../lib/date';
+import { openFetched } from '../lib/native';
 
 const inputClass = 'rounded-lg px-3 py-1.5 text-sm text-gray-300 placeholder-gray-600 focus:outline-none focus:ring-1 focus:ring-amber-500/50 bg-white/6 border border-white/8';
 
@@ -56,8 +57,7 @@ export default function DocumentsPage({ embedded }: { embedded?: boolean } = {})
   const handleClick = async (stmt: Statement) => {
     if (!stmt.pdfS3Key) return;
     try {
-      const res = await getStatementDownloadUrl(stmt.id);
-      window.open(res.url, '_blank', 'noopener,noreferrer');
+      await openFetched(async () => (await getStatementDownloadUrl(stmt.id)).url);
     } catch { alert('Could not open PDF. Please try again.'); }
   };
 

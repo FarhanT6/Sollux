@@ -500,20 +500,30 @@ export function olderOpenBills(statements: any[], payments: any[], paidMap: Map<
 
 /** Money filed against this bill itself (not failed or pending). */
 /**
- * A late fee Sollux found folded into the next bill (statements.carriedFee, services/carriedFees.ts):
- * charged after this bill went out, so not printed on it. It counts toward what the bill cost and
- * what is owed, but the row shows the bill as printed with the fee on its own line — a water
- * district's $400.00 bill read as $420.00, and a $900.00 one as $1,173.00, matching no bill.
+ * Late fees on a bill that the bill itself never printed: one Sollux found folded into the next bill
+ * (statements.carriedFee, services/carriedFees.ts) and ones logged with a payment filed against it
+ * ("Late fee (paid late)"). They count toward what the bill cost and what is owed, but the row shows
+ * the bill as printed with the fees on their own line — a water district's $400.00 bill read as
+ * $420.00, and a $900.00 one as $1,173.00, matching no bill.
  */
-export function addedFeeOf(s: any): number {
-  const f = Number(s?.carriedFee ?? 0);
+export function addedFeeOf(s: any, payments: any[] = []): number {
+  const carried = Math.max(0, Number(s?.carriedFee ?? 0));
+  const logged = payments.filter(p => p.statementId === s?.id && p.status !== 'FAILED')
+    .reduce((t, p) => t + paymentFees(p).reduce((u, f) => u + f.amount, 0), 0);
+  const f = carried + logged;
   return f > 0.005 ? Number(f.toFixed(2)) : 0;
 }
 
-/** What the statement itself printed as its total: its total less a fee charged after it went out. */
-export function printedTotalOf(s: any): number | null {
+/** "late fee" when every fee the bill never printed is a late fee, else "fee" (a contamination fee logged with a payment). */
+export function addedFeeLabel(s: any, payments: any[] = []): string {
+  const kinds = payments.filter(p => p.statementId === s?.id && p.status !== 'FAILED').flatMap(p => paymentFees(p).map(f => f.kind));
+  return kinds.every(k => k === 'late') ? 'late fee' : 'fee';
+}
+
+/** What the statement itself printed as its total: its total less the late fees it never printed. */
+export function printedTotalOf(s: any, payments: any[] = []): number | null {
   const t = openBalanceOf(s);
-  return t == null ? null : Number((t - addedFeeOf(s)).toFixed(2));
+  return t == null ? null : Number((t - addedFeeOf(s, payments)).toFixed(2));
 }
 
 /**

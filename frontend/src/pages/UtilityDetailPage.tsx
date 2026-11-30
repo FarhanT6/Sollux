@@ -4,7 +4,7 @@ import { FEE_LINE, FEE_KIND_IDS, FEE_KIND_LABELS, billOwnFees, paymentFees, feeK
 import { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import PortalCodeBanner from '../components/utility/PortalCodeBanner';
 import PaymentBreakdownLine from '../components/utility/PaymentBreakdownLine';
-import { runningBalanceOwed, owedByBillWithMarks, openBalanceOf, addedFeeOf, printedTotalOf, leftToMarkPaid, isStatementPaid, computeResolvedByFutureCheckpoint, computePaidMap, isEffectivelyPaid, isPriorStatementPaid, statementStatus, coveredByCredit, liveCarriedOf, newestIssued, isUpcoming, arrearsPaidSince, unlinkedPaidSince, paidSinceSplit, deferredOf, olderOpenBills, linkedTo } from '../lib/paidState';
+import { runningBalanceOwed, owedByBillWithMarks, openBalanceOf, addedFeeOf, addedFeeLabel, printedTotalOf, leftToMarkPaid, isStatementPaid, computeResolvedByFutureCheckpoint, computePaidMap, isEffectivelyPaid, isPriorStatementPaid, statementStatus, coveredByCredit, liveCarriedOf, newestIssued, isUpcoming, arrearsPaidSince, unlinkedPaidSince, paidSinceSplit, deferredOf, olderOpenBills, linkedTo } from '../lib/paidState';
 import { bankAccountLabel } from '../lib/bankAccountLabel';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
@@ -37,6 +37,7 @@ import PortalLogin from '../components/utility/PortalLogin';
 import { toast } from '../lib/toast';
 import UtilityAccountScreen from './phone/UtilityAccountScreen';
 import { EditUtilityModal } from './PropertyDetailPage';
+import { openFetched } from '../lib/native';
 
 // The name a bill goes by everywhere on this page: the period it covers, not
 // the month it was issued in. Insurance and haulers bill in advance, so two
@@ -1428,10 +1429,8 @@ export default function UtilityDetailPage() {
   }
 
   async function openPdf(s: any) {
-    try {
-      const res = await getStatementDownloadUrl(s.id);
-      window.open(res.url, '_blank', 'noopener,noreferrer');
-    } catch { alert('Could not open PDF.'); }
+    try { await openFetched(async () => (await getStatementDownloadUrl(s.id)).url); }
+    catch { alert('Could not open PDF.'); }
   }
 
   // The dialogs, shared by both layouts.
@@ -1473,7 +1472,7 @@ export default function UtilityDetailPage() {
       feesData={feesData as any}
       statusOf={(s, idx) => statementStatus(s, payments, statements[idx - 1], s.id === latestStmt?.id, resolvedByFuture, paidMap)}
       isPaid={s => isEffectivelyPaid(s, payments, resolvedByFuture, paidMap)}
-      totalDueOf={s => printedTotalOf(s)}
+      totalDueOf={s => printedTotalOf(s, payments)} addedFeeOf={s => addedFeeOf(s, payments)} addedFeeLabel={s => addedFeeLabel(s, payments)}
       markingPaid={markingPaid} markPaid={s => void handleMarkPaid(s)} markUnpaid={s => void handleMarkUnpaid(s)}
       openPdf={s => void openPdf(s)} editStatement={setEditingStatement}
       reload={reloadAccount} sync={() => void handleSync()} syncing={syncing}
@@ -1962,13 +1961,13 @@ export default function UtilityDetailPage() {
                         {(() => {
                           const amt = Number(s.amountDue ?? 0);
                           const plan = Number(s.paymentPlanAmount ?? 0);
-                          const fee = addedFeeOf(s);
+                          const fee = addedFeeOf(s, payments);
                           const own = Number(((plan > 0 && amt > plan ? amt - plan : amt) - fee).toFixed(2));
                           return (
                             <>
                               <p className="text-sm text-gray-300">{s.amountDue != null ? fmtMoney(own) : '—'}</p>
                               {plan > 0 && amt > plan && <p className="text-xs text-gray-500" title="The arrangement installment billed inside this bill">+ {fmtMoney(plan)} plan</p>}
-                              {fee > 0 && <p className="text-xs text-red-400" title="Charged after this bill went out, while it was unpaid; it shows in the next bill's balance">+ {fmtMoney(fee)} late fee after</p>}
+                              {fee > 0 && <p className="text-xs text-red-400" title="Not on this bill: charged after it went out while it was unpaid (it shows in the next bill's balance), or logged with a payment">+ {fmtMoney(fee)} {addedFeeLabel(s, payments)}</p>}
                             </>
                           );
                         })()}
@@ -1985,7 +1984,7 @@ export default function UtilityDetailPage() {
                           const isFullyPaid = isPaid || (totalDue === 0 && Number(s.amountDue ?? 0) > 0);
                           const amt = Number(s.amountDue ?? 0);
                           // As the statement printed it: a late fee charged afterwards is shown under the bill.
-                          const primary = printedTotalOf(s) ?? amt;
+                          const primary = printedTotalOf(s, payments) ?? amt;
                           const plan = Number(s.paymentPlanAmount ?? 0);
                           // A negative amount is a credit memo: money the
                           // provider owes, offsetting the next bill. Rendering
