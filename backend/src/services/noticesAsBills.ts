@@ -27,15 +27,22 @@ export interface NoticeRepairLine { statementId: string; utilityAccountId: strin
 
 export async function repairNoticesFiledAsBills(opts: { userId?: string; textOf?: (pdfKey: string) => Promise<string>; today?: Date; quiet?: boolean } = {}): Promise<{ checked: number; converted: number; lines: NoticeRepairLine[] }> {
   const today = opts.today ?? new Date();
-  const rows = await db.statement.findMany({
+  const all = await db.statement.findMany({
     where: {
-      pdfS3Key: { not: null }, billingPeriodStart: null, billingPeriodEnd: null, isScheduled: false, isDownPayment: false,
+      pdfS3Key: { not: null }, isScheduled: false, isDownPayment: false,
       statementDate: { gte: new Date(today.getTime() - 800 * DAY) },
       ...(opts.userId ? { utilityAccount: { property: { userId: opts.userId } } } : {}),
     },
     orderBy: { statementDate: 'asc' },
-    select: { id: true, utilityAccountId: true, statementDate: true, pdfS3Key: true, rawDataJson: true, utilityAccount: { select: { property: { select: { userId: true, user: { select: { isDemo: true } } } } } } },
+    select: { id: true, utilityAccountId: true, statementDate: true, pdfS3Key: true, rawDataJson: true, billingPeriodStart: true, billingPeriodEnd: true, utilityAccount: { select: { property: { select: { userId: true, user: { select: { isDemo: true } } } } } } },
   });
+  // Only what could be a notice is read: no service period, or a notice's own lines ("Ending Balance on Last
+  // Bill", "Late Payment Penalty") or wording among its charges and alerts — the reader decides from the PDF.
+  const looksLikeNotice = (raw: Record<string, unknown>) =>
+    Object.keys((raw.chargeBreakdown as Record<string, unknown> | null) ?? {}).some(k => /ending\s+balance\s+on\s+last\s+bill|late\s+payment\s+penalty/i.test(k))
+    || (Array.isArray(raw.alerts) && raw.alerts.some(a => typeof a === 'string' && /discontinu|late\s+notice/i.test(a)));
+  const rows = all.filter(s => (!s.billingPeriodStart && !s.billingPeriodEnd)
+    || looksLikeNotice((s.rawDataJson && typeof s.rawDataJson === 'object' && !Array.isArray(s.rawDataJson) ? s.rawDataJson : {}) as Record<string, unknown>));
   let checked = 0;
   const lines: NoticeRepairLine[] = [];
   const touched = new Set<string>();

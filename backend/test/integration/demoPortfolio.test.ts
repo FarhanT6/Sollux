@@ -66,6 +66,8 @@ test('the shared dev login loads the demo, and every staged situation is where t
   const notice = await api.db.serviceNotice.findFirst({ where: { utilityAccountId: vid.id, status: 'OPEN' } });
   assert.equal(notice?.kind, 'DISCONNECTION');
   assert.equal(await api.db.statement.count({ where: { utilityAccountId: vid.id, amountDue: 20, billingPeriodStart: null } }), 0, 'no fake bill of the penalty');
+  const vidNewest = await api.db.statement.findFirstOrThrow({ where: { utilityAccountId: vid.id }, orderBy: { statementDate: 'desc' } });
+  assert.equal(Number(vidNewest.carriedFee), 69, 'the fees charged since the newest bill, from the notice');
   const savings = await json('GET', '/insights/savings');
   const kinds = new Set((savings.items ?? savings.savings ?? []).map((s: any) => s.kind));
   for (const k of ['LATE_FEES', 'CARD_FEES', 'RISING_BILL', 'INSURANCE_UP', 'IDLE_SERVICE', 'DUPLICATE_SERVICE', 'HIGH_RATE_LOAN']) assert.ok(kinds.has(k), `savings: ${k}`);

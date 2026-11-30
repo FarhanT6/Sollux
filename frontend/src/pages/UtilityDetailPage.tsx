@@ -1101,8 +1101,12 @@ export default function UtilityDetailPage() {
   const ytdTotal = ytdOperating;
   const latestAmt = statements[0]?.amountDue != null ? Number(statements[0].amountDue) : null;
   const prevAmt = statements[1]?.amountDue != null ? Number(statements[1].amountDue) : null;
-  const momPct = latestAmt != null && prevAmt != null && prevAmt !== 0
-    ? ((latestAmt - prevAmt) / prevAmt) * 100 : null;
+  // Last bill vs the one before, by each bill's own charge as printed: a late fee charged after a bill
+  // (addedFeeOf) is not what the service cost that period.
+  const latestOwn = latestAmt != null ? latestAmt - addedFeeOf(statements[0], payments) : null;
+  const prevOwn = prevAmt != null ? prevAmt - addedFeeOf(statements[1], payments) : null;
+  const momPct = latestOwn != null && prevOwn != null && prevOwn !== 0
+    ? ((latestOwn - prevOwn) / prevOwn) * 100 : null;
   // Credits from the provider settle bills but are not money paid out.
   const totalPaid = payments.filter(p => !isCreditPayment(p)).reduce((s, p) => s + Number(p.amount), 0);
 

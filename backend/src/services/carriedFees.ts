@@ -6,6 +6,12 @@
  * of the PDF (which writes them afresh) puts it back (restoreLateFees).
  *
  * Settled per account after every bill is filed, and once over every account's history.
+ *
+ * The newest bill has no next bill to compare with, but a shut-off or past-due notice sent after it
+ * states the balance then: a water district's late notice demanded $449.00 against a bill of
+ * $800.00 with $420.00 paid since — a $49.00 door-hanger fee and the notice's $20.00 penalty,
+ * charged after the bill, that no bill had shown yet, so Sollux said $380.00 was owed. The notice is
+ * that bill's checkpoint until the next bill comes (the payments logged up to the notice count).
  */
 import { Prisma } from '@prisma/client';
 import { db } from '../config/db';
@@ -62,7 +68,13 @@ export async function settleCarriedFees(utilityAccountId: string, opts: { dryRun
     orderBy: { statementDate: 'asc' },
     select: { id: true, statementDate: true, amountDue: true, penaltiesFees: true, pastDueCarried: true, paymentPlanAmount: true, trueUpDeferred: true, trueUpBalance: true, rawDataJson: true, carriedFee: true },
   });
-  if (rows.length < 2 && !rows.some(r => r.carriedFee != null)) return { changed: 0, findings: [] };
+  // The newest notice after the newest bill, with the balance it demanded.
+  const last = rows[rows.length - 1];
+  const notice = last ? await db.serviceNotice.findFirst({
+    where: { utilityAccountId, kind: { in: ['DISCONNECTION', 'PAST_DUE'] }, amountDemanded: { gt: 0 }, noticeDate: { gt: last.statementDate, lte: new Date() } },
+    orderBy: { noticeDate: 'desc' }, select: { id: true, noticeDate: true, amountDemanded: true },
+  }) : null;
+  if (rows.length < 2 && !notice && !rows.some(r => r.carriedFee != null)) return { changed: 0, findings: [] };
   const pays = await db.payment.findMany({ where: { utilityAccountId }, select: { statementId: true, paymentDate: true, amount: true, lateFeeAdded: true, feesAddedJson: true } });
   const logged = new Map<string, number>();
   for (const p of pays) if (p.statementId) logged.set(p.statementId, r2((logged.get(p.statementId) ?? 0) + feesTotal(feesOf(p))));
@@ -76,6 +88,14 @@ export async function settleCarriedFees(utilityAccountId: string, opts: { dryRun
       const paidBetween = pays.filter(p => p.paymentDate > a.statementDate && p.paymentDate <= b.statementDate).reduce((t, p) => t + num(p.amount), 0);
       const result = carriedFeeBetween(factsOf(a, logged.get(a.id) ?? 0), factsOf(b, logged.get(b.id) ?? 0), logged.get(a.id) ?? 0, paidBetween);
       findings.push({ statementId: a.id, nextStatementId: b.id, result });
+      if (result.kind === 'fee') target = result.fee;
+    } else if (notice) {
+      // The notice as the next checkpoint: what it demanded, after the payments logged up to it.
+      const paidBefore = r2(pays.filter(p => p.paymentDate > a.statementDate && p.paymentDate <= notice.noticeDate).reduce((t, p) => t + num(p.amount), 0));
+      const demanded = num(notice.amountDemanded);
+      const result = carriedFeeBetween(factsOf(a, logged.get(a.id) ?? 0),
+        { statementDate: notice.noticeDate, total: demanded, carried: demanded, paymentsShown: paidBefore, ownFee: 0, unsure: false }, logged.get(a.id) ?? 0, paidBefore);
+      findings.push({ statementId: a.id, nextStatementId: `notice:${notice.id}`, result });
       if (result.kind === 'fee') target = result.fee;
     }
     if (!opts.dryRun && await apply(a, target)) changed++;
@@ -137,8 +157,14 @@ export async function carriedFeeReport(userId: string) {
     if (!interesting.length) continue;
     const ids = interesting.flatMap(f => [f.statementId, f.nextStatementId]);
     const st = new Map((await db.statement.findMany({ where: { id: { in: ids } }, select: { id: true, statementDate: true, rawDataJson: true } })).map(s => [s.id, s]));
+    // A notice after the newest bill stands in for the next bill (its balance demanded is what it "carried").
+    const noticeIds = ids.filter(id => id.startsWith('notice:')).map(id => id.slice(7));
+    for (const nt of noticeIds.length ? await db.serviceNotice.findMany({ where: { id: { in: noticeIds } }, select: { id: true, noticeDate: true, amountDemanded: true } }) : []) {
+      st.set(`notice:${nt.id}`, { id: `notice:${nt.id}`, statementDate: nt.noticeDate, rawDataJson: { previousBalance: nt.amountDemanded != null ? Number(nt.amountDemanded) : null } });
+    }
     for (const f of interesting) {
-      const s = st.get(f.statementId)!, n = st.get(f.nextStatementId)!;
+      const s = st.get(f.statementId), n = st.get(f.nextStatementId);
+      if (!s || !n) continue;
       const raw = (s.rawDataJson ?? {}) as Record<string, unknown>, nraw = (n.rawDataJson ?? {}) as Record<string, unknown>;
       out.push({
         accountId: a.id, propertyId: a.propertyId, provider: a.providerName, last4: a.accountNumber ? String(a.accountNumber).replace(/\D/g, '').slice(-4) || null : null,

@@ -144,7 +144,8 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     const late = [...vid.statements].reverse().find(s => s.dueDate < addDays(TODAY, -20));
     if (late) {
       await db.payment.deleteMany({ where: { statementId: late.id } });
-      const owed = r2(late.amountDue + late.carried), total = r2(owed + 20);
+      // What the bill left unpaid, a $49.00 door-hanger fee charged since (no bill shows it yet), and the notice's $20.00 penalty.
+      const owed = r2(late.amountDue + late.carried + 49), total = r2(owed + 20);
       const mailed = addDays(late.dueDate, 12), cutoff = addDays(TODAY, 2);
       const us = (d: Date) => `${d.getUTCMonth() + 1}/${d.getUTCDate()}/${d.getUTCFullYear()}`;
       const key = pdfKey(P.orchard, vid.id, mailed, 'late-notice.pdf');
@@ -162,7 +163,7 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       c.bump('noticesFromBills', r.converted);
     }
     scn('late-notice', 'A water district’s late notice was filed as a bill',
-      'The late notice (the last bill’s balance plus a $20 late payment penalty, due by a shut-off date) is a notice, not a month of its own: the account shows a shut-off countdown and "Service shut off … unless paid" instead of "Pay by … to avoid a penalty", no fake bill compared with the last one, and the overdue bill it is about.',
+      'The late notice (the last bill’s balance plus a $20 late payment penalty, due by a shut-off date) is a notice, not a month of its own: the account shows a shut-off countdown and "Service shut off … unless paid" instead of "Pay by … to avoid a penalty", no fake bill compared with the last one, and the overdue bill it is about. Its balance is the newest bill’s checkpoint: the $49 door-hanger fee and the $20 penalty charged since show on that bill ("+ $69.00 late fee") and in what is owed, as the district’s own balance does.',
       `${P.orchard.nickname} → Vista Irrigation District; Overview → urgent notices`);
   }
 

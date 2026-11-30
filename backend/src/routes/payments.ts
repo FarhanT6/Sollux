@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { db } from '../config/db';
 import { applyFees, feesOf, feesTotal, mergeFees, FEE_KIND_IDS, type LoggedFee } from '../services/lateFees';
-import { resolveAccountNotices } from '../services/noticeTracker';
+import { resolveAccountNotices, recheckAccountNotices } from '../services/noticeTracker';
+import { settleCarriedFees } from '../services/carriedFees';
 import { attachDbUser } from '../middleware/requireAuth';
 import { allocateAccountPayments } from '../lib/paymentAllocation';
 import { applyPaymentToPlan, unapplyPaymentFromPlan, applyPaymentToLoan, unapplyPaymentFromLoan } from '../services/planApplication';
@@ -206,6 +207,7 @@ router.post('/split', async (req, res, next) => {
       created.push({ ...payment, planApplied: planApplied > 0 ? planApplied : null, loanApplied: loanApplied > 0 ? loanApplied : null });
     }
     await resolveAccountNotices(data.utilityAccountId).catch(() => {});
+    await settleCarriedFees(data.utilityAccountId).catch(() => null);
     res.status(201).json(created);
   } catch (err) {
     next(err);
@@ -247,6 +249,7 @@ router.post('/', async (req, res, next) => {
 
     // A payment can settle a shut-off notice on the account.
     await resolveAccountNotices(fields.utilityAccountId).catch(() => {});
+    await settleCarriedFees(fields.utilityAccountId).catch(() => null);
     await dropStatementTwins(payment.utilityAccountId).catch(() => {});
     res.status(201).json({ ...payment, planApplied: planApplied > 0 ? planApplied : null, loanApplied: loanApplied > 0 ? loanApplied : null });
   } catch (err) {
@@ -311,6 +314,8 @@ router.patch('/:id', async (req, res, next) => {
     const planApplied = await applyPaymentToPlan(payment.id);
     const loanApplied = await applyPaymentToLoan(payment.id);
 
+    await recheckAccountNotices(payment.utilityAccountId).catch(() => {});
+    await settleCarriedFees(payment.utilityAccountId).catch(() => null);
     res.json({ ...payment, planApplied: planApplied > 0 ? planApplied : null, loanApplied: loanApplied > 0 ? loanApplied : null });
   } catch (err) {
     next(err);
@@ -331,6 +336,10 @@ router.delete('/:id', async (req, res, next) => {
     await db.payment.delete({ where: { id: existing.id } });
     // Removing the last payment leaves the statement unpaid again.
     await syncStatementPaid(existing.statementId);
+    // A shut-off notice that payment had closed opens again.
+    await recheckAccountNotices(existing.utilityAccountId).catch(() => {});
+    // A notice's balance less the payments up to it is a checkpoint for fees charged since the last bill.
+    await settleCarriedFees(existing.utilityAccountId).catch(() => null);
     res.status(204).send();
   } catch (err) {
     next(err);
