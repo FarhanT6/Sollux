@@ -1,4 +1,6 @@
 import { Link, useSearchParams } from 'react-router-dom';
+import { usePhone } from '../ios';
+import AddSwitch from '../components/AddSwitch';
 import { useCallback, useMemo, useState, useRef, useEffect } from 'react';
 import { openOAuth } from '../lib/native';
 import { loadGooglePicker, downloadDriveFiles, dropTexts, driveIdsIn, filesFromDriveIds, DriveNotConnected } from '../lib/drivePicker';
@@ -208,6 +210,7 @@ function parseServiceAddress(addr: string | null): Partial<NewPropertyPayload> {
 // ── Dropzone ──────────────────────────────────────────────────────────────────
 
 function Dropzone({ onFiles }: { onFiles: (files: File[]) => void }) {
+  const phone = usePhone();
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -286,9 +289,10 @@ function Dropzone({ onFiles }: { onFiles: (files: File[]) => void }) {
         </svg>
       </div>
       <div className="text-center px-6">
-        <p className="text-sm font-medium text-gray-200">Drop any file here</p>
+        <p className="text-sm font-medium text-gray-200">{phone ? 'Tap to choose files' : 'Drop any file here'}</p>
+        {phone && <p className="text-xs text-gray-400 mt-1">From Files, your photos or the camera</p>}
         <p className="text-xs text-gray-500 mt-1">Bills, card statements, policies, property tax bills, manager statements, loan sheets — Sollux sorts each to the right place · PDF, photo or CSV · up to 50 at once</p>
-        <p className="text-xs text-gray-600 mt-1">Files can come straight from a Google Drive tab too: drag one onto the Sollux tab, wait for it to open, and drop it here.</p>
+        {!phone && <p className="text-xs text-gray-600 mt-1">Files can come straight from a Google Drive tab too: drag one onto the Sollux tab, wait for it to open, and drop it here.</p>}
         {fetching && (
           <p className="text-xs text-amber-400 mt-2 flex items-center justify-center gap-2">
             <span className="inline-block w-3 h-3 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />{fetching}
@@ -2090,6 +2094,7 @@ async function badResponseError(response: Response): Promise<Error> {
 }
 
 export default function ImportPage() {
+  const phone = usePhone();
   const [stage, setStage]                   = useState<Stage>('drop');
   const [bills, setBills]                   = useState<ParsedBill[]>([]);
   const [properties, setProperties]         = useState<PropertyWithAccounts[]>([]);
@@ -2551,8 +2556,10 @@ export default function ImportPage() {
     <div>
       <PageHeader
         title="Add"
-        subtitle="Drop any file: bills go to their accounts, and tax bills, manager statements and loan sheets to where they are read"
+        subtitle={phone ? 'Bills, statements, policies and more: each goes where it belongs' : 'Drop any file: bills go to their accounts, and tax bills, manager statements and loan sheets to where they are read'}
       />
+      {/* The phone's Add tab: files here, the mail scanner and the library one tap over. */}
+      {phone && <div className="px-4 pt-3"><AddSwitch value="files" /></div>}
 
       <div className="px-6 py-5 max-w-5xl">
         {/* Files sorted away from the bill reader, each to its own importer. */}
@@ -2599,6 +2606,8 @@ export default function ImportPage() {
         {/* Drop stage */}
         {stage === 'drop' && (
           <>
+            {/* On the phone the file picker comes first: it is what the Add tab is for. */}
+            {phone && <div className="mb-4"><Dropzone onFiles={handleFiles} /></div>}
             {/* Extraction method toggle */}
             <div className="flex items-center justify-between mb-4 rounded-xl px-4 py-3"
               style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
@@ -2639,7 +2648,7 @@ export default function ImportPage() {
               onProgress={handleDriveProgress}
               extractionMethod={extractionMethod}
             />
-            <Dropzone onFiles={handleFiles} />
+            {!phone && <Dropzone onFiles={handleFiles} />}
           </>
         )}
 

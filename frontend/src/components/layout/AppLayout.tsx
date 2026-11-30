@@ -74,7 +74,7 @@ export const NAV = [
     icon: (z: number) => <Ico size={z}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></Ico>,
   },
   {
-    group: 'Records', to: '/scan', label: 'Add', phoneOnly: true,
+    group: 'Records', to: '/scan', label: 'Scan mail', phoneOnly: true,
     icon: (z: number) => <Ico size={z}><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 3v18"/><path d="M4 12h4"/></Ico>,
   },
   {
@@ -96,7 +96,8 @@ export const NAV = [
 ];
 
 /** The computer's areas, for a thumb: Home, Bills, Add in the middle, Rent, Money; Personal and the rest behind "More". */
-export const TAB_BAR = ['/dashboard', '/properties', '/scan', '/tenants', '/finances'];
+// Add opens the importer (files from Files, Photos or the camera), with Scan and Library beside it.
+export const TAB_BAR = ['/dashboard', '/properties', '/import', '/tenants', '/finances'];
 
 /**
  * One layout, two shapes. Wide screens get the sidebar they always had. On a
@@ -258,12 +259,12 @@ export default function AppLayout() {
             const n = NAV.find(x => x.to === to)!;
             const b = summaryBadge(to);
             // Add, in the middle: the camera for a bill, a letter or a receipt, or a file.
-            if (to === '/scan') return (
+            if (to === '/import') return (
               <NavLink key={to} to={to} onClick={() => tap()} className={`ios-tab ${litTab === to ? 'active' : ''}`} aria-label="Add">
                 <span className="flex items-center justify-center rounded-full" style={{ width: 26, height: 26, background: '#F5A623', color: '#1a1a1a' }}>
                   <Ico size={16} d="M12 5v14M5 12h14" />
                 </span>
-                <span>{n.label}</span>
+                <span>Add</span>
               </NavLink>
             );
             return (
