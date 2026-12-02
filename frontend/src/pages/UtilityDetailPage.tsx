@@ -991,6 +991,8 @@ export default function UtilityDetailPage() {
   const payTarget = statements.find((s: any) => s.id === bill.statementId) as any;
   const ownFees = billOwnFees(payTarget);
   const payments: any[] = useMemo(() => account?.payments || [], [account]);
+  // Changes whenever a payment is logged, edited or removed: the shut-off banner reloads with it.
+  const paymentsKey = payments.map((p: any) => `${p.id}:${p.amount}:${p.status}`).join('|');
   // Computed from the FULL statement history (not the filtered/searched
   // view) so status stays correct regardless of year filter or search.
   const resolvedByFuture = useMemo(() => computeResolvedByFutureCheckpoint(statements), [statements]);
@@ -1476,7 +1478,7 @@ export default function UtilityDetailPage() {
       feesData={feesData as any}
       statusOf={(s, idx) => statementStatus(s, payments, statements[idx - 1], s.id === latestStmt?.id, resolvedByFuture, paidMap)}
       isPaid={s => isEffectivelyPaid(s, payments, resolvedByFuture, paidMap)}
-      totalDueOf={s => printedTotalOf(s, payments)} addedFeeOf={s => addedFeeOf(s, payments)} addedFeeLabel={s => addedFeeLabel(s, payments)}
+      totalDueOf={s => printedTotalOf(s, payments)} paymentsKey={paymentsKey} addedFeeOf={s => addedFeeOf(s, payments)} addedFeeLabel={s => addedFeeLabel(s, payments)}
       markingPaid={markingPaid} markPaid={s => void handleMarkPaid(s)} markUnpaid={s => void handleMarkUnpaid(s)}
       openPdf={s => void openPdf(s)} editStatement={setEditingStatement}
       reload={reloadAccount} sync={() => void handleSync()} syncing={syncing}
@@ -1639,7 +1641,7 @@ export default function UtilityDetailPage() {
       )}
 
       {/* An open shut-off or cancellation notice on this account. */}
-      <UrgentNotices utilityAccountId={account.id} className="mx-6 mt-3" />
+      <UrgentNotices utilityAccountId={account.id} className="mx-6 mt-3" refreshKey={paymentsKey} />
 
       {/* What's owed now first: the one figure the page is opened for, and paying it. The rest is one quiet column. */}
       <div className="px-8 pb-2">
