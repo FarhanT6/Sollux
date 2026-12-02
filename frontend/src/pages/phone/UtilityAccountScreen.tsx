@@ -37,6 +37,8 @@ export interface UtilityAccountView {
   /** Late fees the bill never printed (found in the next bill, or logged with a payment). */
   addedFeeOf: (s: any) => number;
   addedFeeLabel: (s: any) => string;
+  /** Changes with the account's payments, so the shut-off banner reloads after one is logged. */
+  paymentsKey: string;
   markingPaid: string | null;
   markPaid: (s: any) => void;
   markUnpaid: (s: any) => void;
@@ -109,7 +111,7 @@ export default function UtilityAccountScreen(v: UtilityAccountView) {
           <PortalCodeBanner accountId={account.id} prompt={account.mfaPrompt} requestedAt={account.mfaRequestedAt} providerName={account.providerName} />
         </div>
       )}
-      <UrgentNotices utilityAccountId={account.id} className="mb-3" />
+      <UrgentNotices utilityAccountId={account.id} className="mb-3" refreshKey={v.paymentsKey} />
 
       <div className="ios-card" style={{ marginBottom: 12 }}>
         <div className="ios-hero-label">Current balance</div>

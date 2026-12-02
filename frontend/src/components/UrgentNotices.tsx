@@ -20,11 +20,16 @@ export function countdown(n: ServiceNotice): { text: string; urgent: boolean } {
   return { text: `${what} ${fmtDate(cut, 'MMM d')}: in ${days} day${days === 1 ? '' : 's'}`, urgent: days <= 7 };
 }
 
-export default function UrgentNotices({ utilityAccountId, className = '' }: { utilityAccountId?: string; className?: string }) {
+export default function UrgentNotices({ utilityAccountId, className = '', refreshKey }: {
+  utilityAccountId?: string; className?: string;
+  /** Changes when the account's payments do: a payment that covers a notice closes it on the server, and
+   *  the banner, loaded once when the page opened, kept showing it until the page was reloaded. */
+  refreshKey?: string | number;
+}) {
   const [notices, setNotices] = useState<ServiceNotice[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const load = useCallback(() => getServiceNotices().then(setNotices).catch(() => setNotices([])), []);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load, refreshKey]);
   const shown = utilityAccountId ? notices.filter(n => n.utilityAccountId === utilityAccountId) : notices;
   if (!shown.length) return null;
 
