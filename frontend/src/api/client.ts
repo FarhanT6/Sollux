@@ -1488,6 +1488,8 @@ export interface ReimbursementLine {
   id?: string; key?: string; kind: 'STATEMENT' | 'FLAT'; category: string; label: string; statementId: string | null;
   periodStart: string | null; periodEnd: string | null; baseAmount: number | string; sharePercent: number | null;
   amount: number | string; sortKey: string;
+  /** A bill from before the range that was never on an invoice (not on file yet when the last one was made). */
+  leftOff?: boolean;
 }
 export interface ReimbursementDraft {
   from: string; to: string; lines: ReimbursementLine[]; subtotal: number; creditAvailable: number; creditApplied: number; total: number;

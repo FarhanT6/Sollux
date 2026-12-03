@@ -45,7 +45,7 @@ test('the shared dev login loads the demo, and every staged situation is where t
   assert.deepEqual([first.isDemo, first.allowed, first.canLoad], [false, true, true]);
   const d = await load();
   assert.equal(d.status.state, 'done', d.status.error);
-  assert.ok(d.status.scenarios.length >= 32, `${d.status.scenarios.length} scenarios`);
+  assert.ok(d.status.scenarios.length >= 33, `${d.status.scenarios.length} scenarios`);
 
   const u = await api.db.user.findUniqueOrThrow({ where: { id: userId } });
   assert.deepEqual([u.isDemo, u.subscriptionTier, u.subscriptionStatus], [true, 'PORTFOLIO', 'active']);
@@ -68,6 +68,12 @@ test('the shared dev login loads the demo, and every staged situation is where t
   assert.equal(await api.db.statement.count({ where: { utilityAccountId: vid.id, amountDue: 20, billingPeriodStart: null } }), 0, 'no fake bill of the penalty');
   const vidNewest = await api.db.statement.findFirstOrThrow({ where: { utilityAccountId: vid.id }, orderBy: { statementDate: 'desc' } });
   assert.equal(Number(vidNewest.carriedFee), 69, 'the fees charged since the newest bill, from the notice');
+  // A bill that fell between two tenant invoices is on the next one.
+  const seaD = await api.db.lease.findFirstOrThrow({ where: { unit: { unitLabel: 'D', property: { userId, nickname: 'Seaview Fourplex' } }, status: { not: 'ENDED' } } });
+  const { draftInvoice } = await import('../../src/services/reimbursement');
+  const today = new Date(); const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+  const draft = await draftInvoice(seaD.id, userId, monthStart.toISOString().slice(0, 10), today.toISOString().slice(0, 10));
+  assert.ok(draft.lines.some(l => l.leftOff), 'the bill left off the last invoice');
   const savings = await json('GET', '/insights/savings');
   const kinds = new Set((savings.items ?? savings.savings ?? []).map((s: any) => s.kind));
   for (const k of ['LATE_FEES', 'CARD_FEES', 'RISING_BILL', 'INSURANCE_UP', 'IDLE_SERVICE', 'DUPLICATE_SERVICE', 'HIGH_RATE_LOAN']) assert.ok(kinds.has(k), `savings: ${k}`);

@@ -141,7 +141,17 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
   // pass does it (services/noticesAsBills.ts); new ones are read as notices (applyLateNoticeFromText).
   {
     const vid = acct(P.orchard, 'Vista Irrigation District');
-    const late = [...vid.statements].reverse().find(s => s.dueDate < addDays(TODAY, -20));
+    // The newest bill, overdue: a notice is only the newest bill's checkpoint. On a day when the newest
+    // bill is not due yet, it is moved back a few weeks (its period, date and due date together).
+    const newest = [...vid.statements].sort((x, y) => x.statementDate.getTime() - y.statementDate.getTime()).at(-1);
+    let late = newest ?? null;
+    if (late && late.dueDate > addDays(TODAY, -20)) {
+      const shift = Math.ceil((late.dueDate.getTime() - addDays(TODAY, -20).getTime()) / DAY);
+      const row = await db.statement.findUniqueOrThrow({ where: { id: late.id }, select: { billingPeriodStart: true, billingPeriodEnd: true } });
+      const back = (d: Date | null) => (d ? addDays(d, -shift) : null);
+      await db.statement.update({ where: { id: late.id }, data: { statementDate: back(late.statementDate)!, dueDate: back(late.dueDate)!, billingPeriodStart: back(row.billingPeriodStart), billingPeriodEnd: back(row.billingPeriodEnd) } });
+      late = { ...late, statementDate: back(late.statementDate)!, dueDate: back(late.dueDate)! };
+    }
     if (late) {
       await db.payment.deleteMany({ where: { statementId: late.id } });
       // What the bill left unpaid, a $49.00 door-hanger fee charged since (no bill shows it yet), and the notice's $20.00 penalty.
@@ -165,6 +175,30 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     scn('late-notice', 'A water district’s late notice was filed as a bill',
       'The late notice (the last bill’s balance plus a $20 late payment penalty, due by a shut-off date) is a notice, not a month of its own: the account shows a shut-off countdown and "Service shut off … unless paid" instead of "Pay by … to avoid a penalty", no fake bill compared with the last one, and the overdue bill it is about. Its balance is the newest bill’s checkpoint: the $49 door-hanger fee and the $20 penalty charged since show on that bill ("+ $69.00 late fee") and in what is owed, as the district’s own balance does.',
       `${P.orchard.nickname} → Vista Irrigation District; Overview → urgent notices`);
+  }
+
+  // ── 2d. A utility bill that fell between two tenant invoices ────────────────────────────────────
+  // The last invoice was made before one of its bills was in Sollux, and the next one starts after that
+  // bill's period ended, so the tenant was never billed for it. A new invoice picks it up, marked "not on
+  // the last invoice" (services/reimbursement.ts draftInvoice).
+  {
+    const seaD = leaseAt(P.seaview, 'D');
+    const reimb = await db.utilityReimbursement.findUnique({ where: { leaseId: seaD.id } });
+    const last = reimb ? await db.reimbursementInvoice.findFirst({ where: { reimbursementId: reimb.id }, orderBy: { periodStart: 'desc' }, include: { lines: true } }) : null;
+    if (last) {
+      // A bill whose period ended inside the last invoice's dates, taken off it as if it had come in later.
+      const stmts = await db.statement.findMany({ where: { id: { in: last.lines.map(l => l.statementId).filter((x): x is string => !!x) } }, select: { id: true, billingPeriodEnd: true, statementDate: true } });
+      const late = stmts.find(st => (st.billingPeriodEnd ?? st.statementDate) >= last.periodStart);
+      const line = late ? last.lines.find(l => l.statementId === late.id) : null;
+      if (line && Number(last.paidAmount) === 0) {
+        const total = r2(Number(last.total) - Number(line.amount));
+        await db.reimbursementInvoiceLine.delete({ where: { id: line.id } });
+        await db.reimbursementInvoice.update({ where: { id: last.id }, data: { subtotal: total, total } });
+      }
+    }
+    scn('invoice-left-off', 'A utility bill fell between two tenant invoices',
+      'The last utility invoice was made before one of its bills was in Sollux, and the next one starts after that bill’s period ended. A new invoice picks it up, marked "not on the last invoice"; struck out, it is offered once more and then left alone.',
+      `${P.seaview.nickname} → Tenants → unit D → Utility reimbursement → Preview this month`);
   }
 
   // ── 3. An HOA's running ledger that reprints the months before it ───────────────────────────────

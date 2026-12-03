@@ -55,6 +55,8 @@ export interface LineDraft {
   sharePercent: number | null;
   amount: number;
   sortKey: string;
+  /** A bill from before this range that was never on an invoice (not in Sollux yet when the last one was made). */
+  leftOff?: boolean;
 }
 
 export interface Draft {
@@ -169,6 +171,36 @@ export async function draftInvoice(leaseId: string, userId: string, fromISO: str
       orderBy: { statementDate: 'asc' },
     });
 
+    // Bills never put on an invoice, from before this range: the last invoice was made before they were in
+    // Sollux (an SDG&E bill comes out days after its period ends), and the next one starts after their
+    // period ended, so a bill fell between the two. Looked for back to the start of the last invoice only,
+    // so one the owner strikes out is offered once more and then left alone; and not one the tenant paid
+    // back outside an invoice.
+    const lastInvoice = await db.reimbursementInvoice.findFirst({
+      where: { reimbursementId: config.id, periodStart: { lt: from } },
+      orderBy: { periodStart: 'desc' }, select: { periodStart: true },
+    });
+    const earlier = lastInvoice ? await db.statement.findMany({
+      where: {
+        utilityAccountId: { in: accounts.map(a => a.id) },
+        isDownPayment: false,
+        OR: [
+          { billingPeriodEnd: { gte: lastInvoice.periodStart, lt: from } },
+          { billingPeriodEnd: null, statementDate: { gte: lastInvoice.periodStart, lt: from } },
+        ],
+      },
+      select: { id: true, utilityAccountId: true, statementDate: true, billingPeriodStart: true, billingPeriodEnd: true, amountDue: true, paymentPlanAmount: true, penaltiesFees: true },
+      orderBy: { statementDate: 'asc' },
+    }) : [];
+    const earlierIds = earlier.map(s => s.id);
+    const [onAnInvoice, paidBack] = earlierIds.length ? await Promise.all([
+      db.reimbursementInvoiceLine.findMany({ where: { statementId: { in: earlierIds } }, select: { statementId: true } }),
+      db.reimbursementAllocation.findMany({ where: { statementId: { in: earlierIds } }, select: { statementId: true } }),
+    ]) : [[], []];
+    const settled = new Set([...onAnInvoice, ...paidBack].map(x => x.statementId));
+    const leftOff = new Set<string>();
+    for (const s of earlier) if (!settled.has(s.id)) { statements.unshift(s); leftOff.add(s.id); }
+
     const priorLines = await db.reimbursementInvoiceLine.findMany({
       where: { statementId: { in: statements.map(s => s.id) }, invoice: { reimbursementId: config.id } },
       select: { statementId: true, invoiceId: true },
@@ -192,6 +224,7 @@ export async function draftInvoice(leaseId: string, userId: string, fromISO: str
         periodEnd: s.billingPeriodEnd?.toISOString() ?? null,
         baseAmount: round2(base), sharePercent: share, amount: round2(base * share / 100),
         sortKey: (s.billingPeriodEnd ?? s.statementDate).toISOString(),
+        ...(leftOff.has(s.id) ? { leftOff: true } : {}),
       });
     }
   }
