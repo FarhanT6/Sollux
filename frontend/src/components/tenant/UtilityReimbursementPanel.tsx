@@ -228,7 +228,14 @@ export default function UtilityReimbursementPanel({ leaseId }: { leaseId: string
                             className="text-gray-600 hover:text-red-400"
                           >✕</button>
                         </td>
-                        <td className="py-1">{l.label}</td>
+                        <td className="py-1">
+                          {l.label}
+                          {l.leftOff && (
+                            <span className="ml-1.5 text-[10px] text-amber-400" title="This bill ended before these dates and was never on an invoice — most likely it was not in Sollux yet when the last invoice was made. Strike it out if it was billed or paid another way.">
+                              not on the last invoice
+                            </span>
+                          )}
+                        </td>
                         <td className="text-gray-500">{l.periodStart && l.periodEnd ? `${fmtDate(l.periodStart, 'M/d/yy')} – ${fmtDate(l.periodEnd, 'M/d/yy')}` : '—'}</td>
                         <td className="text-right">{money(l.baseAmount)}</td>
                         <td className="text-right text-gray-500">{l.sharePercent != null ? `${l.sharePercent}%` : 'flat'}</td>
