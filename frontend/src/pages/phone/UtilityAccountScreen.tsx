@@ -57,6 +57,8 @@ export interface UtilityAccountView {
   openWebsite: () => void;
   saveWebsite: () => void;
   openPortalLogin: () => void;
+  /** On the provider's autopay, or turn it on (components/utility/AutopayDialog.tsx). */
+  openAutopay: () => void;
   /** The website is a bill lookup page: the name on the bill instead of a login. */
   lookupPage: boolean;
   /** What the lookup page asks for beside the account number ("Customer ID", "Name on the bill"), and its saved value. */
@@ -263,6 +265,8 @@ export default function UtilityAccountScreen(v: UtilityAccountView) {
             <Row title="Portal login" subtitle="Sollux fetches statements from the provider's site" onClick={() => { setActions(false); v.openPortalLogin(); }}
               value={<span className={account.hasCredentials ? 'ios-green' : 'ios-tint'}>{account.hasCredentials ? 'Saved' : 'Add'}</span>} />
           )}
+          <Row title="Autopay" subtitle="The provider takes each bill on its own" onClick={() => { setActions(false); v.openAutopay(); }}
+            value={<span className={account.autopay ? 'ios-green' : 'ios-tint'}>{account.autopay ? 'On' : 'Off'}</span>} />
           <Row title="Website" chevron={false} onClick={() => { setActions(false); v.saveWebsite(); }}
             value={<span className="ios-tint">{v.siteLabel ?? 'Add'}</span>} />
           {account.accountNumber && (

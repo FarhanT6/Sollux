@@ -10,6 +10,7 @@ import { attachDbUser } from '../middleware/requireAuth';
 import { allocateAccountPayments } from '../lib/paymentAllocation';
 import { applyPaymentToPlan, unapplyPaymentFromPlan, applyPaymentToLoan, unapplyPaymentFromLoan } from '../services/planApplication';
 import { dropStatementTwins } from '../services/statementPaymentTwins';
+import { rememberAutopayRemoved } from '../services/autopay';
 
 const router = Router();
 router.use(attachDbUser);
@@ -334,6 +335,8 @@ router.delete('/:id', async (req, res, next) => {
     // So do fees it added to the bill.
     await applyFees(existing.statementId, feesOf(existing), -1);
     await db.payment.delete({ where: { id: existing.id } });
+    // A payment autopay was recorded for, deleted by the owner, is not recorded again (services/autopay.ts).
+    await rememberAutopayRemoved(existing.utilityAccountId, existing.notes).catch(() => {});
     // Removing the last payment leaves the statement unpaid again.
     await syncStatementPaid(existing.statementId);
     // A shut-off notice that payment had closed opens again.

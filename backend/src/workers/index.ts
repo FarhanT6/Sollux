@@ -255,6 +255,13 @@ const figureCheck = () => void (async () => {
 setInterval(figureCheck, 30 * 60_000);
 setTimeout(figureCheck, 6 * 60_000);
 
+// Accounts on autopay: each bill is recorded paid on its autopay date (services/autopay.ts).
+const autopay = () => import('../services/autopay').then(m => m.settleAllAutopay())
+  .then(n => { if (n) console.log(`[Autopay] Recorded ${n} autopay payment(s)`); })
+  .catch(err => console.warn('[Autopay] failed:', err instanceof Error ? err.message : err));
+setInterval(autopay, 60 * 60_000);
+setTimeout(autopay, 3 * 60_000);
+
 // Property-tax lookups older than 30 days run again (services/taxLookupJobs.ts).
 const refreshTaxes = () => import('../services/taxLookupJobs').then(m => m.refreshTaxLookups())
   .then(n => { if (n) console.log(`[TaxLookup] Queued ${n} monthly refresh(es)`); })

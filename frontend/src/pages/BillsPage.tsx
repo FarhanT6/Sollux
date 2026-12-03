@@ -259,6 +259,7 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
                               <span>{CATEGORY[a.category] ?? a.category}</span>
                               {a.last4 && <span>••{a.last4}</span>}
                               {a.serves && <span className="truncate max-w-[80px]">{a.serves}</span>}
+                              {a.autopay && <span className="text-emerald-500" title="On autopay: each bill is recorded paid on the day it is taken">Autopay</span>}
                               {a.website && <button onClick={() => void openUrl(a.website!)} className="text-amber-400/80 hover:text-amber-300" title={a.website}>Pay ↗</button>}
                             </div>
                             {a.notes && <div className="text-gray-500 truncate" title={a.notes}>{a.notes}</div>}

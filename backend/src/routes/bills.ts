@@ -29,6 +29,7 @@ router.get('/', async (req, res, next) => {
           select: {
             id: true, providerName: true, providerSlug: true, category: true, accountNumber: true, loginUrl: true, isPersonal: true, memberId: true,
             notes: true, serviceLabel: true, billingCadence: true, unit: { select: { unitLabel: true } },
+            autopay: true, autopaySince: true,
           },
           orderBy: [{ category: 'asc' }, { providerName: 'asc' }],
         },
@@ -84,6 +85,8 @@ router.get('/', async (req, res, next) => {
       id: a.id, propertyId, providerName: a.providerName, category: a.category, billingCadence: a.billingCadence,
       last4: a.accountNumber ? String(a.accountNumber).replace(/\D/g, '').slice(-4) || null : null,
       serves: a.unit?.unitLabel ?? a.serviceLabel ?? null, notes: a.notes,
+      // On the provider's autopay (services/autopay.ts): bills due from autopaySince are recorded paid on their day.
+      autopay: a.autopay, autopaySince: day(a.autopaySince),
       // Whose a personal bill is in the household (null: the owner's).
       memberId: a.memberId ?? null,
       website: websiteFor(a)?.url ?? null,

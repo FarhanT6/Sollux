@@ -289,6 +289,8 @@ export async function buildPayPlan(userId: string, opts: {
   }
 
   // ── Obligations: utility bills ──────────────────────────────────────────
+  // Bills on autopay, by the account autopay draws them from: placed there like the owner's own choice.
+  const autopayFrom = new Map<string, string>();
   if (includeUtilities) {
     try {
       const priorities = await getPaymentPriorities(userId);
@@ -301,22 +303,30 @@ export async function buildPayPlan(userId: string, opts: {
       });
       const lastAcct = new Map(lastPaid.map(p => [p.utilityAccountId, p.bankAccountId!]));
       // Where each account is paid online: the saved page, else the provider directory.
-      const sites = new Map((await db.utilityAccount.findMany({
+      const acctRows = await db.utilityAccount.findMany({
         where: { id: { in: priorities.map(p => p.accountId) } },
-        select: { id: true, providerName: true, providerSlug: true, loginUrl: true },
-      })).map(a => [a.id, websiteFor(a)?.url ?? null]));
+        select: { id: true, providerName: true, providerSlug: true, loginUrl: true, autopay: true, autopayBankAccountId: true, autopayDaysBefore: true },
+      });
+      const sites = new Map(acctRows.map(a => [a.id, websiteFor(a)?.url ?? null]));
+      // On autopay (services/autopay.ts): the provider takes it on its day, from the account it draws on.
+      const onAutopay = new Map(acctRows.filter(a => a.autopay).map(a => [a.id, a]));
       for (const p of priorities) {
         const amount = r2(p.payThisMonth > 0 ? p.payThisMonth : p.balanceToCurrent);
         if (amount <= 0 || !p.dueDate) continue;
         const due = new Date(p.dueDate);
         if (due > horizonEnd || due < lookback) continue;
         const daysUntil = Math.round((due.getTime() - today.getTime()) / DAY);
+        const auto = onAutopay.get(p.accountId);
+        const autoDay = auto ? new Date(due.getTime() - auto.autopayDaysBefore * DAY) : null;
+        if (auto?.autopayBankAccountId) autopayFrom.set(`utility:${p.accountId}`, auto.autopayBankAccountId);
         obligations.push({
           key: `utility:${p.accountId}`, kind: 'UTILITY', id: p.accountId,
           label: p.providerName, detail: [p.serviceLabel, p.propertyName].filter(Boolean).join(' · ') || null,
           propertyId: p.propertyId, amount, dueDate: due.toISOString(), daysUntil,
-          status: 'DUE', preferredAccountId: lastAcct.get(p.accountId) ?? null,
-          payFrom: [], reason: '', link: `/properties/${p.propertyId}/utilities/${p.accountId}`, howToPay: null, payUrl: sites.get(p.accountId) ?? null,
+          status: 'DUE', preferredAccountId: auto?.autopayBankAccountId ?? lastAcct.get(p.accountId) ?? null,
+          payFrom: [], reason: '', link: `/properties/${p.propertyId}/utilities/${p.accountId}`,
+          howToPay: autoDay ? `Autopay takes it on ${autoDay.toISOString().slice(0, 10)} — nothing to do but keep the money there` : null,
+          payUrl: sites.get(p.accountId) ?? null,
         });
       }
     } catch {
@@ -339,6 +349,12 @@ export async function buildPayPlan(userId: string, opts: {
     const hits = obligations.filter(o => matchesPayment(o, c.payment));
     if (!hits.length) warnings.push(`No payment in the plan matches "${c.payment}".`);
     for (const o of hits) chosen.set(o.key, acct.id);
+  }
+  // Autopay draws from its own account, whatever that leaves; the owner's choice for this plan still wins.
+  const byAutopay = new Set<string>();
+  for (const [key, acctId] of autopayFrom) {
+    if (chosen.has(key) || !accounts.some(a => a.id === acctId) || !obligations.some(o => o.key === key)) continue;
+    chosen.set(key, acctId); byAutopay.add(key);
   }
 
   // ── Allocation ──────────────────────────────────────────────────────────
@@ -414,7 +430,8 @@ export async function buildPayPlan(userId: string, opts: {
     const a = o.payFrom[0] ? byId.get(o.payFrom[0].accountId) : undefined;
     if (!a) { o.status = 'SHORT'; short = r2(short + o.amount); o.reason = 'No checking or savings account to pay it from'; continue; }
     const pref = o.preferredAccountId ? byId.get(o.preferredAccountId) : undefined;
-    const base = chosen.has(o.key) ? 'Your choice'
+    const base = byAutopay.has(o.key) ? 'Autopay draws it from here'
+      : chosen.has(o.key) ? 'Your choice'
       : pref?.id === a.id ? (o.kind === 'LOAN' ? 'Usual account' : 'Paid from here last time')
       : pref ? `${pref.name}, the usual account, would come up short with the rest planned from it`
       : 'Fits best with everything else due';

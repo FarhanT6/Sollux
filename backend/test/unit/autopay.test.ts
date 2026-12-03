@@ -1,0 +1,52 @@
+/**
+ * Accounts on autopay: which bills autopay has paid by today, and for how much. Made-up bills.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { autopayPlan, autopayDate, autopayMarker, type AutopayBill, type AutopayPayment } from '../../src/lib/autopay';
+
+const d = (s: string) => new Date(`${s}T12:00:00Z`);
+const bill = (id: string, issued: string, due: string, amount: number, extra: Partial<AutopayBill> = {}): AutopayBill => ({
+  id, statementDate: d(issued), dueDate: d(due), amountDue: amount, trueUpDeferred: null, paidOverride: null, isDownPayment: false, ...extra,
+});
+const bills = [bill('sep', '2026-09-05', '2026-09-24', 186.4), bill('oct', '2026-10-05', '2026-10-24', 194.4), bill('nov', '2026-11-05', '2026-11-24', 171.4), bill('dec', '2026-12-05', '2026-12-24', 171.4)];
+const plan = (o: { payments?: AutopayPayment[]; since?: string; daysBefore?: number; today?: string; removed?: string[]; list?: AutopayBill[] } = {}) =>
+  autopayPlan({ bills: o.list ?? bills, payments: o.payments ?? [], since: d(o.since ?? '2026-10-01'), daysBefore: o.daysBefore ?? 0, today: d(o.today ?? '2026-12-03'), removed: new Set(o.removed ?? []) });
+
+test('each bill due from the start whose autopay day has come is paid its own charge on that day', () => {
+  assert.deepEqual(plan(), [
+    { statementId: 'oct', dueDate: '2026-10-24', date: '2026-10-24', amount: 194.4 },
+    { statementId: 'nov', dueDate: '2026-11-24', date: '2026-11-24', amount: 171.4 },
+  ]);
+});
+
+test('taken two days before the due date: the day moves, and a bill due in two days is taken today', () => {
+  assert.equal(autopayDate(d('2026-12-24'), 2).toISOString().slice(0, 10), '2026-12-22');
+  const r = plan({ daysBefore: 2, today: '2026-12-22' });
+  assert.deepEqual(r.map(x => [x.statementId, x.date]), [['oct', '2026-10-22'], ['nov', '2026-11-22'], ['dec', '2026-12-22']]);
+});
+
+test('what is already paid is taken off; a bill paid in full, marked, or recorded before is left', () => {
+  const payments: AutopayPayment[] = [
+    { statementId: 'oct', amount: 194.4, paymentDate: d('2026-10-20'), status: 'PAID', notes: null },
+    { statementId: null, amount: 100, paymentDate: d('2026-11-10'), status: 'PAID', notes: null },
+  ];
+  assert.deepEqual(plan({ payments }).map(x => [x.statementId, x.amount]), [['nov', 71.4]]);
+  // Recorded before (even if it came back): not again. Deleted by the owner: not again.
+  const recorded: AutopayPayment[] = [{ statementId: 'oct', amount: 194.4, paymentDate: d('2026-10-24'), status: 'FAILED', notes: `Autopay ${autopayMarker('oct')}` }];
+  assert.deepEqual(plan({ payments: recorded, removed: ['nov'] }), []);
+  // The owner's own mark, either way, wins.
+  const marked = bills.map(b => b.id === 'oct' ? { ...b, paidOverride: 'UNPAID' } : b);
+  assert.deepEqual(plan({ list: marked }).map(x => x.statementId), ['nov']);
+});
+
+test('a payment that came back does not count as paying the bill', () => {
+  const payments: AutopayPayment[] = [{ statementId: 'nov', amount: 171.4, paymentDate: d('2026-11-24'), status: 'FAILED', notes: null }];
+  assert.deepEqual(plan({ payments }).map(x => x.statementId), ['oct', 'nov']);
+});
+
+test('bills due before the start, with no due date or no amount, and credits, are left alone', () => {
+  assert.deepEqual(plan({ since: '2026-11-01' }).map(x => x.statementId), ['nov']);
+  const odd = [bill('a', '2026-10-05', '2026-10-24', 50, { dueDate: null }), bill('b', '2026-10-05', '2026-10-24', 0, { amountDue: null }), bill('c', '2026-11-05', '2026-11-24', -12)];
+  assert.deepEqual(plan({ list: odd }), []);
+});
