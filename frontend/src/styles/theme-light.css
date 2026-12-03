@@ -35,15 +35,17 @@ html[data-theme="light"] .app-canvas.app-canvas { background: var(--paper) !impo
 html[data-theme="light"] .app-chrome.app-chrome { background: var(--tint) !important; border-color: var(--rule) !important; }
 
 /* ── Inline surfaces ───────────────────────────────────────────────────── */
-/* Cards and panels (#1e1e1e, #2a2a2a, #252525, #242424) become white. */
+/* Cards, panels and dropdown lists (#1e1e1e, #2a2a2a, #252525, #242424, #262626) become white. */
 html[data-theme="light"] [style*="background: rgb(30, 30, 30)"],
 html[data-theme="light"] [style*="background-color: rgb(30, 30, 30)"],
 html[data-theme="light"] [style*="background: rgb(42, 42, 42)"],
 html[data-theme="light"] [style*="background: rgb(37, 37, 37)"],
-html[data-theme="light"] [style*="background: rgb(36, 36, 36)"] {
+html[data-theme="light"] [style*="background: rgb(36, 36, 36)"],
+html[data-theme="light"] [style*="background: rgb(38, 38, 38)"] {
   background: #fff !important;
 }
-/* Recessed panels (#161616, #1a1a1a, #151515, #1c1c1c, #111) become a warm tint. */
+/* Recessed panels (#161616, #1a1a1a, #151515, #1c1c1c, #111, and the tenant side panel's #181818) become a warm tint. */
+html[data-theme="light"] [style*="background: rgb(24, 24, 24)"],
 html[data-theme="light"] [style*="background: rgb(22, 22, 22)"],
 html[data-theme="light"] [style*="background-color: rgb(22, 22, 22)"],
 html[data-theme="light"] [style*="background: rgb(26, 26, 26)"],
@@ -63,6 +65,7 @@ html[data-theme="light"] [style*="border"][style*="rgba(255, 255, 255"] {
   border-color: var(--rule) !important;
 }
 /* Modal scrims stay a scrim, just a lighter one. */
+html[data-theme="light"] [style*="background: rgba(0, 0, 0, 0.45)"],
 html[data-theme="light"] [style*="background: rgba(0, 0, 0, 0.6)"],
 html[data-theme="light"] [style*="background: rgba(0, 0, 0, 0.7)"],
 html[data-theme="light"] [style*="background: rgba(0, 0, 0, 0.5)"] {

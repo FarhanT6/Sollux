@@ -25,6 +25,7 @@ import { BrowserContext, Page, Download, Frame, Locator } from 'playwright';
 import { launchPortalContext, isHttp2Reset } from './browser';
 import { chromium, type Browser } from 'playwright';
 import { connectorFor, filesUrlFor, CONNECTOR_VERSION } from '../services/connector';
+import { runsInOwnWindow } from '../services/connectorLogins';
 import { db } from '../config/db';
 import { decrypt, encrypt } from '../crypto/encrypt';
 import { PRIMARY_MODEL, paramsFor, meteredCreate } from '../ai/models';
@@ -565,6 +566,10 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   // The owner's own computer, when its connector is online: a real Chrome on
   // home internet, which sites that refuse cloud servers let in.
   const connector = await connectorFor(userId);
+  // A second login on a site, where the connector's window is signed in to the owner's other login:
+  // it runs in a window of its own in that Chrome, and the other login's window is left as it is
+  // (services/connectorLogins.ts).
+  const ownWindow = !isCard && !lookup && !!connector && await runsInOwnWindow(userId, host, username).catch(() => false);
   const awayUntil = turnedAway.get(host) ?? 0;
   if (!connector && !opts.interactive && awayUntil > Date.now()) {
     return { ok: false, filed: 0, review: 0, applied: 0, downloads: 0, summary: '', error: `Not tried: ${start.hostname} turned the browser away earlier, so scheduled fetches wait until ${clock(awayUntil)} rather than risk locking the login. Fetch now tries it at once.` };
@@ -635,6 +640,23 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   };
   // Why the owner's computer was not used although it is connected, for the status and the error.
   let connectorProblem = '';
+  // The browser's memory from the last good run, put back. In a login's own window, only one saved
+  // from such a window: an older one can be the whole of the owner's Chrome, the other login's sign-in in it.
+  const restoreSaved = async (c: BrowserContext) => {
+    if (!saved) return;
+    try {
+      const state = JSON.parse(decrypt(saved.stateEnc)) as { cookies?: Parameters<BrowserContext['addCookies']>[0]; own?: boolean };
+      if (ownWindow && !state.own) return;
+      await c.addCookies((state.cookies ?? []).filter(k => !BOT_COOKIE.test(k.name)));
+    } catch (err) { console.warn('[PortalAgent] saved session not restored:', err instanceof Error ? err.message.split('\n')[0] : err); }
+  };
+  // This login's own window in the owner's Chrome: its own cookies, signed in as it was when it last ran
+  // there, and closed with the run (Playwright disposes a context it made when it lets go of the browser).
+  const ownContext = async (b: Browser): Promise<BrowserContext> => {
+    const c = await b.newContext({ acceptDownloads: true, viewport: { width: 1366, height: 900 }, locale: 'en-US' });
+    await restoreSaved(c);
+    return c;
+  };
   const prepare = async (http1 = false) => {
     let c: BrowserContext | null = null;
     if (connector && !http1) {
@@ -644,12 +666,13 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
         const timeout = new Promise<never>((_, no) => setTimeout(() => no(new Error('no answer from the computer in 45 seconds')), 45_000));
         c = await Promise.race([timeout, (async () => {
           remote = await chromium.connectOverCDP(connector.wsUrl, { timeout: 30_000 });
+          if (ownWindow) return await ownContext(remote);
           // The connector profile's own window, not a private one: what the owner
           // signs in to there by hand (a site that refuses the agent, a device
           // to trust) is what the agent finds signed in next time.
           return remote.contexts()[0] ?? await remote.newContext({ acceptDownloads: true, viewport: { width: 1366, height: 900 }, locale: 'en-US' });
         })()]);
-        where = `On ${connector.name}`;
+        where = ownWindow ? `On ${connector.name}, in a window for this login` : `On ${connector.name}`;
       } catch (err) {
         connectorProblem = `${connector.name} is connected but Sollux could not open its Chrome (${err instanceof Error ? err.message.split('\n')[0].slice(0, 120) : String(err)}), so this ran in Sollux's own browser.`;
         console.warn('[PortalAgent] connector browser unavailable, using the cloud one:', connectorProblem);
@@ -667,11 +690,10 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
     // clearing its bot-check cookie each run brought on reCAPTCHA. Images stay
     // too — a captcha the owner solves there needs them.
     if ((remote as Browser | null) && c === (remote as Browser | null)!.contexts()[0]) return c;
+    // A login's own window there: its sign-in is back (ownContext), and images stay for a captcha the owner solves.
+    if ((remote as Browser | null) && ownWindow) return c;
     await c.clearCookies({ name: BOT_COOKIE }).catch(() => {});
-    if (saved) {
-      try { await c.addCookies((JSON.parse(decrypt(saved.stateEnc)).cookies ?? []).filter((k: { name: string }) => !BOT_COOKIE.test(k.name))); }
-      catch (err) { console.warn('[PortalAgent] saved session not restored:', err instanceof Error ? err.message.split('\n')[0] : err); }
-    }
+    await restoreSaved(c);
     await c.route('**/*', r => (['image', 'media', 'font'].includes(r.request().resourceType()) ? r.abort() : r.continue())).catch(() => {});
     return c;
   };
@@ -822,7 +844,9 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
       try {
         say(`${connector!.name} is back — carrying on`);
         liveWs = again.wsUrl;
-        ctx = (remote as Browser).contexts()[0] ?? await (remote as Browser).newContext({ acceptDownloads: true, viewport: { width: 1366, height: 900 }, locale: 'en-US' });
+        // A login's own window went with the connection: a new one, from its saved sign-in.
+        ctx = ownWindow ? await ownContext(remote as Browser)
+          : (remote as Browser).contexts()[0] ?? await (remote as Browser).newContext({ acceptDownloads: true, viewport: { width: 1366, height: 900 }, locale: 'en-US' });
         ctx.on('page', onNewTab);
         page = await ctx.newPage();
         runPages.push(page); tabsAtAction = runPages.length;
@@ -888,7 +912,7 @@ Always end with the finish tool, never with a message. If the page seems gone or
   // The ones before the first download become the recipe for next time.
   const steps: RecipeStep[] = [];
   let navDone = false;
-  const recipe = lookup ? null : await loadRecipe(account.id, host);
+  const recipe = lookup ? null : await loadRecipe(account.id, host, { ownOnly: ownWindow });
 
   try {
     // Say which browser this is, so a run that was turned away shows why.
@@ -1293,13 +1317,17 @@ Always end with the finish tool, never with a message. If the page seems gone or
               if ((String(i.outcome) === 'captcha' || refusedSignIn) && (remote as Browser | null) && opts.interactive && !askedCaptcha) {
                 askedCaptcha = true;
                 const host = new URL(page.url()).hostname;
-                ctx.off('page', onNewTab);
-                await (remote as Browser | null)?.close().catch(() => {});
-                remote = null;
+                // A login's own window closes with the connection: Sollux keeps hold of it, and the owner works in it as it is.
+                if (!ownWindow) {
+                  ctx.off('page', onNewTab);
+                  await (remote as Browser | null)?.close().catch(() => {});
+                  remote = null;
+                }
                 const site = rootOf(host) || start.hostname;
+                const win = ownWindow ? `the Chrome window Sollux opened for this login on ${connector!.name}` : `the Chrome window on ${connector!.name}`;
                 const prompt = refusedSignIn
-                  ? `Sign in to ${site} yourself in the Chrome window on ${connector!.name} — the site refused the automated sign-in — then press Done.`
-                  : `Tick "Verify you are human" in the Chrome window on ${connector!.name} — sign in or search there too if you like — then type done here.`;
+                  ? `Sign in to ${site} yourself in ${win} — the site refused the automated sign-in — then press Done.`
+                  : `Tick "Verify you are human" in ${win} — sign in or search there too if you like — then type done here.`;
                 await askOwner(prompt);
                 say(prompt);
                 const until = Date.now() + CODE_WAIT_MS;
@@ -1309,27 +1337,38 @@ Always end with the finish tool, never with a message. If the page seems gone or
                   done = !!(await ownerAnswer());
                 }
                 await askOwner(null);
-                // Take the window back: the owner's tab on the portal, as they left it.
-                const again = await connectorFor(userId);
-                if (again && !cancelled) {
-                  remote = await chromium.connectOverCDP(again.wsUrl, { timeout: 30_000 }).catch(() => null);
-                  if (remote) liveWs = again.wsUrl;
-                  const back = remote?.contexts()[0];
-                  // The owner's tab on the site — signing in can move to another
-                  // host on it (login.nationwide.com → cam.nationwide.com) or another
-                  // tab: the signed-in one first, else the newest on the site.
-                  const onSite = (back?.pages() ?? []).filter(p => { try { return rootOf(new URL(p.url()).hostname) === rootOf(host); } catch { return false; } });
+                // The owner's tab on the site — signing in can move to another
+                // host on it (login.nationwide.com → cam.nationwide.com) or another
+                // tab: the signed-in one first, else the newest on the site.
+                const tabOnSite = async (pages: Page[]): Promise<Page | undefined> => {
+                  const onSite = pages.filter(p => { try { return rootOf(new URL(p.url()).hostname) === rootOf(host); } catch { return false; } });
                   let tab = onSite[onSite.length - 1];
                   for (const p of onSite) if (await looksSignedIn(p, await describe(p, secrets).catch(() => ''))) tab = p;
-                  if (back && tab) {
-                    ctx = back; page = tab; runPages.push(tab); ctx.on('page', onNewTab); tabsShown = runPages.length;
-                    lastPage = await describe(page, secrets).catch(() => '');
-                    if (done && await looksSignedIn(page, lastPage)) signedIn = true;
-                    content = done
-                      ? `Not finished: the owner ${refusedSignIn ? 'signed in by hand' : 'dealt with the check'} in the window${refusedSignIn ? '' : ' (and may have signed in or searched)'}. Carry on from here to the statements — do not sign in again.\n\n${lastPage}${await tabsNote()}`
-                      : `The owner did not get to it in time. Finish with ${refusedSignIn ? 'turned_away' : 'captcha'}.\n\n${lastPage}`;
-                    if (done) break;
+                  return tab;
+                };
+                let tab: Page | undefined;
+                if (ownWindow) {
+                  // Still this run's own window.
+                  if (!cancelled) tab = (await tabOnSite(ctx.pages())) ?? (page.isClosed() ? undefined : page);
+                } else {
+                  // Take the window back: the owner's tab on the portal, as they left it.
+                  const again = await connectorFor(userId);
+                  if (again && !cancelled) {
+                    remote = await chromium.connectOverCDP(again.wsUrl, { timeout: 30_000 }).catch(() => null);
+                    if (remote) liveWs = again.wsUrl;
+                    const back = remote?.contexts()[0];
+                    tab = back ? await tabOnSite(back.pages()) : undefined;
+                    if (back && tab) { ctx = back; ctx.on('page', onNewTab); }
                   }
+                }
+                if (tab) {
+                  page = tab; if (!runPages.includes(tab)) runPages.push(tab); tabsShown = runPages.length;
+                  lastPage = await describe(page, secrets).catch(() => '');
+                  if (done && await looksSignedIn(page, lastPage)) signedIn = true;
+                  content = done
+                    ? `Not finished: the owner ${refusedSignIn ? 'signed in by hand' : 'dealt with the check'} in the window${refusedSignIn ? '' : ' (and may have signed in or searched)'}. Carry on from here to the statements — do not sign in again.\n\n${lastPage}${await tabsNote()}`
+                    : `The owner did not get to it in time. Finish with ${refusedSignIn ? 'turned_away' : 'captcha'}.\n\n${lastPage}`;
+                  if (done) break;
                 }
               }
               // Before giving up, look once more: T-Mobile flashes "Invalid
@@ -1417,7 +1456,11 @@ Always end with the finish tool, never with a message. If the page seems gone or
     // Reached the statements: keep the way there for next time.
     if (run.ok && navDone && !lookup) {
       if (recipe && run.replayed === recipe.steps.length) await recipeWorked(recipe.key, true);
-      else await saveRecipe(account.id, host, steps);
+      else {
+        await saveRecipe(account.id, host, steps, { ownOnly: ownWindow });
+        // A second login's route is its own: kept for each account it holds, whichever leads the next run.
+        if (ownWindow) for (const o of others) await saveRecipe(o.id, host, steps, { ownOnly: true });
+      }
     }
   } catch (err) {
     run.error = cancelled ? 'Cancelled by you.' : err instanceof Error ? err.message.split('\n')[0] : String(err);
@@ -1447,9 +1490,11 @@ Always end with the finish tool, never with a message. If the page seems gone or
       try {
         const state = await ctx.storageState();
         const cookies = state.cookies.filter(k => !BOT_COOKIE.test(k.name));
+        // A login's own window holds this login's sign-in alone: marked, so only that is put back there.
+        const stateEnc = encrypt(JSON.stringify(ownWindow ? { cookies, own: true } : { cookies }));
         // The same login's other accounts share the sign-in (and its trusted device).
         for (const id of [sessionKey, ...others.map(o => o.id)]) {
-          await db.portalSession.upsert({ where: { utilityAccountId: id }, create: { utilityAccountId: id, stateEnc: encrypt(JSON.stringify({ cookies })) }, update: { stateEnc: encrypt(JSON.stringify({ cookies })) } });
+          await db.portalSession.upsert({ where: { utilityAccountId: id }, create: { utilityAccountId: id, stateEnc }, update: { stateEnc } });
         }
       } catch (err) { console.warn('[PortalAgent] session not saved:', err instanceof Error ? err.message.split('\n')[0] : err); }
     }
