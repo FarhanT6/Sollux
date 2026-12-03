@@ -128,11 +128,14 @@ export default function ReimbursementInvoicePage() {
   const right: React.CSSProperties = { textAlign: 'right', fontVariantNumeric: 'tabular-nums' };
 
   return (
-    <div className="min-h-screen" style={{ background: PAPER, color: INK, fontFamily: 'Inter, "Helvetica Neue", Arial, sans-serif' }}>
+    <div className="inv-root min-h-screen" style={{ background: PAPER, color: INK, fontFamily: 'Inter, "Helvetica Neue", Arial, sans-serif' }}>
       <style>{`
         @media print {
           .no-print { display: none !important; }
-          body { background: #fff; }
+          /* White paper whichever theme the app is in: the dark theme's color-scheme made
+             Chrome paint the page margins black around the sheet when printing or saving a PDF. */
+          html, body { background: #fff !important; color-scheme: light !important; }
+          .inv-root { background: #fff !important; }
           @page { margin: 10mm 12mm; }
           /* One sheet at 100%: the screen layout is roomy, the paper one is
              not. Scaling the print instead thins the ink; the sizes below
