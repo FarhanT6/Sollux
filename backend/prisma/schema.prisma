@@ -288,6 +288,16 @@ model UtilityAccount {
   // renewal; the owner funds it a twelfth at a time, and this is what shows
   // the premium being paid down payment by payment.
   escrowMonthlyAmount Decimal?     @db.Decimal(10, 2)
+  // On the provider's autopay: each bill is recorded paid on its autopay date (services/autopay.ts),
+  // so it never reads overdue, and the pay planner takes it from the account it is drawn on.
+  autopay              Boolean      @default(false)
+  // Where autopay draws it from; null when it is a card or not said.
+  autopayBankAccountId String?
+  autopayBankAccount   BankAccount? @relation("AutopayFrom", fields: [autopayBankAccountId], references: [id], onDelete: SetNull)
+  // Days before the due date the payment is taken (T-Mobile takes it 2 days early); 0 is the due date.
+  autopayDaysBefore    Int          @default(0)
+  // Bills due on or after this day are paid by autopay; earlier ones are as they were.
+  autopaySince         DateTime?
   syncEnabled      Boolean         @default(true)
   isActive         Boolean         @default(true)
   lastSyncedAt     DateTime?
@@ -1873,6 +1883,7 @@ model BankAccount {
   utilityPayments      Payment[]
   pendingOutflows      PendingOutflow[]
   loansPaidFrom        Loan[]          @relation("LoanPayFrom")
+  autopayAccounts      UtilityAccount[] @relation("AutopayFrom")
 
   @@index([userId])
   @@index([plaidItemId])

@@ -1,5 +1,6 @@
 import UrgentNotices from '../components/UrgentNotices';
 import InsurerRecordsDialog from '../components/InsurerRecordsDialog';
+import AutopayDialog from '../components/utility/AutopayDialog';
 import { FEE_LINE, FEE_KIND_IDS, FEE_KIND_LABELS, billOwnFees, paymentFees, feeKindPhrase, feesPaidParts, type FeeKind } from '../lib/feeKinds';
 import { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import PortalCodeBanner from '../components/utility/PortalCodeBanner';
@@ -1145,6 +1146,10 @@ export default function UtilityDetailPage() {
   // Reconcile the displayed current balance against recent payments. If the user paid
   // a bill but the provider's API hasn't reflected it yet, we still want $0 here.
   const isLatestPaid = latestStmt ? isEffectivelyPaid(latestStmt, payments, resolvedByFuture, paidMap) : false;
+  // On autopay (services/autopay.ts): which bills it pays, the day it takes each, and from where.
+  const autopayDay = (due: string) => { const d = new Date(`${String(due).slice(0, 10)}T12:00:00Z`); d.setUTCDate(d.getUTCDate() - Number(account?.autopayDaysBefore ?? 0)); return d.toISOString().slice(0, 10); };
+  const onAutopay = (s: any) => !!account?.autopay && !!s?.dueDate && String(s.dueDate).slice(0, 10) >= String(account.autopaySince ?? '').slice(0, 10);
+  const autopayFrom = account?.autopayBankAccount ? ` from ${account.autopayBankAccount.name}${account.autopayBankAccount.last4 ? ` ··${account.autopayBankAccount.last4}` : ''}` : '';
   const latestTotalDue = isLatestPaid
     ? 0
     : (() => {
@@ -1168,6 +1173,7 @@ export default function UtilityDetailPage() {
   // Every hook above the early returns: one below them crashed the page once the account loaded.
   const [recheck, setRecheck] = useState<{ running: boolean; result: AccountRecheckResult | null; error?: string } | null>(null);
   const [insurerRecords, setInsurerRecords] = useState(false);
+  const [autopayOpen, setAutopayOpen] = useState(false);
   if (loading) return <div className="p-6 space-y-4"><Skeleton className="h-24" /><Skeleton className="h-64" /></div>;
   if (!account) return <LoadFailed what="this account" error={loadError ?? { response: { status: 404 } }} onRetry={loadAccount} back={{ to: '/bills', label: 'Back to bills' }} />;
 
@@ -1352,6 +1358,9 @@ export default function UtilityDetailPage() {
                       09/09/2026" — is the date that actually costs money, and
                       it always comes from the newest bill, so it rolls
                       forward on its own as each new bill imports. */}
+                  {onAutopay(latestStmt) && !isLatestPaid && (
+                    <span className="block text-emerald-400">Autopay takes it {fmtDate(autopayDay(latestStmt.dueDate), 'MMM d')}{autopayFrom}</span>
+                  )}
                   {latestStmt?.penaltyDate && !isLatestPaid && (() => {
                     // A shut-off notice's cut-off goes on the bill it is about (applyPastDueNotice): that
                     // date is when service stops, not a penalty ("Pay by Dec 2 to avoid a penalty" was a
@@ -1442,6 +1451,17 @@ export default function UtilityDetailPage() {
   // The dialogs, shared by both layouts.
   const modals = (
     <>
+      {autopayOpen && (
+        <AutopayDialog account={account} statements={statements}
+          defaultSince={(statements.filter((x: any) => x.dueDate && !x.isDownPayment && !isEffectivelyPaid(x, payments, resolvedByFuture, paidMap)).slice(0, 12).pop()?.dueDate ?? null) as string | null}
+          onClose={() => setAutopayOpen(false)}
+          onSaved={(recorded, on) => {
+            setAutopayOpen(false);
+            const total = recorded.reduce((t, l) => t + l.amount, 0);
+            toast(on ? (recorded.length ? `Autopay on — ${recorded.length} bill${recorded.length === 1 ? '' : 's'} recorded paid (${fmtMoney(total)}).` : 'Autopay on — each bill is recorded paid on its autopay day.') : 'Autopay off.');
+            void reloadAccount();
+          }} />
+      )}
       {portalLogin && account && (
         <PortalLogin account={account} website={account.lookupUrl ?? account.website?.url ?? null}
           onClose={() => setPortalLogin(false)} onSaved={() => void reloadAccount()} />
@@ -1486,6 +1506,7 @@ export default function UtilityDetailPage() {
       revealNumber={() => void toggleAccountNumber()} revealedNumber={revealedAccountNumber}
       siteLabel={siteLabel} openWebsite={openWebsite} saveWebsite={() => void saveWebsite()}
       openPortalLogin={() => setPortalLogin(true)}
+      openAutopay={() => setAutopayOpen(true)}
       lookupPage={lookupPage} lookupLabel={lookupLabel} lookupValue={lookupValue} saveLookupName={saveLookupName}
       payment={{
         open: showPayForm || !!editPaymentId, editing: !!editPaymentId, saving: savingPayment, canSave: !!payForm.amount,
@@ -1585,6 +1606,12 @@ export default function UtilityDetailPage() {
                 </button>
               </span>
             )}
+            {account.autopay && (
+              <button onClick={() => setAutopayOpen(true)} className="text-emerald-400 hover:text-emerald-300 transition-colors"
+                title="Each bill is recorded paid on the day autopay takes it. Click to change.">
+                Autopay{Number(account.autopayDaysBefore ?? 0) > 0 ? ` ${account.autopayDaysBefore}d before due` : ''}{autopayFrom}
+              </button>
+            )}
             <button onClick={openWebsite} className="hover:text-gray-300 transition-colors" title={website ? website.url : 'Search for this provider\'s website'}>
               {siteLabel ? `${siteLabel} ↗` : 'Find website ↗'}
             </button>
@@ -1617,6 +1644,7 @@ export default function UtilityDetailPage() {
               ? { label: lookupValue ? lookupLabel : `Add ${lookupLabel.toLowerCase()}`, onClick: editLookupName, title: `The bill lookup page finds the bills by account number and this ${byCustomer ? 'customer ID' : 'name'}` }
               : { label: account.hasCredentials ? 'Portal login' : 'Add portal login', onClick: () => setPortalLogin(true), title: "Let Sollux fetch statements from the provider's website" },
             { label: `${website ? 'Edit' : 'Save'} website link`, onClick: () => void saveWebsite(), title: 'Set the website for this account' },
+            { label: account.autopay ? 'Autopay…' : 'Turn on autopay…', onClick: () => setAutopayOpen(true), title: 'The provider takes each bill on its own: Sollux records it paid on that day' },
             { label: 'Check figures against the PDFs', onClick: () => void runRecheck(), title: 'Free: reads the saved PDFs again with the readers that check their own arithmetic, and shows what it changed' },
             ...(account.category === 'INSURANCE' ? [{ label: `Line up with ${account.providerName}'s records`, onClick: () => setInsurerRecords(true), title: "Upload the insurer's installments and payments pages; every bill and payment is set to match them, after you see the changes" }] : []),
             { label: 'Re-read statements (AI)', onClick: () => void rereadStatements(), title: "Read this account's saved statement PDFs again with the latest reader" },
@@ -1955,7 +1983,10 @@ export default function UtilityDetailPage() {
                           // due date is moot and reads as a demand.
                           <p className="text-xs text-emerald-500">No payment due</p>
                         ) : s.dueDate ? (
-                          <p className="text-xs text-gray-500">Due {fmtDate(s.dueDate, 'MMM d')}</p>
+                          <>
+                            <p className="text-xs text-gray-500">Due {fmtDate(s.dueDate, 'MMM d')}</p>
+                            {onAutopay(s) && <p className="text-[11px] text-emerald-500">Autopay {fmtDate(autopayDay(s.dueDate), 'MMM d')}</p>}
+                          </>
                         ) : totalDue != null && totalDue <= 0.01 ? (
                           // A bill that asks for nothing prints no due date.
                           <p className="text-xs text-emerald-600">No payment due</p>

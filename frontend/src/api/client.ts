@@ -1002,6 +1002,8 @@ export interface BillsSheetAccount {
   /** The property it is filed on (for a personal bill, not the section it shows in). */
   propertyId: string;
   id: string; providerName: string; category: string; billingCadence: string; last4: string | null; serves: string | null;
+  /** On the provider's autopay: its bills from autopaySince are recorded paid on their autopay day. */
+  autopay?: boolean; autopaySince?: string | null;
   notes: string | null; website: string | null; statements: BillsSheetStatement[]; payments: any[];
 }
 export interface BillsSheet { properties: { id: string; name: string; address: string; city: string; state: string; accounts: BillsSheetAccount[]; /** The Personal section: the owner's own bills. */ personal?: boolean }[] }
@@ -1187,6 +1189,14 @@ export interface AccountRecheckResult {
   lines: AccountRecheckLine[]; fixed: number; ownerEdited: number; notRead: number; emailSplit: number; feesRemoved: number;
   loan: { balance: number | null; rate: number | null; payment: number | null; dueDay: number | null } | { none: string } | null;
 }
+/** A payment autopay takes (or took) on a bill: the bill's due date, the day it is drawn, the amount. */
+export interface AutopayLine { statementId: string; dueDate: string; date: string; amount: number }
+/**
+ * Put an account on the provider's autopay (or take it off): each bill due from `since` is recorded paid on
+ * its autopay day. `preview` says which bills that records now, saving nothing.
+ */
+export const setUtilityAutopay = (id: string, body: { autopay: boolean; bankAccountId?: string | null; daysBefore?: number; since?: string | null; preview?: boolean }) =>
+  api.put<{ recorded: AutopayLine[] }>(`/utilities/${id}/autopay`, body).then(r => r.data);
 export const recheckAccount = (utilityAccountId: string, includeOwnerEdited = false) =>
   api.post<AccountRecheckResult>(`/utilities/${utilityAccountId}/recheck`, { includeOwnerEdited }, { timeout: 180_000 }).then(r => r.data);
 export const deleteUtilityLoan = (utilityAccountId: string) =>

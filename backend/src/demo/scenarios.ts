@@ -15,6 +15,7 @@ import { settleCarriedFees } from '../services/carriedFees';
 import { linkBilledLoans } from '../services/billedLoans';
 import { recheckStoredStatements } from '../services/textRecheck';
 import { repairNoticesFiledAsBills } from '../services/noticesAsBills';
+import { settleAutopay } from '../services/autopay';
 import { encrypt } from '../crypto/encrypt';
 
 const DAY = 86_400_000;
@@ -199,6 +200,25 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     scn('invoice-left-off', 'A utility bill fell between two tenant invoices',
       'The last utility invoice was made before one of its bills was in Sollux, and the next one starts after that bill’s period ended. A new invoice picks it up, marked "not on the last invoice"; struck out, it is offered once more and then left alone.',
       `${P.seaview.nickname} → Tenants → unit D → Utility reimbursement → Preview this month`);
+  }
+
+  // ── 2e. A phone bill on autopay that nobody logs ────────────────────────────────────────────────
+  // The carrier takes each bill two days before it is due; nothing was logged, so its bills read overdue
+  // and Owed now added them up. On autopay, each bill from the one chosen is recorded paid on its day.
+  {
+    const tm = acct(P.home, 'T-Mobile');
+    const taken = tm.statements.filter(st => st.dueDate <= TODAY).slice(-2);
+    for (const st of taken) {
+      await db.payment.deleteMany({ where: { statementId: st.id } });
+      await db.statement.update({ where: { id: st.id }, data: { amountPaid: null } });
+    }
+    if (taken.length) {
+      await db.utilityAccount.update({ where: { id: tm.id }, data: { autopay: true, autopaySince: taken[0].dueDate, autopayDaysBefore: 2, autopayBankAccountId: B.operating.id } });
+      c.bump('payments', (await settleAutopay(tm.id, { today: TODAY })).length);
+    }
+    scn('autopay', 'A phone bill on autopay that nobody logs',
+      'The carrier takes each bill two days before it is due. Marked as on autopay (from the operating account), each bill is recorded paid on that day — "Autopay — recorded by Sollux" — so none reads overdue; the next one shows "Autopay takes it …", and the pay planner keeps that money in the operating account. Deleting one of those payments (it did not go through) leaves that bill unpaid for good.',
+      `Personal → T-Mobile (Family plan) → More… → Autopay…; Bills → the Autopay tag; Ask Sollux "plan my payments"`);
   }
 
   // ── 3. An HOA's running ledger that reprints the months before it ───────────────────────────────

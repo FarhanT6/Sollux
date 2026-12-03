@@ -11,6 +11,7 @@ import { scrapeQueue } from '../workers/queues';
 import { syncLoanFromComponents } from '../services/loanComponents';
 import { markEscrowedStatements, unmarkEscrowedStatements } from '../services/escrow';
 import { dropStatementTwins } from '../services/statementPaymentTwins';
+import { settleAutopay } from '../services/autopay';
 
 const router = Router();
 router.use(attachDbUser);
@@ -386,6 +387,8 @@ router.get('/:id', async (req, res, next) => {
     // A bill's "Payments Received" copy of a payment the owner logged by hand goes (statementPaymentTwins.ts).
     const own = await db.utilityAccount.findFirst({ where: { id: req.params.id, property: { userId: req.dbUserId! } }, select: { id: true } });
     if (own) await dropStatementTwins(own.id).catch(() => {});
+    // On autopay: a bill whose autopay day has come is recorded paid before the page shows it (services/autopay.ts).
+    if (own) await settleAutopay(own.id).catch(() => []);
     const account = await db.utilityAccount.findFirst({
       where: { id: req.params.id, property: { userId: req.dbUserId! } },
       include: {
@@ -406,6 +409,7 @@ router.get('/:id', async (req, res, next) => {
         },
         loan: { include: { components: { orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] } } },
         escrowLoan: { select: { id: true, lender: true, loanType: true, monthlyPayment: true, escrowAmount: true } },
+        autopayBankAccount: { select: { id: true, name: true, last4: true } },
       },
     });
     if (!account) return res.status(404).json({ error: 'Not found' });
@@ -708,6 +712,44 @@ router.delete('/:id/payment-plan', async (req, res, next) => {
 
 // POST /api/utilities/:id/recheck — { includeOwnerEdited? }: the account's bills checked against
 // their PDFs now with the free readers, and a report of what changed and what was left.
+// ─── AUTOPAY ─────────────────────────────────────────────
+// The account is on the provider's autopay: each bill due from `since` is recorded paid on its autopay
+// date (services/autopay.ts). `preview` says which bills that records now, without saving anything.
+const AutopaySchema = z.object({
+  autopay: z.boolean(),
+  bankAccountId: z.string().nullable().optional(),
+  daysBefore: z.number().int().min(0).max(10).optional(),
+  since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  preview: z.boolean().optional(),
+});
+router.put('/:id/autopay', async (req, res, next) => {
+  try {
+    const body = AutopaySchema.parse(req.body);
+    const existing = await db.utilityAccount.findFirst({ where: { id: req.params.id, property: { userId: req.dbUserId! } }, select: { id: true, autopaySince: true } });
+    if (!existing) return res.status(404).json({ error: 'Utility account not found' });
+    if (body.bankAccountId) {
+      const bank = await db.bankAccount.findFirst({ where: { id: body.bankAccountId, userId: req.dbUserId! }, select: { id: true } });
+      if (!bank) return res.status(404).json({ error: 'Bank account not found' });
+    }
+    const today = new Date();
+    const since = body.since ? new Date(`${body.since}T00:00:00Z`) : existing.autopaySince ?? new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
+    const daysBefore = body.daysBefore ?? 0;
+    if (body.preview) {
+      const lines = body.autopay ? await settleAutopay(existing.id, { dryRun: true, override: { since, daysBefore } }) : [];
+      return res.json({ recorded: lines });
+    }
+    await db.utilityAccount.update({
+      where: { id: existing.id },
+      data: body.autopay
+        ? { autopay: true, autopaySince: since, autopayDaysBefore: daysBefore, ...(body.bankAccountId !== undefined ? { autopayBankAccountId: body.bankAccountId } : {}) }
+        // Off: what autopay recorded stays — those bills were paid.
+        : { autopay: false },
+    });
+    const recorded = body.autopay ? await settleAutopay(existing.id) : [];
+    res.json({ recorded });
+  } catch (err) { next(err); }
+});
+
 router.post('/:id/recheck', async (req, res, next) => {
   try {
     const { recheckAccount } = await import('../services/accountRecheck');
