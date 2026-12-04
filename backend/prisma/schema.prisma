@@ -173,6 +173,7 @@ model Property {
   outgoingTransactions   OutgoingTransaction[]
   complianceItems        ComplianceItem[]
   taxDocuments           TaxDocument[]
+  reports                PropertyReport[]
 
   /// ClickUp list holding this property's operations tasks (created on demand).
   clickupListId   String?
@@ -1589,6 +1590,28 @@ enum PremiumFrequency {
   MONTHLY
   ANNUAL
   SEMI_ANNUAL
+}
+
+/// A deep look at one property (services/propertyReport.ts): its numbers, its taxes and insurance over
+/// time and what comes next (lib/propertyOutlook.ts), and researched ways to make it earn more — zoning
+/// and land use, uses, the market, expansion, financing — each priced in dollars, with its sources.
+model PropertyReport {
+  id         String    @id @default(cuid())
+  propertyId String
+  property   Property  @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  userId     String
+  /// RUNNING | DONE | FAILED
+  status     String    @default("RUNNING")
+  progress   String?
+  model      String?
+  costUsd    Decimal   @default(0) @db.Decimal(8, 4)
+  reportJson Json?
+  error      String?
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  @@index([propertyId, startedAt])
+  @@map("property_reports")
 }
 
 // ─── TAX ASSESSMENTS ─────────────────────────────────────

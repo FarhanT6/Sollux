@@ -167,6 +167,34 @@ router.get('/lookup', async (req, res, next) => {
 });
 
 // GET /api/properties/:id
+// ─── PROPERTY REPORT (services/propertyReport.ts) ─────────
+// What Sollux knows about the property — its numbers, taxes and insurance over time and what comes next —
+// with no AI, at no cost.
+router.get('/:id/facts', async (req, res, next) => {
+  try {
+    const { propertyFacts } = await import('../services/propertyReport');
+    res.json(await propertyFacts(req.dbUserId!, req.params.id));
+  } catch (err) { next(err); }
+});
+
+// The newest report (with the last finished one while a new one runs).
+router.get('/:id/report', async (req, res, next) => {
+  try {
+    const { latestReport } = await import('../services/propertyReport');
+    res.json(await latestReport(req.dbUserId!, req.params.id));
+  } catch (err) { next(err); }
+});
+
+// Research the property: runs in the background, a few dollars of AI, one at a time per property.
+router.post('/:id/report', async (req, res, next) => {
+  try {
+    const user = await db.user.findUnique({ where: { id: req.dbUserId! }, select: { isDemo: true } });
+    if (user?.isDemo) return res.status(400).json({ error: 'This is the demo account: its properties are invented, so Sollux does not research them on the web. The report shown is staged.' });
+    const { startPropertyReport } = await import('../services/propertyReport');
+    res.status(202).json(await startPropertyReport(req.dbUserId!, req.params.id));
+  } catch (err) { next(err); }
+});
+
 router.get('/:id', async (req, res, next) => {
   try {
     const property = await db.property.findFirst({
