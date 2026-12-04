@@ -19,6 +19,7 @@ import { Prisma } from '@prisma/client';
 import { db } from '../config/db';
 import { downloadDocument } from './s3Service';
 import pdfParse from '../lib/pdfParse';
+import { knownPdfPortal } from '../lib/portalRoutes';
 
 const DAY = 86_400_000;
 
@@ -38,6 +39,8 @@ export const NO_PDF_PORTALS = /munisselfservice\.com/i;
 /** Whether an account's portal gives statement PDFs: one fetched from it in the last year that is not a page Sollux saved. */
 export async function accountGivesPdfs(accountIds: string[], host?: string | null): Promise<boolean> {
   if (!accountIds.length || (host && NO_PDF_PORTALS.test(host))) return false;
+  // A portal known to give PDFs behind another page (lib/portalRoutes.ts: WaterSmart's Pay Bill), though none came yet.
+  if (knownPdfPortal(host)) return true;
   const rows = await db.statement.findMany({
     where: { utilityAccountId: { in: accountIds }, pdfS3Key: { not: null }, isScheduled: false, statementDate: { gte: new Date(Date.now() - 365 * DAY) }, rawDataJson: { path: ['source'], equals: 'portal' } },
     select: { rawDataJson: true }, take: 12,
@@ -67,7 +70,7 @@ export async function markSavedPages(opts: { days?: number; infoOf?: (key: strin
  * Each saved page says whether a PDF is still to come: only where the account's portal gives PDFs.
  * Pages already saying so are left. Returns how many were set.
  */
-export async function settlePdfToCome(opts: { days?: number } = {}): Promise<number> {
+export async function settlePdfToCome(opts: { days?: number; knownPortalsAgain?: boolean } = {}): Promise<number> {
   const rows = await db.statement.findMany({
     where: { isScheduled: false, createdAt: { gte: new Date(Date.now() - (opts.days ?? 400) * DAY) }, rawDataJson: { path: ['pageSaved'], equals: true } },
     select: { id: true, rawDataJson: true, utilityAccountId: true, utilityAccount: { select: { loginUrl: true } } },
@@ -76,9 +79,10 @@ export async function settlePdfToCome(opts: { days?: number } = {}): Promise<num
   let set = 0;
   for (const s of rows) {
     const raw = (s.rawDataJson ?? {}) as Record<string, unknown>;
-    if (typeof raw.pdfToCome === 'boolean') continue;
     let host: string | null = null;
     try { host = s.utilityAccount.loginUrl ? new URL(s.utilityAccount.loginUrl).hostname : null; } catch { /* not a URL */ }
+    // Decided already — unless it was decided "no PDF" for a portal since known to give them (City of Oceanside's WaterSmart).
+    if (typeof raw.pdfToCome === 'boolean' && !(opts.knownPortalsAgain && raw.pdfToCome === false && knownPdfPortal(host))) continue;
     if (!gives.has(s.utilityAccountId)) gives.set(s.utilityAccountId, await accountGivesPdfs([s.utilityAccountId], host));
     await db.statement.update({ where: { id: s.id }, data: { rawDataJson: { ...raw, pdfToCome: gives.get(s.utilityAccountId)! } as Prisma.InputJsonValue } });
     set++;

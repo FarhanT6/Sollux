@@ -56,3 +56,21 @@ test("a portal that gives no PDFs is not chased for one, and its pages say so", 
   // Not the page's own date (no PDF is coming): the next bill, about a month on.
   assert.ok(next.on && next.on.getTime() > Date.now() + 15 * 86_400_000, String(next.on));
 });
+
+test("a portal whose PDF is behind another page (WaterSmart's Pay Bill): its saved pages wait for the PDF", { skip }, async () => {
+  const { db } = api;
+  const p = await db.property.findFirstOrThrow();
+  const ws = await db.utilityAccount.create({ data: { propertyId: p.id, providerName: 'Sample City Water', providerSlug: 'gmail-fallback', category: 'WATER', loginUrl: 'https://sample.watersmart.com/index.php' } });
+  // Saved before Sollux knew, and told no PDF was coming.
+  const old = await db.statement.create({ data: { utilityAccountId: ws.id, statementDate: daysAgo(40), amountDue: 80, pdfS3Key: 'ws/oct-shot.pdf', rawDataJson: { source: 'portal', pageSaved: true, pdfToCome: false } } });
+  const { accountGivesPdfs, settlePdfToCome } = await import('../../src/services/pageSaved');
+  assert.equal(await accountGivesPdfs([ws.id], 'sample.watersmart.com'), true, 'known to give PDFs though none came yet');
+  // An ordinary pass leaves what was decided; the pass for known portals decides again.
+  await settlePdfToCome();
+  assert.equal(((await db.statement.findUniqueOrThrow({ where: { id: old.id } })).rawDataJson as any).pdfToCome, false);
+  assert.ok(await settlePdfToCome({ knownPortalsAgain: true }) >= 1);
+  assert.equal(((await db.statement.findUniqueOrThrow({ where: { id: old.id } })).rawDataJson as any).pdfToCome, true);
+  const { routeFor } = await import('../../src/lib/portalRoutes');
+  assert.match(routeFor('sample.watersmart.com')?.route ?? '', /Pay Bill/);
+  assert.equal(routeFor('www.invoicecloud.com'), null);
+});

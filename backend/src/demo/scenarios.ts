@@ -221,6 +221,22 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       `Personal → T-Mobile (Family plan) → More… → Autopay…; Bills → the Autopay tag; Ask Sollux "plan my payments"`);
   }
 
+  // ── 2f. A water portal whose statement PDF is behind Pay Bill ──────────────────────────────────
+  // WaterSmart's View Bill shows only the amount; the agent saved that page as the statement. Known now to
+  // give PDFs behind Pay Bill (lib/portalRoutes.ts), the page is a stand-in the next fetch replaces.
+  {
+    const w = acct(P.seaview, 'City of Oceanside');
+    const newest = w.statements[w.statements.length - 1];
+    await db.utilityAccount.update({ where: { id: w.id }, data: { loginUrl: 'https://oceanside.watersmart.com/' } });
+    if (newest) {
+      const row = await db.statement.findUniqueOrThrow({ where: { id: newest.id }, select: { rawDataJson: true } });
+      await db.statement.update({ where: { id: newest.id }, data: { notes: 'Saved from the portal’s View Bill page — the statement PDF (behind Pay Bill) replaces it on the next fetch', rawDataJson: { ...(row.rawDataJson as Record<string, unknown>), pageSaved: true, pdfToCome: true } as Prisma.InputJsonValue } });
+    }
+    scn('pdf-behind-pay-bill', 'A water portal whose statement PDF is behind Pay Bill',
+      'City of Oceanside’s WaterSmart portal shows only the amount on View Bill, so its newest bill was saved as that page. Sollux knows the PDF is behind Pay Bill: the page waits as a stand-in, the next fetch is told the way there, and the PDF replaces it.',
+      `${P.seaview.nickname} → City of Oceanside (water)`);
+  }
+
   // ── 3. An HOA's running ledger that reprints the months before it ───────────────────────────────
   {
     const hoa = acct(P.palmbay, 'Keystone HOA');
