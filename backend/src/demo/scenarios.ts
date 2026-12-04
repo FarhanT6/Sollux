@@ -16,7 +16,7 @@ import { linkBilledLoans } from '../services/billedLoans';
 import { recheckStoredStatements } from '../services/textRecheck';
 import { repairNoticesFiledAsBills } from '../services/noticesAsBills';
 import { settleAutopay } from '../services/autopay';
-import { propertyFacts, cleanResearch } from '../services/propertyReport';
+import { propertyFacts, cleanResearch, checkValue } from '../services/propertyReport';
 import { encrypt } from '../crypto/encrypt';
 
 const DAY = 86_400_000;
@@ -726,6 +726,20 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     const ex = (path: string) => `https://example.com/${path}`;
     const research = cleanResearch({
       summary: 'A two-storey mixed-use building: a ground-floor shop and two flats above, on a 5,200 sq ft lot in a commercial zone that allows housing above shops. It earns a modest return on today’s value because the shop rents below the street and the rear of the lot is parking used by no one. The moves worth most: lease the shop at market on a triple-net lease when the current term ends (about $9,000–$14,000 a year), add a rear two-bedroom unit where the zone and the state’s ADU rules allow (about $26,000–$32,000 a year, $180,000–$230,000 to build), and refinance the bank loan once the new rents show in a full year of income. Selling now would reset the property tax from about $11,000 to about $14,500 a year for a buyer, which a buyer prices in.',
+      subject: { beds: 4, baths: 3, buildingSqft: 3200, lotSqft: 5200, yearBuilt: 1962, units: 3, lastSale: { date: '2023-03-02', price: 1040000 }, sources: [ex('assessor/parcel')] },
+      comps: {
+        sales: [
+          { address: '1114 Calle Sample (demo)', soldOn: ymd(addDays(TODAY, -60)), price: 1310000, sqft: 3450, units: 3, beds: 4, baths: 3, yearBuilt: 1958, distanceMiles: 0.4, similarity: 'Shop with two flats above, same zone; slightly bigger', source: ex('sale/1114') },
+          { address: '2260 Sample Ave (demo)', soldOn: ymd(addDays(TODAY, -140)), price: 1150000, sqft: 2900, units: 3, beds: 3, baths: 3, yearBuilt: 1971, distanceMiles: 0.7, similarity: 'Mixed use, smaller lot, newer', source: ex('sale/2260') },
+          { address: '418 Sample Way (demo)', soldOn: ymd(addDays(TODAY, -210)), price: 1240000, sqft: 3300, units: 2, beds: 4, baths: 2, yearBuilt: 1949, distanceMiles: 0.9, similarity: 'Two storefronts and one flat; older', source: ex('sale/418') },
+          { address: '77 Sample Blvd (demo)', soldOn: ymd(addDays(TODAY, -300)), price: 1385000, sqft: 3600, units: 4, beds: 5, baths: 4, yearBuilt: 1966, distanceMiles: 1.3, similarity: 'Corner lot with parking; over a mile away', source: ex('sale/77') },
+        ],
+        rentals: [
+          { unitType: 'Ground-floor retail', address: 'Calle Sample (demo)', rent: 3500, sqft: 1100, listedOn: ymd(addDays(TODAY, -20)), source: ex('rent/retail') },
+          { unitType: '2 bed flat', address: 'Sample Ave (demo)', rent: 2550, beds: 2, sqft: 900, listedOn: ymd(addDays(TODAY, -12)), source: ex('rent/2bed') },
+        ],
+      },
+      valuation: { bySales: { low: 1180000, high: 1300000 }, bySalesMethod: 'Price per square foot of four nearby mixed-use sales in the last ten months, adjusted for size and age.', byIncome: { low: 1120000, high: 1260000 }, marketCapRatePct: { low: 5.25, high: 5.75 }, marketRentRoll: 8600, conclusion: { low: 1180000, high: 1280000 }, reasoning: 'Sales of similar shop-and-flat buildings nearby put it at about $370–$400 a square foot; its income at market rents and local cap rates for mixed use lands in the same range. The value on file is within it.' },
       site: { zoning: 'C-2 (demo)', zoningMeans: 'Neighbourhood commercial: shops and offices on the ground floor, housing above or behind; 35 ft height, no front setback, one parking space per unit, waived within half a mile of frequent transit.', landUse: 'Mixed use — retail with residential', buildingSqft: 3200, yearBuilt: 1962, notes: 'Rear 2,000 sq ft is asphalt parking with alley access.', sources: [ex('zoning/c-2'), ex('assessor/parcel')] },
       market: { rents: [{ unit: 'Shop (ground floor)', current: 2600, market: { low: 3300, high: 3800 }, source: ex('retail-comps') }, { unit: 'Unit A (2 bed)', current: 2350, market: { low: 2450, high: 2650 }, source: ex('rent-comps') }], value: { low: 1180000, high: 1290000 }, valueSource: ex('sales-comps'), notes: 'Ground-floor retail on this block has leased in 60–90 days in the last year.' },
       opportunities: [
@@ -738,9 +752,9 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       insurance: { reading: 'Cover matches the building; the premium trend is the risk.', actions: ['Shop the renewal 60 days ahead with two brokers.'] },
       dataGaps: ['The shop lease’s end date and terms', 'The building’s square footage by space'],
     })!;
-    await db.propertyReport.create({ data: { propertyId: P.storefront.id, userId, status: 'DONE', model: 'demo', costUsd: 0, startedAt: addDays(TODAY, -2), finishedAt: addDays(TODAY, -2), reportJson: { facts, research } as unknown as Prisma.InputJsonValue } });
+    await db.propertyReport.create({ data: { propertyId: P.storefront.id, userId, status: 'DONE', model: 'demo', costUsd: 0, startedAt: addDays(TODAY, -2), finishedAt: addDays(TODAY, -2), reportJson: { facts, research, check: checkValue(facts, research, TODAY) } as unknown as Prisma.InputJsonValue } });
     scn('property-report', 'What would make a property earn more',
-      'A report on the mixed-use storefront: its numbers, its taxes and insurance over time with what comes next, and researched moves — a rear unit on the unused parking, the shop leased at market, a refinance — each with what it adds a year and to the value, its cost and sources. (Staged: the demo is never researched on the web.)',
+      'A report on the mixed-use storefront: what it is worth from four comparable sales and its income (with Sollux’s own math from those sales, and Save as the value), its numbers, its taxes and insurance over time with what comes next, and researched moves — a rear unit on the unused parking, the shop leased at market, a refinance — each with what it adds a year and to the value, its cost and sources. (Staged: the demo is never researched on the web.)',
       `${P.storefront.nickname} → Strategy`);
   }
 

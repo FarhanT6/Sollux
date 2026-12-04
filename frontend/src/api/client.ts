@@ -179,8 +179,16 @@ export interface PropertyFacts {
   };
 }
 export interface PropertyOpportunity { title: string; category: string; annualGain: MoneyRange | null; valueGain: MoneyRange | null; cost: MoneyRange | null; timeline: string; confidence: 'high' | 'medium' | 'low'; why: string; steps: string[]; risks: string; sources: string[] }
+export interface SaleComp { address: string; soldOn: string | null; price: number; beds: number | null; baths: number | null; sqft: number | null; lotSqft: number | null; units: number | null; yearBuilt: number | null; distanceMiles: number | null; similarity: string; source: string | null }
+export interface RentComp { address: string | null; unitType: string; rent: number; beds: number | null; sqft: number | null; listedOn: string | null; source: string | null }
+export interface ValueSpan { low: number; mid: number; high: number }
+/** The value worked out in code from the comparables (backend lib/compsValue.ts). */
+export interface CompsCheck { used: number; perSqft: (ValueSpan & { n: number }) | null; bySqft: ValueSpan | null; perUnit: (ValueSpan & { n: number }) | null; byUnit: ValueSpan | null; byIncome: ValueSpan | null; atMarketRents: ValueSpan | null; notes: string[] }
 export interface PropertyResearch {
   summary: string;
+  subject?: { beds: number | null; baths: number | null; buildingSqft: number | null; lotSqft: number | null; yearBuilt: number | null; units: number | null; lastSale: { date: string | null; price: number } | null; sources: string[] };
+  comps?: { sales: SaleComp[]; rentals: RentComp[] };
+  valuation?: { bySales: MoneyRange | null; bySalesMethod: string; byIncome: MoneyRange | null; marketCapRatePct: MoneyRange | null; marketRentRoll: number | null; conclusion: MoneyRange | null; reasoning: string };
   site: { zoning: string | null; zoningMeans: string | null; landUse: string | null; buildingSqft: number | null; yearBuilt: number | null; notes: string | null; sources: string[] };
   market: { rents: { unit: string; current: number | null; market: MoneyRange | null; source: string | null }[]; value: MoneyRange | null; valueSource: string | null; notes: string | null };
   opportunities: PropertyOpportunity[];
@@ -189,7 +197,7 @@ export interface PropertyResearch {
   insurance: { reading: string; actions: string[] };
   dataGaps: string[];
 }
-export interface PropertyReportRun { id: string; status: 'RUNNING' | 'DONE' | 'FAILED'; progress: string | null; model: string | null; costUsd: number; error: string | null; startedAt: string; finishedAt: string | null; report: { facts?: PropertyFacts; research?: PropertyResearch } | null }
+export interface PropertyReportRun { id: string; status: 'RUNNING' | 'DONE' | 'FAILED'; progress: string | null; model: string | null; costUsd: number; error: string | null; startedAt: string; finishedAt: string | null; report: { facts?: PropertyFacts; research?: PropertyResearch; check?: CompsCheck } | null }
 /** What Sollux knows about the property, with no AI. */
 export const getPropertyFacts = (id: string) => api.get<PropertyFacts>(`/properties/${id}/facts`).then(r => r.data);
 /** The newest report, and the last finished one while a new one runs. */

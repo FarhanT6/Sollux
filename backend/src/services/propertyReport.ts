@@ -25,6 +25,7 @@ import { FALLBACK_MODEL, PRIMARY_MODEL, paramsFor, jsonIn } from '../ai/models';
 import { checkBudget, recordUsage, withAiContext } from '../ai/meter';
 import { getPropertyPnL } from '../lib/pnl';
 import { taxOutlook, insuranceOutlook, annualFromPolicy, type TaxOutlook, type InsuranceOutlook } from '../lib/propertyOutlook';
+import { valueFromComps, type CompsCheck } from '../lib/compsValue';
 
 const DAY = 86_400_000;
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -32,7 +33,7 @@ const num = (v: unknown): number | null => (v == null || !Number.isFinite(Number
 const iso = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : null);
 
 export const REPORT_MODEL = process.env.PROPERTY_REPORT_MODEL?.trim() || FALLBACK_MODEL || PRIMARY_MODEL;
-const MAX_USD = Number(process.env.PROPERTY_REPORT_MAX_USD) || 6;
+const MAX_USD = Number(process.env.PROPERTY_REPORT_MAX_USD) || 8;
 
 export interface PropertyFacts {
   property: {
@@ -130,8 +131,14 @@ export interface Opportunity {
   title: string; category: string; annualGain: Range | null; valueGain: Range | null; cost: Range | null;
   timeline: string; confidence: 'high' | 'medium' | 'low'; why: string; steps: string[]; risks: string; sources: string[];
 }
+export interface SaleCompOut { address: string; soldOn: string | null; price: number; beds: number | null; baths: number | null; sqft: number | null; lotSqft: number | null; units: number | null; yearBuilt: number | null; distanceMiles: number | null; similarity: string; source: string | null }
+export interface RentCompOut { address: string | null; unitType: string; rent: number; beds: number | null; sqft: number | null; listedOn: string | null; source: string | null }
 export interface Research {
   summary: string;
+  /** The property itself, as the assessor or a listing describes it. */
+  subject: { beds: number | null; baths: number | null; buildingSqft: number | null; lotSqft: number | null; yearBuilt: number | null; units: number | null; lastSale: { date: string | null; price: number } | null; sources: string[] };
+  comps: { sales: SaleCompOut[]; rentals: RentCompOut[] };
+  valuation: { bySales: Range | null; bySalesMethod: string; byIncome: Range | null; marketCapRatePct: Range | null; marketRentRoll: number | null; conclusion: Range | null; reasoning: string };
   site: { zoning: string | null; zoningMeans: string | null; landUse: string | null; buildingSqft: number | null; yearBuilt: number | null; notes: string | null; sources: string[] };
   market: { rents: { unit: string; current: number | null; market: Range | null; source: string | null }[]; value: Range | null; valueSource: string | null; notes: string | null };
   opportunities: Opportunity[];
@@ -147,13 +154,18 @@ You are given what Sollux knows from the owner's records (exact). Use web_search
 1. The parcel and its zoning: find the city or county zoning map / GIS and the zoning code for this address or APN. What zone is it, what does it allow (uses, density, height, setbacks, lot coverage, parking), and what is the building on it (building size, year built, units) from the assessor or a listing.
 2. More from the same land: added units (ADUs and junior ADUs — in California state law allows them on most residential lots), a lot split (California SB 9 for single-family zones), density bonus, conversion of underused space (garage, storage, a second story), a change or mix of use (commercial, mixed use, live-work), and anything the specific city encourages (pre-approved ADU plans, fee waivers, overlay zones).
 3. Rents and use: market rents for these unit types nearby versus what the units rent for now; legal rent increase limits (local rent control, California AB 1482 caps for covered units, exemptions); short-term or mid-term (furnished, 30+ day) rental rules for this city; parking, storage, laundry, utility bill-back (RUBS) income.
-4. Value and exit: the property's likely market value now (recent sales nearby), refinancing or cash-out given the loans and rates, a 1031 exchange, selling versus holding.
-5. Taxes and insurance: read the tax history and outlook given (assessment caps, what a sale or new construction would trigger, appeal windows, special assessments ending) and the insurance history (premium trend, cover against the building's value, the state's market — California's FAIR Plan and non-renewals), and say what to do.
+4. Value from comparables: first the subject itself — beds, baths, building and lot size, year built, units, last sale date and price — from the county assessor or a listing. Then 4 to 8 recent sales of similar properties (same use and kind, similar size; within about a mile and the last 12 months, widening to 24 months or a few miles only when needed — say so in similarity) from sale records and listing sites (the county recorder, Redfin, Zillow, Realtor.com; LoopNet or Crexi for commercial and mixed use), each with its address, sale date, price, size, units and source; and 3 to 6 current rentals for each unit type. Value it two ways: by comparable sales (price per square foot and, for 2+ units, per unit, adjusted for size, age, condition and use) and by income (market rents for every unit less realistic expenses, at the cap rates such properties trade at here), then conclude a range. Sollux recomputes the sales and income figures from your comps, so report each sale's real numbers.
+5. Exit and financing: refinancing or cash-out given the loans and rates and the value, a 1031 exchange, selling versus holding.
+6. Taxes and insurance: read the tax history and outlook given (assessment caps, what a sale or new construction would trigger, appeal windows, special assessments ending) and the insurance history (premium trend, cover against the building's value, the state's market — California's FAIR Plan and non-renewals), and say what to do.
 
 Rules: every dollar figure is an estimate you can defend from the facts given or a source you found — give low and high, per year for income (annualGain) and one-time for value (valueGain), and the cost to do it. Never invent a rule or a number: a zoning or legal claim names its source URL; if you could not confirm it, say so and set confidence low. Rank opportunities by expected net value to the owner. Say plainly when the best move is to do nothing, refinance, or sell. Be specific to this address, not generic advice. Tenants are referred to by unit only.
 
-When you have researched enough (use your searches well — about 10 to 15), answer with ONLY a JSON object, no commentary:
-{"summary": string (5-8 sentences: what the property is, how it performs, the two or three moves worth the most and roughly what they are worth),
+When you have researched enough (use your searches well — about 15 to 20), answer with ONLY a JSON object, no commentary:
+{"summary": string (5-8 sentences: what the property is, what it is worth and how it performs, the two or three moves worth the most and roughly what they are worth),
+ "subject": {"beds": number|null, "baths": number|null, "buildingSqft": number|null, "lotSqft": number|null, "yearBuilt": number|null, "units": number|null, "lastSale": {"date": "YYYY-MM-DD"|null, "price": number}|null, "sources": [url]},
+ "comps": {"sales": [{"address": string, "soldOn": "YYYY-MM-DD"|null, "price": number, "beds": number|null, "baths": number|null, "sqft": number|null, "lotSqft": number|null, "units": number|null, "yearBuilt": number|null, "distanceMiles": number|null, "similarity": string, "source": url|null}],
+           "rentals": [{"address": string|null, "unitType": string, "rent": number, "beds": number|null, "sqft": number|null, "listedOn": "YYYY-MM-DD"|null, "source": url|null}]},
+ "valuation": {"bySales": {"low": number, "high": number}|null, "bySalesMethod": string, "byIncome": {"low": number, "high": number}|null, "marketCapRatePct": {"low": number, "high": number}|null, "marketRentRoll": number|null (all units at market, a month), "conclusion": {"low": number, "high": number}|null, "reasoning": string},
  "site": {"zoning": string|null, "zoningMeans": string|null, "landUse": string|null, "buildingSqft": number|null, "yearBuilt": number|null, "notes": string|null, "sources": [url]},
  "market": {"rents": [{"unit": string, "current": number|null, "market": {"low": number, "high": number}|null, "source": url|null}], "value": {"low": number, "high": number}|null, "valueSource": url|null, "notes": string|null},
  "opportunities": [{"title": string, "category": "rent"|"units"|"use"|"zoning"|"expansion"|"tax"|"insurance"|"financing"|"operations"|"exit"|"other", "annualGain": {"low": number, "high": number}|null, "valueGain": {"low": number, "high": number}|null, "cost": {"low": number, "high": number}|null, "timeline": string, "confidence": "high"|"medium"|"low", "why": string, "steps": [string], "risks": string, "sources": [url]}],
@@ -185,12 +197,33 @@ export function cleanResearch(j: any): Research | null {
   })).filter((o: Opportunity) => o.title && o.why).slice(0, 8);
   // Ranked as the model ranked them, unless it left a clearly bigger one lower: five years of income, plus value, less cost.
   opportunities.sort((a, b) => value(b) - value(a));
+  const day = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null);
+  const sales: SaleCompOut[] = (Array.isArray(j.comps?.sales) ? j.comps.sales : []).map((c: any): SaleCompOut => ({
+    address: str(c?.address, 160), soldOn: day(c?.soldOn), price: Math.round(num(c?.price) ?? 0), beds: num(c?.beds), baths: num(c?.baths), sqft: num(c?.sqft),
+    lotSqft: num(c?.lotSqft), units: num(c?.units), yearBuilt: num(c?.yearBuilt), distanceMiles: num(c?.distanceMiles), similarity: str(c?.similarity, 300), source: urls([c?.source])[0] ?? null,
+  })).filter((c: SaleCompOut) => c.address && c.price > 0).slice(0, 12);
+  const rentals: RentCompOut[] = (Array.isArray(j.comps?.rentals) ? j.comps.rentals : []).map((c: any): RentCompOut => ({
+    address: str(c?.address, 160) || null, unitType: str(c?.unitType, 80), rent: Math.round(num(c?.rent) ?? 0), beds: num(c?.beds), sqft: num(c?.sqft), listedOn: day(c?.listedOn), source: urls([c?.source])[0] ?? null,
+  })).filter((c: RentCompOut) => c.unitType && c.rent > 0).slice(0, 20);
+  const lastPrice = num(j.subject?.lastSale?.price);
+  const valuation = {
+    bySales: rangeOf(j.valuation?.bySales), bySalesMethod: str(j.valuation?.bySalesMethod, 800), byIncome: rangeOf(j.valuation?.byIncome),
+    marketCapRatePct: (() => { const lo = num(j.valuation?.marketCapRatePct?.low), hi = num(j.valuation?.marketCapRatePct?.high); return lo != null && hi != null && lo > 0 && hi > 0 && lo < 20 && hi < 20 ? { low: Math.min(lo, hi), high: Math.max(lo, hi) } : null; })(),
+    marketRentRoll: num(j.valuation?.marketRentRoll), conclusion: rangeOf(j.valuation?.conclusion), reasoning: str(j.valuation?.reasoning, 2500),
+  };
   return {
     summary: str(j.summary, 3000),
+    subject: {
+      beds: num(j.subject?.beds), baths: num(j.subject?.baths), buildingSqft: num(j.subject?.buildingSqft) ?? num(j.site?.buildingSqft), lotSqft: num(j.subject?.lotSqft),
+      yearBuilt: num(j.subject?.yearBuilt) ?? num(j.site?.yearBuilt), units: num(j.subject?.units),
+      lastSale: lastPrice != null && lastPrice > 0 ? { date: day(j.subject?.lastSale?.date), price: Math.round(lastPrice) } : null, sources: urls(j.subject?.sources),
+    },
+    comps: { sales, rentals },
+    valuation,
     site: { zoning: str(j.site?.zoning, 120) || null, zoningMeans: str(j.site?.zoningMeans, 1500) || null, landUse: str(j.site?.landUse, 200) || null, buildingSqft: num(j.site?.buildingSqft), yearBuilt: num(j.site?.yearBuilt), notes: str(j.site?.notes, 1500) || null, sources: urls(j.site?.sources) },
     market: {
       rents: (Array.isArray(j.market?.rents) ? j.market.rents : []).map((r: any) => ({ unit: str(r?.unit, 80), current: num(r?.current), market: rangeOf(r?.market), source: urls([r?.source])[0] ?? null })).filter((r: { unit: string }) => r.unit).slice(0, 20),
-      value: rangeOf(j.market?.value), valueSource: urls([j.market?.valueSource])[0] ?? null, notes: str(j.market?.notes, 1500) || null,
+      value: rangeOf(j.market?.value) ?? valuation.conclusion, valueSource: urls([j.market?.valueSource])[0] ?? null, notes: str(j.market?.notes, 1500) || null,
     },
     opportunities,
     risks: (Array.isArray(j.risks) ? j.risks : []).map((r: any) => ({ title: str(r?.title, 160), detail: str(r?.detail, 1200), costIfIgnored: num(r?.costIfIgnored), sources: urls(r?.sources) })).filter((r: { title: string }) => r.title).slice(0, 6),
@@ -198,6 +231,19 @@ export function cleanResearch(j: any): Research | null {
     insurance: { reading: str(j.insurance?.reading, 2500), actions: strs(j.insurance?.actions, 6) },
     dataGaps: strs(j.dataGaps, 10),
   };
+}
+
+/**
+ * The value worked out in code from the research's comparables and the owner's own numbers (lib/compsValue.ts):
+ * the building's size from the research, else its units' sizes on file; NOI only from a year with rent in it.
+ */
+export function checkValue(facts: PropertyFacts, found: Research, today = new Date()): CompsCheck {
+  const unitSqft = facts.units.length && facts.units.every(u => (u.sqft ?? 0) > 0) ? facts.units.reduce((t, u) => t + (u.sqft ?? 0), 0) : null;
+  return valueFromComps({
+    sales: found.comps.sales, subjectSqft: found.subject.buildingSqft ?? unitSqft, subjectUnits: facts.occupancy.units || found.subject.units, today,
+    noi: facts.lastTwelveMonths.rentScheduled > 0 ? facts.lastTwelveMonths.noi : null, capRatePct: found.valuation.marketCapRatePct,
+    marketRentRoll: found.valuation.marketRentRoll, currentRentRoll: facts.rentRollMonthly || null,
+  });
 }
 
 let client: Anthropic | null = null;
@@ -214,8 +260,8 @@ async function research(facts: PropertyFacts, onProgress: (line: string, cost: n
   const c = anthropic();
   const messages: Anthropic.MessageParam[] = [{ role: 'user', content: `What Sollux knows about the property (exact, from the owner's records; amounts in USD, dates YYYY-MM-DD):\n${JSON.stringify(facts, null, 1)}\n\nResearch it and write the report.` }];
   const tools: Anthropic.ToolUnion[] = [
-    { type: 'web_search_20260209', name: 'web_search', max_uses: 16 } as Anthropic.WebSearchTool20260209,
-    { type: 'web_fetch_20260209', name: 'web_fetch', max_uses: 10 } as Anthropic.WebFetchTool20260209,
+    { type: 'web_search_20260209', name: 'web_search', max_uses: 24 } as Anthropic.WebSearchTool20260209,
+    { type: 'web_fetch_20260209', name: 'web_fetch', max_uses: 14 } as Anthropic.WebFetchTool20260209,
   ];
   let cost = 0, toldToFinish = false;
   for (let step = 0; step < 12; step++) {
@@ -261,7 +307,8 @@ async function runReport(id: string, userId: string, propertyId: string): Promis
     await db.propertyReport.update({ where: { id }, data: { reportJson: { facts } as unknown as Prisma.InputJsonValue, progress: 'Researching the parcel, zoning and market' } });
     const { research: found, cost } = await research(facts, (line, spent) =>
       db.propertyReport.update({ where: { id }, data: { progress: line.slice(0, 300), costUsd: r2(spent) } }).then(() => undefined).catch(() => undefined));
-    await db.propertyReport.update({ where: { id }, data: { status: 'DONE', progress: null, costUsd: r2(cost), finishedAt: new Date(), reportJson: { facts, research: found } as unknown as Prisma.InputJsonValue } });
+    const check = checkValue(facts, found);
+    await db.propertyReport.update({ where: { id }, data: { status: 'DONE', progress: null, costUsd: r2(cost), finishedAt: new Date(), reportJson: { facts, research: found, check } as unknown as Prisma.InputJsonValue } });
   } catch (err) {
     const why = err instanceof Error ? err.message.split('\n')[0] : String(err);
     console.warn('[PropertyReport] failed:', why);
@@ -275,9 +322,15 @@ export async function latestReport(userId: string, propertyId: string) {
   const rows = await db.propertyReport.findMany({ where: { propertyId }, orderBy: { startedAt: 'desc' }, take: 6 });
   const latest = rows[0] ?? null;
   const lastDone = rows.find(r => r.status === 'DONE') ?? null;
+  // A report from before comparables were gathered, or before the value was checked in code: checked now.
+  const withCheck = (json: unknown) => {
+    const j = (json ?? null) as { facts?: PropertyFacts; research?: Research; check?: CompsCheck } | null;
+    if (!j?.facts || !j.research?.comps || j.check) return json;
+    try { return { ...j, check: checkValue(j.facts, j.research) }; } catch { return json; }
+  };
   const shape = (r: typeof rows[number] | null) => r && ({
     id: r.id, status: r.status, progress: r.progress, model: r.model, costUsd: Number(r.costUsd), error: r.error,
-    startedAt: r.startedAt.toISOString(), finishedAt: r.finishedAt?.toISOString() ?? null, report: r.reportJson,
+    startedAt: r.startedAt.toISOString(), finishedAt: r.finishedAt?.toISOString() ?? null, report: withCheck(r.reportJson),
   });
   return { latest: shape(latest), lastDone: lastDone && lastDone.id !== latest?.id ? shape(lastDone) : null };
 }
