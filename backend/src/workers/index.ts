@@ -174,6 +174,18 @@ setTimeout(() => void (async () => {
   console.log(`[PageSaved] v2: ${marked} saved page(s) marked, ${settled} told whether a PDF is to come`);
 })().catch(err => console.warn('[PageSaved] v2 failed:', err instanceof Error ? err.message : err)), 3 * 60_000);
 
+// Once: pages saved from a portal since known to give PDFs behind another page (lib/portalRoutes.ts — City
+// of Oceanside's WaterSmart, whose statement is behind Pay Bill) were told no PDF was coming. They are
+// stand-ins: the next fetch brings each bill's PDF, which replaces the page.
+setTimeout(() => void (async () => {
+  const { db } = await import('../config/db');
+  const KEY = 'page-saved:known-pdf-v1';
+  if (await db.appSetting.findUnique({ where: { key: KEY } }).catch(() => null)) return;
+  const settled = await (await import('../services/pageSaved')).settlePdfToCome({ days: 730, knownPortalsAgain: true });
+  await db.appSetting.upsert({ where: { key: KEY }, create: { key: KEY, value: JSON.stringify({ settled, at: new Date().toISOString() }) }, update: { value: JSON.stringify({ settled, at: new Date().toISOString() }) } });
+  console.log(`[PageSaved] known PDF portals: ${settled} saved page(s) set to wait for their PDF`);
+})().catch(err => console.warn('[PageSaved] known PDF portals failed:', err instanceof Error ? err.message : err)), 4 * 60_000);
+
 // Once: every bill that printed a total checked against it, the bill before saying which figure
 // was misread (services/billIdentity.ts, #278); late fees settled again after.
 setTimeout(() => void (async () => {
