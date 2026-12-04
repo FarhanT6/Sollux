@@ -12,6 +12,8 @@ import { syncLoanFromComponents } from '../services/loanComponents';
 import { markEscrowedStatements, unmarkEscrowedStatements } from '../services/escrow';
 import { dropStatementTwins } from '../services/statementPaymentTwins';
 import { settleAutopay } from '../services/autopay';
+import { laddersFor } from '../services/fetchLadder';
+import { latestOutcomes } from '../services/fetchOutcomes';
 
 const router = Router();
 router.use(attachDbUser);
@@ -427,7 +429,10 @@ router.get('/:id', async (req, res, next) => {
     // When the schedule fetches next: the day its bills usually come out (services/nextFetch.ts).
     const next = await nextBillExpected(account.id, account.billingCadence, account.termMonths).catch(() => null);
     const nextFetch = next?.on ? { on: next.on.toISOString().slice(0, 10), cycleDays: next.cycleDays, learned: next.learned } : null;
-    res.json({ ...rest, payments, hasCredentials: !!usernameEnc, website: websiteFor(account), ...lookupInfo({ ...account, usernameEnc }), nextFetch });
+    // How its bills come in and what to fall back on (services/fetchLadder.ts), with the last fetch's outcome.
+    const fetchLadder = (await laddersFor(req.dbUserId!, [account.id]).catch(() => new Map())).get(account.id) ?? null;
+    const lastOutcome = (await latestOutcomes([account.id]).catch(() => new Map())).get(account.id) ?? null;
+    res.json({ ...rest, payments, hasCredentials: !!usernameEnc, website: websiteFor(account), ...lookupInfo({ ...account, usernameEnc }), nextFetch, fetchLadder, lastOutcome });
   } catch (err) { next(err); }
 });
 

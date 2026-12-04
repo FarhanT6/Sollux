@@ -238,6 +238,26 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       `${P.seaview.nickname} → City of Oceanside (water)`);
   }
 
+  // ── 2g. Every fetch checks its own result; Sollux learns by portal software ────────────────────
+  // Outcomes as the fetch worker records them (services/fetchOutcomes.ts): the water portal's PDF found
+  // behind Pay Bill on another utility on the same software (its playbook), a trash portal failing twice,
+  // whose bills come by email meanwhile (services/fetchLadder.ts).
+  {
+    const water = acct(P.seaview, 'City of Oceanside');
+    const trash = acct(P.seaview, 'Waste Management');
+    const at = (d: number) => addDays(TODAY, -d);
+    await db.fetchOutcome.createMany({ data: [
+      { userId, utilityAccountId: water.id, at: at(9), code: 'PAGE_ONLY', detail: 'Saved the bill’s page; the portal gives a PDF, which was not found.', host: 'oceanside.watersmart.com', vendor: 'watersmart', via: 'COMPUTER' },
+      { userId, utilityAccountId: water.id, at: at(2), code: 'GOT', detail: '1 bill in.', host: 'oceanside.watersmart.com', vendor: 'watersmart', via: 'COMPUTER' },
+      { userId, utilityAccountId: trash.id, at: at(8), code: 'NOT_FOUND', detail: 'The agent could not get to the statements. The billing page failed.', host: 'www.wm.com', vendor: 'site:wm.com', via: 'CLOUD' },
+      { userId, utilityAccountId: trash.id, at: at(1), code: 'NOT_FOUND', detail: 'The agent could not get to the statements. The billing page failed.', host: 'www.wm.com', vendor: 'site:wm.com', via: 'CLOUD' },
+    ] });
+    // Playbooks are shared by every owner on the same software, so the demo never writes one.
+    scn('fetch-outcomes', 'Every fetch checks its own result, and learns by portal software',
+      'Each fetch is labelled from what is on file afterwards — got the bill, only the page, couldn’t find the statements — not from what the agent said. The water portal’s first run saved only the bill’s page; the next run, told to look behind Pay Bill (what runs on the same portal software learned), brought the PDF. The trash portal failed twice: Sollux keeps working on it, and since its bills also come by email, the account reads “Bills via bill email” meanwhile. (An account with no other way in would be listed in Needs you with the one thing that keeps its bills coming: paperless, the inbox or an upload.)',
+      `${P.seaview.nickname} → City of Oceanside and Waste Management ("Bills via …" beside the website)`);
+  }
+
   // ── 3. An HOA's running ledger that reprints the months before it ───────────────────────────────
   {
     const hoa = acct(P.palmbay, 'Keystone HOA');

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { outcomeGroups } from '../services/fetchOutcomes';
 import { isPlatformAdmin } from '../lib/plans';
 import { workerStatus } from '../workers/heartbeat';
 import { syncFailureKind } from '../lib/syncFailure';
@@ -182,6 +183,14 @@ router.get('/report', async (req, res, next) => {
         // Data chores and sites' choices, counted apart so they are not mistaken for defects.
         needsOwner: { count: ownerRows.length, note: 'the site rejected the saved login, or none is on file: the owner updates it (a data chore, not an issue)', byProvider: countBy(ownerRows) },
         blockedBySite: { count: blockedRows.length, note: 'the site turns automated sign-in away (captcha, bot check); these accounts come in by email or upload', byProvider: countBy(blockedRows) },
+      },
+      // Every fetch's checked outcome, grouped by kind and portal software (services/fetchOutcomes.ts): each
+      // group is one problem to fix once for every utility on that software. Every owner's accounts are
+      // counted too, as numbers only, so a problem that is wider than the admin's own shows its size.
+      fetchOutcomes: {
+        note: 'groups: Sollux’s own failures (NOT_FOUND, PAGE_ONLY, MISREAD, MISSING, ERROR) by portal software — file one issue per group; ownerOnly: logins and blocking sites, the owner’s (not issues)',
+        mine: await outcomeGroups(mineAcct),
+        allOwners: await outcomeGroups({ property: { user: { isDemo: false } } }, 14, false),
       },
       silentAccounts: { count: silent.length, sample: sample(silent, 12) },
       unlinkedPaymentsOlderThan14d: unlinked,
