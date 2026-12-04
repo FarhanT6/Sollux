@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getPropertyFacts, getPropertyReport, startPropertyReport, type PropertyFacts, type PropertyReportRun, type PropertyResearch, type MoneyRange, type PropertyOpportunity } from '../../api/client';
+import { getPropertyFacts, getPropertyReport, startPropertyReport, updateProperty, type PropertyFacts, type PropertyReportRun, type PropertyResearch, type MoneyRange, type PropertyOpportunity, type CompsCheck, type ValueSpan } from '../../api/client';
+import { toast } from '../../lib/toast';
 import { describeApiError } from '../../lib/apiError';
 import { fmtMoney } from '../../lib/money';
-import { fmtDate } from '../../lib/date';
+import { fmtDate, todayISO } from '../../lib/date';
 
 const whole = (n: number | null | undefined) => (n == null ? '—' : fmtMoney(Math.round(n)).replace(/\.00$/, ''));
 const range = (r: MoneyRange | null | undefined) => (!r ? '—' : r.low === r.high ? whole(r.low) : `${whole(r.low)}–${whole(r.high)}`);
@@ -65,6 +66,108 @@ function OpportunityCard({ o, rank }: { o: PropertyOpportunity; rank: number }) 
         </div>
       )}
     </div>
+  );
+}
+
+const span = (v: ValueSpan | null | undefined) => (!v ? '—' : `${whole(v.low)}–${whole(v.high)}`);
+const mid = (r: MoneyRange | null | undefined) => (r ? Math.round((r.low + r.high) / 2 / 1000) * 1000 : null);
+
+/**
+ * What the property is worth: the research's comparable sales and rentals, its valuation by sales and by
+ * income, and the same worked out in code from those comparables (backend lib/compsValue.ts) — with Save to
+ * make it the property's value on file (equity, cap rate, the tax appeal check all read it).
+ */
+function Value({ propertyId, r, check, f, onSaved }: { propertyId: string; r: PropertyResearch; check: CompsCheck | null; f: PropertyFacts | null; onSaved: () => void }) {
+  const [saving, setSaving] = useState(false);
+  const v = r.valuation;
+  const sales = r.comps?.sales ?? [];
+  const rentals = r.comps?.rentals ?? [];
+  if (!v && !sales.length) return null;
+  const s = r.subject;
+  const value = mid(v?.conclusion ?? null);
+  const onFile = f?.property.estimatedValue ?? null;
+  async function save() {
+    if (value == null) return;
+    setSaving(true);
+    try {
+      await updateProperty(propertyId, { estimatedValue: value, valuationDate: todayISO(), valuationNotes: `From ${sales.length} comparable sale${sales.length === 1 ? '' : 's'} and its income (Strategy report): ${range(v?.conclusion)}` } as any);
+      toast(`Saved ${whole(value)} as the property’s value.`);
+      onSaved();
+    } catch (e) { toast(describeApiError(e, 'Could not save the value.'), 'error'); }
+    finally { setSaving(false); }
+  }
+  const facts: string[] = [];
+  if (s?.beds != null) facts.push(`${s.beds} bed`);
+  if (s?.baths != null) facts.push(`${s.baths} bath`);
+  if (s?.buildingSqft) facts.push(`${s.buildingSqft.toLocaleString()} sq ft`);
+  if (s?.lotSqft) facts.push(`${s.lotSqft.toLocaleString()} sq ft lot`);
+  if (s?.units) facts.push(`${s.units} unit${s.units === 1 ? '' : 's'}`);
+  if (s?.yearBuilt) facts.push(`built ${s.yearBuilt}`);
+  if (s?.lastSale) facts.push(`last sold ${s.lastSale.date ? fmtDate(s.lastSale.date, 'MMM yyyy') : ''} for ${whole(s.lastSale.price)}`.replace('sold  for', 'sold for'));
+  return (
+    <Card title="What it’s worth — from comparable sales and its income" sub="Recent sales and rentals nearby, the research’s valuation, and the same worked out by Sollux from those sales.">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <Stat label="Concluded value" value={range(v?.conclusion)} hint={onFile != null ? `${whole(onFile)} on file` : 'none on file'} />
+        <Stat label="By comparable sales" value={range(v?.bySales)} hint={check?.bySqft ? `Sollux: ${span(check.bySqft)}` : undefined} />
+        <Stat label="By income" value={range(v?.byIncome)} hint={v?.marketCapRatePct ? `at ${v.marketCapRatePct.low}–${v.marketCapRatePct.high}% cap rates` : undefined} />
+        <Stat label="At market rents" value={span(check?.atMarketRents)} hint={v?.marketRentRoll ? `${whole(v.marketRentRoll)}/mo at market vs ${whole(f?.rentRollMonthly)} now` : undefined} />
+      </div>
+      {value != null && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button onClick={() => void save()} disabled={saving} className="btn text-xs disabled:opacity-40">{saving ? 'Saving…' : `Save ${whole(value)} as this property’s value`}</button>
+          <span className="text-[11px] text-gray-500">Equity, the cap rate and the tax-appeal check read the value on file.</span>
+        </div>
+      )}
+      {facts.length > 0 && <p className="text-xs text-gray-400 mt-3">This property: {facts.join(' · ')}</p>}
+      {s && <Sources urls={s.sources} />}
+      {v?.reasoning && <p className="text-xs text-gray-300 mt-3 whitespace-pre-line">{v.reasoning}</p>}
+      {check && (check.perSqft || check.perUnit || check.byIncome) && (
+        <div className="mt-3 text-xs text-gray-400 space-y-0.5">
+          <p className="text-gray-300">Sollux’s math from these comparables:</p>
+          {check.perSqft && <p>Price per sq ft {whole(check.perSqft.low)}–{whole(check.perSqft.high)} (middle of {check.perSqft.n} sale{check.perSqft.n === 1 ? '' : 's'}, median {whole(check.perSqft.mid)}){check.bySqft ? ` → ${span(check.bySqft)} for this building` : ''}</p>}
+          {check.perUnit && <p>Price per unit {whole(check.perUnit.low)}–{whole(check.perUnit.high)} ({check.perUnit.n} sale{check.perUnit.n === 1 ? '' : 's'}){check.byUnit ? ` → ${span(check.byUnit)} for its units` : ''}</p>}
+          {check.byIncome && <p>Its last twelve months’ NOI at those cap rates → {span(check.byIncome)}</p>}
+          {check.notes.map((n, i) => <p key={i} className="text-amber-400/90">{n}</p>)}
+        </div>
+      )}
+      {sales.length > 0 && (
+        <div className="overflow-x-auto mt-4">
+          <p className="text-xs text-gray-300 mb-1">Comparable sales</p>
+          <table className="w-full text-xs tabular-nums">
+            <thead><tr className="text-gray-500 text-left"><th className="py-1 pr-3 font-normal">Address</th><th className="py-1 pr-3 font-normal">Sold</th><th className="py-1 pr-3 font-normal text-right">Price</th><th className="py-1 pr-3 font-normal text-right">Size</th><th className="py-1 pr-3 font-normal text-right">$/sq ft</th><th className="py-1 pr-3 font-normal">Beds / baths / units</th><th className="py-1 pr-3 font-normal text-right">Away</th><th className="py-1 font-normal">How it compares</th></tr></thead>
+            <tbody>{sales.map((c, i) => (
+              <tr key={i} className="border-t border-white/5 text-gray-300 align-top">
+                <td className="py-1.5 pr-3">{c.source ? <a href={c.source} target="_blank" rel="noreferrer" className="text-amber-400/80 hover:text-amber-300">{c.address}</a> : c.address}</td>
+                <td className="py-1.5 pr-3 whitespace-nowrap">{c.soldOn ? fmtDate(c.soldOn, 'MMM yyyy') : '—'}</td>
+                <td className="py-1.5 pr-3 text-right text-white">{whole(c.price)}</td>
+                <td className="py-1.5 pr-3 text-right">{c.sqft ? `${c.sqft.toLocaleString()}` : '—'}</td>
+                <td className="py-1.5 pr-3 text-right">{c.sqft ? whole(c.price / c.sqft) : '—'}</td>
+                <td className="py-1.5 pr-3">{[c.beds != null ? `${c.beds} bd` : null, c.baths != null ? `${c.baths} ba` : null, c.units ? `${c.units} units` : null].filter(Boolean).join(' · ') || '—'}</td>
+                <td className="py-1.5 pr-3 text-right">{c.distanceMiles != null ? `${c.distanceMiles} mi` : '—'}</td>
+                <td className="py-1.5 text-gray-400">{c.similarity || '—'}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
+      {rentals.length > 0 && (
+        <div className="overflow-x-auto mt-4">
+          <p className="text-xs text-gray-300 mb-1">Comparable rentals</p>
+          <table className="w-full text-xs tabular-nums">
+            <thead><tr className="text-gray-500 text-left"><th className="py-1 pr-3 font-normal">Unit type</th><th className="py-1 pr-3 font-normal">Where</th><th className="py-1 pr-3 font-normal text-right">Rent</th><th className="py-1 pr-3 font-normal text-right">Size</th><th className="py-1 font-normal">Listed</th></tr></thead>
+            <tbody>{rentals.map((c, i) => (
+              <tr key={i} className="border-t border-white/5 text-gray-300">
+                <td className="py-1.5 pr-3">{c.unitType}</td>
+                <td className="py-1.5 pr-3">{c.source ? <a href={c.source} target="_blank" rel="noreferrer" className="text-amber-400/80 hover:text-amber-300">{c.address || host(c.source)}</a> : c.address || '—'}</td>
+                <td className="py-1.5 pr-3 text-right text-white">{whole(c.rent)}/mo</td>
+                <td className="py-1.5 pr-3 text-right">{c.sqft ? `${c.sqft.toLocaleString()} sq ft` : '—'}</td>
+                <td className="py-1.5">{c.listedOn ? fmtDate(c.listedOn, 'MMM yyyy') : '—'}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -202,6 +305,7 @@ export default function PropertyStrategy({ propertyId }: { propertyId: string })
 
   const shown = run?.latest?.status === 'DONE' ? run.latest : run?.lastDone ?? (run?.latest?.report?.research ? run.latest : null);
   const research = shown?.report?.research ?? null;
+  const check = shown?.report?.check ?? null;
   const f = facts ?? run?.latest?.report?.facts ?? null;
   const best = research?.opportunities ?? [];
   const topYear = best.reduce((t, o) => t + (o.annualGain ? (o.annualGain.low + o.annualGain.high) / 2 : 0), 0);
@@ -213,7 +317,7 @@ export default function PropertyStrategy({ propertyId }: { propertyId: string })
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="max-w-2xl">
             <h3 className="text-sm font-semibold text-white">What would make this property earn more</h3>
-            <p className="text-xs text-gray-500 mt-0.5">Sollux reads everything on file for it, then researches the parcel — its zoning and what the zone allows, added units, uses, market rents and value, permits, financing — and prices each move. Takes about 5–10 minutes and a few dollars of AI (shown in Settings → AI usage). Tenants’ names are never sent.</p>
+            <p className="text-xs text-gray-500 mt-0.5">Sollux reads everything on file for it, then researches the parcel — its zoning and what the zone allows, added units, uses, recent sales and rentals nearby to value it, permits, financing — and prices each move. Takes about 5–10 minutes and a few dollars of AI (shown in Settings → AI usage). Tenants’ names are never sent.</p>
           </div>
           <button onClick={() => void start()} disabled={starting || running} className="btn btn-primary text-xs disabled:opacity-40">
             {running ? 'Researching…' : starting ? 'Starting…' : research ? 'Research again' : 'Research this property'}
@@ -235,6 +339,8 @@ export default function PropertyStrategy({ propertyId }: { propertyId: string })
           </div>
         )}
       </section>
+
+      {research && <Value propertyId={propertyId} r={research} check={check} f={f} onSaved={() => { getPropertyFacts(propertyId).then(setFacts).catch(() => {}); }} />}
 
       {best.length > 0 && (
         <Card title="Opportunities, most valuable first" sub="Each with what it adds a year, what it adds to the value, what it costs, and how sure the research is.">
@@ -271,7 +377,7 @@ export default function PropertyStrategy({ propertyId }: { propertyId: string })
               ))}</tbody>
             </table>
           )}
-          {research.market.value && <p className="text-xs text-gray-300 mt-3">Likely value now: <span className="text-white">{range(research.market.value)}</span>{research.market.valueSource && <> · <a href={research.market.valueSource} target="_blank" rel="noreferrer" className="text-amber-400/80 hover:text-amber-300">{host(research.market.valueSource)}</a></>}</p>}
+          {research.market.value && !research.valuation && <p className="text-xs text-gray-300 mt-3">Likely value now: <span className="text-white">{range(research.market.value)}</span>{research.market.valueSource && <> · <a href={research.market.valueSource} target="_blank" rel="noreferrer" className="text-amber-400/80 hover:text-amber-300">{host(research.market.valueSource)}</a></>}</p>}
           {research.market.notes && <p className="text-xs text-gray-400 mt-2 whitespace-pre-line">{research.market.notes}</p>}
         </Card>
       )}
