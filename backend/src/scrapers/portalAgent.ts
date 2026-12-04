@@ -18,6 +18,8 @@
 import { lookupFieldKind, lookupNumberParts } from '../lib/lookupFields';
 import { accountGivesPdfs, NO_PDF_PORTALS } from '../services/pageSaved';
 import { routeFor } from '../lib/portalRoutes';
+import { vendorOf, type PortalVendor } from '../lib/portalVendors';
+import { playbookFor, playbookNote, exploreBeforePage, type Playbook } from '../services/portalPlaybooks';
 import Anthropic from '@anthropic-ai/sdk';
 import * as crypto from 'crypto';
 import { websiteFor, findProvider, isLookupPage, lookupStartFor } from '../lib/providerDirectory';
@@ -79,6 +81,15 @@ export interface PortalRun {
   filedList?: { accountId: string; statementDate?: string; amount?: number | null; was?: 'new' | 'updated' | 'on-file' }[];
   /** What the agent reported for each account, by the last 4 of its number (several accounts on one login). */
   accountResults?: Record<string, string>;
+  /** The portal's software (lib/portalVendors.ts), where the run went, and the links it took (services/fetchOutcomes.ts). */
+  vendor?: PortalVendor | null;
+  host?: string | null;
+  via?: 'COMPUTER' | 'CLOUD';
+  /** Links clicked from signing in to the first statement PDF downloaded (null: none), and all links clicked after signing in. */
+  route?: { toPdf: string[] | null; clicked: string[] };
+  /** A real statement PDF came down in this run; a page was saved in place of one. */
+  gotPdf?: boolean;
+  savedPage?: boolean;
 }
 
 const TOOLS: Anthropic.Tool[] = [
@@ -528,7 +539,7 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   const account: AgentAccount | null = isCard ? await cardAccount(target.id) : await db.utilityAccount.findUnique({
     where: { id: target.id },
     select: {
-      id: true, providerName: true, providerSlug: true, loginUrl: true, lookupName: true, lookupCustomerId: true, lookupZip: true, usernameEnc: true, passwordEnc: true, accountNumber: true, accountNumberEnc: true,
+      id: true, providerName: true, providerSlug: true, loginUrl: true, category: true, lookupName: true, lookupCustomerId: true, lookupZip: true, usernameEnc: true, passwordEnc: true, accountNumber: true, accountNumberEnc: true,
       property: { select: { userId: true, address: true, zip: true } },
       statements: { where: { pdfS3Key: { not: null } }, orderBy: { statementDate: 'desc' }, take: 1, select: { statementDate: true } },
     },
@@ -564,6 +575,9 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   const allowed = new Set([rootOf(start.hostname)]);
   const userId = account.property.userId;
   const host = rootOf(start.hostname);
+  // The portal's software, and what earlier runs on it learned (services/portalPlaybooks.ts).
+  let vendor: PortalVendor | null = vendorOf(start.hostname);
+  let playbook: Playbook | null = await playbookFor(vendor);
   // The owner's own computer, when its connector is online: a real Chrome on
   // home internet, which sites that refuse cloud servers let in.
   const connector = await connectorFor(userId);
@@ -787,6 +801,11 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   let triedLoginFix = false;
   // Several accounts on the login: told once to open the ones it finished without visiting.
   let toldAccounts = false;
+  // Told once to look for the statement PDF before saving the bill's page (a portal that may give one).
+  let toldToExplore = false;
+  // Where in the recorded steps the first real statement PDF came down; whether a page was saved.
+  let pdfStepAt: number | null = null;
+  let savedPage = false;
   const reviewedFor = new Set<string>();
   // The PDFs downloaded this run, by content, with the date each was taken for.
   const pdfsSeen = new Map<string, string>();
@@ -960,6 +979,14 @@ Always end with the finish tool, never with a message. If the page seems gone or
         opening = `Start. A previous run's steps were replayed but the site has changed at step ${done + 1} of ${recipe.steps.length}; the browser is wherever that left it (possibly the login page). Look, and carry on to the statements.`;
       }
     }
+    // The software behind the page the browser landed on (a portal's own footer: "Powered by Paymentus"),
+    // and what runs on it have learned.
+    try {
+      const landed = vendorOf(new URL(page.url()).hostname, lastPage || await describe(page, secrets).catch(() => ''));
+      if (landed && !landed.key.startsWith('site:') && landed.key !== vendor?.key) { vendor = landed; playbook = await playbookFor(vendor); }
+    } catch { /* about:blank */ }
+    const learned = lookup ? null : playbookNote(playbook);
+    if (learned) opening = `${opening}\n\n${learned}`;
     const messages: Anthropic.MessageParam[] = [{ role: 'user', content: opening }];
     const stepLimit = (recipe && run.replayed === recipe.steps.length ? MAX_STEPS : MAX_STEPS_FIRST) + (n - 1) * 10;
     for (let step = 0; step < stepLimit && Date.now() < deadline && !cancelled; step++) {
@@ -1124,6 +1151,16 @@ Always end with the finish tool, never with a message. If the page seems gone or
               // PDF with no charges, no usage, and Sollux never came back for the PDF.
               // A bill out in the last ten days whose PDF is not ready yet is saved as a stand-in, so the
               // bill is on file today; the PDF replaces it when it comes. An older bill's PDF is there: download it.
+              // Before a page stands in for the statement, one look for the PDF: City of Oceanside's View Bill
+              // page was saved while its PDF sat behind Pay Bill. Not where pages are the statement (Tyler
+              // self service, a lookup's make-a-payment page, an insurer's or lender's schedule) or where
+              // runs on the software found no PDF three times.
+              if (u.name === 'save_page_as_statement' && !toldToExplore && !isCard && !lookup && !NO_PDF_PORTALS.test(start.hostname)
+                && !['INSURANCE', 'LOAN'].includes(String((account as { category?: string }).category ?? '')) && exploreBeforePage(playbook)) {
+                toldToExplore = true;
+                content = 'Not saved yet. Before saving this page as the statement, look for the statement PDF: open the billing links you have not opened yet this run — Pay Bill, Statements, Bill History, Documents, Paperless, View Bill PDF, Recent Invoices — and download the PDF with download_statement if one is there (never make a payment). If none of them gives a PDF, call save_page_as_statement again on the bill\'s page.';
+                break;
+              }
               const givesPdfs = u.name === 'save_page_as_statement' && !isCard && await portalGivesPdfs(forAccounts.map(a => a.id), start.hostname);
               if (givesPdfs) {
                 const billDay = /^\d{4}-\d{2}-\d{2}$/.test(String(i.statementDate ?? '')) ? new Date(`${i.statementDate}T12:00:00Z`).getTime() : NaN;
@@ -1186,6 +1223,9 @@ Always end with the finish tool, never with a message. If the page seems gone or
               }
               pdfsSeen.set(hash, String(i.statementDate ?? `statement ${pdfsSeen.size + 1}`));
               run.downloads++;
+              // The way to the first real PDF is what the playbook keeps (this click is the next recorded step).
+              if (u.name === 'download_statement' && pdfStepAt == null) pdfStepAt = steps.length;
+              if (u.name === 'save_page_as_statement') savedPage = true;
               const name = `${account.providerName.replace(/[^\w]+/g, '_')}_${String(i.statementDate ?? run.downloads).replace(/[^\w-]+/g, '_')}.pdf`;
               // The account the agent had open: a document that prints no number Sollux can
               // match (an Eternal Hills contract page) is filed to it instead of going to review.
@@ -1535,6 +1575,15 @@ Always end with the finish tool, never with a message. If the page seems gone or
     });
     run.jobId = job.id;
   }
+  // What the run took, for its outcome and the portal's playbook (services/fetchOutcomes.ts).
+  const clicks = (from: number, to: number) => steps.slice(from, to).flatMap(st => (st.tool === 'click' ? [st.target.label] : st.tool === 'select' ? [st.label] : []));
+  const signedInAt = steps.map(st => st.tool).lastIndexOf('fill_login') + 1;
+  run.vendor = vendor;
+  try { run.host = new URL(page.url()).hostname || start.hostname; } catch { run.host = start.hostname; }
+  run.via = where.startsWith('On ') ? 'COMPUTER' : 'CLOUD';
+  run.route = { toPdf: pdfStepAt != null ? clicks(signedInAt, pdfStepAt + 1) : null, clicked: clicks(signedInAt, steps.length) };
+  run.gotPdf = pdfStepAt != null;
+  run.savedPage = savedPage;
   return run;
 }
 

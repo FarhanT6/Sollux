@@ -659,6 +659,11 @@ function PaymentPlanCard({
 /** A fee row on the payment form: what kind, and how much (as typed). */
 interface FeeRow { kind: FeeKind; amount: string }
 
+// How an account's bills come in (backend lib/fetchLadder.ts, lib/fetchOutcome.ts).
+const RUNG_LABEL: Record<string, string> = { COMPUTER: 'your computer', CLOUD: 'Sollux’s browser', EMAIL: 'bill email', UPLOAD: 'your uploads' };
+const STEP_LABEL: Record<string, string> = { works: 'works', failing: 'failing', 'not-set-up': 'not set up', 'not-tried': 'not tried' };
+const FETCH_CODE_LABEL = { GOT: 'got the bill', NOTHING_DUE: 'nothing new yet', SIGN_IN: 'couldn’t sign in', BLOCKED: 'blocked by the site', NOT_FOUND: 'couldn’t find the statements', PAGE_ONLY: 'only got the bill’s page', MISREAD: 'bill misread', MISSING: 'bill due but not found', ERROR: 'something went wrong', CANCELLED: 'cancelled' } as const;
+
 export default function UtilityDetailPage() {
   const { propertyId, accountId } = useParams<{ propertyId: string; accountId: string }>();
   const navigate = useNavigate();
@@ -1622,6 +1627,13 @@ export default function UtilityDetailPage() {
                 {(account as any).nextFetch.on <= todayISO() ? 'Auto-fetch: due now' : `Next auto-fetch ${fmtDate((account as any).nextFetch.on, 'MMM d')}`}
               </span>
             )}
+            {/* How its bills come in, and what Sollux falls back on (backend services/fetchLadder.ts). */}
+            {account.fetchLadder && (
+              <span className={account.fetchLadder.healthy ? 'text-emerald-400' : 'text-amber-400'}
+                title={`${account.fetchLadder.why}${account.lastOutcome ? ` Last fetch: ${FETCH_CODE_LABEL[account.lastOutcome.code as keyof typeof FETCH_CODE_LABEL] ?? account.lastOutcome.code}, ${fmtDate(account.lastOutcome.at, 'MMM d')}.` : ''}\n\n${(account.fetchLadder.steps as { rung: string; state: string }[]).map(st => `${RUNG_LABEL[st.rung] ?? st.rung}: ${STEP_LABEL[st.state] ?? st.state}`).join('\n')}`}>
+                Bills via {RUNG_LABEL[account.fetchLadder.rung] ?? account.fetchLadder.rung}
+              </span>
+            )}
           </div>
         </div>
         <div className="flex items-center gap-3">
@@ -1663,6 +1675,9 @@ export default function UtilityDetailPage() {
       )}
       {account.mfaPrompt && (
         <PortalCodeBanner accountId={account.id} prompt={account.mfaPrompt} requestedAt={account.mfaRequestedAt} providerName={account.providerName} />
+      )}
+      {account.fetchLadder?.action && !syncing && (
+        <p className="mx-6 mt-3 text-xs text-amber-400">{account.fetchLadder.action.text}</p>
       )}
       {account.lastSyncStatus === 'FAILED' && account.lastSyncError && !syncing && (
         <p className="mx-6 mt-3 text-xs text-red-400">Last sync failed: {account.lastSyncError}</p>

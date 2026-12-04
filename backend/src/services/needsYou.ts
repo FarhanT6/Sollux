@@ -7,6 +7,7 @@
  */
 import { db } from '../config/db';
 import { syncFailureKind } from '../lib/syncFailure';
+import { laddersFor } from './fetchLadder';
 
 const DAY = 86_400_000;
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -14,7 +15,7 @@ const asNum = (v: unknown): number | null => (v == null || v === '' || !Number.i
 const last4 = (n: string | null | undefined) => { const d = String(n ?? '').replace(/\D/g, '').slice(-4); return d ? ` ··${d}` : ''; };
 
 export interface NeedsYouItem { title: string; detail?: string; to: string }
-export interface NeedsYouSection { key: 'logins' | 'review' | 'conflicts' | 'loan-payments' | 'transfers' | 'figures' | 'blocked'; title: string; hint: string; count: number; items: NeedsYouItem[] }
+export interface NeedsYouSection { key: 'logins' | 'review' | 'conflicts' | 'loan-payments' | 'transfers' | 'figures' | 'blocked' | 'fetching'; title: string; hint: string; count: number; items: NeedsYouItem[] }
 
 export async function needsYou(userId: string): Promise<{ total: number; sections: NeedsYouSection[] }> {
   const sections: NeedsYouSection[] = [];
@@ -101,5 +102,15 @@ export async function needsYou(userId: string): Promise<{ total: number; section
     items: blocked.map(a => ({ title: `${a.providerName}${last4(a.accountNumber)} · ${a.property.nickname || a.property.address}`, to: accountLink(a) })),
   });
 
+  // Bills Sollux cannot get by itself any more, and the one thing that would bring them (services/fetchLadder.ts):
+  // paperless, the inbox, an upload. A rejected login or a blocking site are listed above already.
+  const ladders = await laddersFor(userId).catch(() => new Map());
+  const stuck = [...ladders.entries()].filter(([, l]) => l.action && ['paperless', 'connect-email', 'upload'].includes(l.action.kind));
+  if (stuck.length) {
+    const where = new Map((await db.utilityAccount.findMany({ where: { id: { in: stuck.map(([id]) => id) } }, select: { id: true, propertyId: true, providerName: true, accountNumber: true, property: { select: { nickname: true, address: true } } } }))
+      .map(a => [a.id, a]));
+    const items = stuck.flatMap(([id, l]) => { const a = where.get(id); return a ? [{ title: `${a.providerName}${last4(a.accountNumber)} · ${a.property.nickname || a.property.address}`, detail: l.action!.text.slice(0, 220), to: accountLink(a) }] : []; });
+    if (items.length) sections.push({ key: 'fetching', title: 'Bills Sollux can’t get by itself', hint: 'The website keeps failing or there is no way in: one thing from you keeps the bills coming.', count: items.length, items: items.slice(0, 10) });
+  }
   return { total: sections.filter(s => s.key !== 'blocked').reduce((t, s) => t + s.count, 0), sections };
 }

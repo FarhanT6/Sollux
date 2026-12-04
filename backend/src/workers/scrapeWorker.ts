@@ -11,6 +11,7 @@ import { db } from '../config/db';
 import { decrypt } from '../crypto/encrypt';
 import { getScraperProvider } from '../scrapers/registry';
 import { runPortalAgent, runCardAgent } from '../scrapers/portalAgent';
+import { expectedBefore, recordRunOutcomes } from '../services/fetchOutcomes';
 import { cardFetchSkip } from '../lib/cardFetchSchedule';
 import { uploadDocument, buildStatementKey } from '../services/s3Service';
 import { guardWorker } from './redisGuard';
@@ -212,6 +213,8 @@ export async function agentJob(job: Job<ScrapeJobData>, account: { id: string; p
       if (wait <= 0) write(); else timer = setTimeout(write, wait);
     };
     const startUrl = await lookupStart(utilityAccountId);
+    // When each account's next bill was due, before this run brings one (services/fetchOutcomes.ts).
+    const expected = await expectedBefore([utilityAccountId, ...also.map(o => o.id)]).catch(() => new Map<string, Date | null>());
     const r = await withAiContext({ test: !!job.data.test }, () => runPortalAgent(utilityAccountId, { interactive: !!job.data.manual, onProgress, startUrl, also: also.map(o => o.id), cancelled: async () => (await db.syncJob.findUnique({ where: { id: syncJob.id }, select: { status: true } }))?.status === 'FAILED'
       // Cancel pressed on any account in the sign-in stops it.
       || (alsoJobs.length > 0 && !!(await db.syncJob.findFirst({ where: { id: { in: alsoJobs }, status: 'FAILED', error: 'Cancelled by you.' }, select: { id: true } }))) }))
@@ -249,6 +252,9 @@ export async function agentJob(job: Job<ScrapeJobData>, account: { id: string; p
         : { lastSyncStatus: 'FAILED', lastSyncError: note.slice(0, 1000), ...(r.ok ? {} : { lastAgentRunAt: new Date() }) } }).catch(() => {});
       await db.syncJob.updateMany({ where: { id: { in: alsoJobs }, utilityAccountId: o.id }, data: { status: ok ? 'SUCCESS' : 'FAILED', completedAt: new Date(), statementsFound: newFor(r, o.id), error: ok ? null : note.slice(0, 1000), progress: ok ? note.slice(0, 300) : null } }).catch(() => {});
     }
+    // Every run checks its own result, account by account, from what is on file now (services/fetchOutcomes.ts).
+    await recordRunOutcomes({ accounts: [{ id: utilityAccountId, last4: myLast4 }, ...also.map(o => ({ id: o.id, last4: o.last4 }))], run: r, expected })
+      .catch(err => console.warn('[ScrapeWorker] outcome not recorded:', err instanceof Error ? err.message : err));
     const filedProps = new Set([...(r.filed ? [account.property.id] : [])]);
     const filedAlso = also.filter(o => (r.filedFor?.[o.id] ?? 0) > 0).map(o => o.id);
     if (filedAlso.length) for (const a of await db.utilityAccount.findMany({ where: { id: { in: filedAlso } }, select: { propertyId: true } })) filedProps.add(a.propertyId);

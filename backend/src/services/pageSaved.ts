@@ -20,6 +20,7 @@ import { db } from '../config/db';
 import { downloadDocument } from './s3Service';
 import pdfParse from '../lib/pdfParse';
 import { knownPdfPortal } from '../lib/portalRoutes';
+import { softwareGivesPdfs } from './portalPlaybooks';
 
 const DAY = 86_400_000;
 
@@ -41,6 +42,8 @@ export async function accountGivesPdfs(accountIds: string[], host?: string | nul
   if (!accountIds.length || (host && NO_PDF_PORTALS.test(host))) return false;
   // A portal known to give PDFs behind another page (lib/portalRoutes.ts: WaterSmart's Pay Bill), though none came yet.
   if (knownPdfPortal(host)) return true;
+  // Or one the portal's software is known to give: learned on another utility's portal on the same software.
+  if (await softwareGivesPdfs(host)) return true;
   const rows = await db.statement.findMany({
     where: { utilityAccountId: { in: accountIds }, pdfS3Key: { not: null }, isScheduled: false, statementDate: { gte: new Date(Date.now() - 365 * DAY) }, rawDataJson: { path: ['source'], equals: 'portal' } },
     select: { rawDataJson: true }, take: 12,

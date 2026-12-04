@@ -314,6 +314,7 @@ model UtilityAccount {
   loan                 Loan?
   insurancePolicy      InsurancePolicy?
   outgoingTransactions OutgoingTransaction[]
+  fetchOutcomes        FetchOutcome[]
 
   @@index([propertyId])
   @@map("utility_accounts")
@@ -1590,6 +1591,50 @@ enum PremiumFrequency {
   MONTHLY
   ANNUAL
   SEMI_ANNUAL
+}
+
+/// What each fetch of an account came to (services/fetchOutcomes.ts, lib/fetchOutcome.ts): checked after
+/// every run from what is on file, one code from a fixed list, with the portal and its software, so the
+/// same failure on many accounts reads as one problem.
+model FetchOutcome {
+  id               String         @id @default(cuid())
+  userId           String
+  utilityAccountId String
+  utilityAccount   UtilityAccount @relation(fields: [utilityAccountId], references: [id], onDelete: Cascade)
+  at               DateTime       @default(now())
+  /// GOT | NOTHING_DUE | SIGN_IN | BLOCKED | NOT_FOUND | PAGE_ONLY | MISREAD | MISSING | ERROR | CANCELLED
+  code             String
+  detail           String?
+  host             String?
+  /// The billing software behind the portal (lib/portalVendors.ts), or site:<domain>.
+  vendor           String?
+  /// Where it ran: COMPUTER (the owner's, through the connector) or CLOUD (Sollux's browser).
+  via              String?
+
+  @@index([utilityAccountId, at])
+  @@index([userId, at])
+  @@index([vendor, code, at])
+  @@map("fetch_outcomes")
+}
+
+/// What Sollux has learned about one kind of billing portal (services/portalPlaybooks.ts): the software many
+/// utilities run (lib/portalVendors.ts), else one site. How the statement PDF was last reached, the links
+/// that gave only the bill's page, and how runs on it went — every run on any account on it starts from it.
+model PortalPlaybook {
+  key        String   @id
+  name       String
+  givesPdfs  Boolean?
+  /// The links clicked from signing in to the statement PDF, the last time one was downloaded.
+  pdfRoute   Json?
+  /// Links opened on runs that found only the bill's page.
+  triedNoPdf Json?
+  pdfRuns    Int      @default(0)
+  pageRuns   Int      @default(0)
+  failedRuns Int      @default(0)
+  lastCode   String?
+  updatedAt  DateTime @updatedAt
+
+  @@map("portal_playbooks")
 }
 
 /// A deep look at one property (services/propertyReport.ts): its numbers, its taxes and insurance over
