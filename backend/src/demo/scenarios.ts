@@ -16,6 +16,7 @@ import { linkBilledLoans } from '../services/billedLoans';
 import { recheckStoredStatements } from '../services/textRecheck';
 import { repairNoticesFiledAsBills } from '../services/noticesAsBills';
 import { settleAutopay } from '../services/autopay';
+import { propertyFacts, cleanResearch } from '../services/propertyReport';
 import { encrypt } from '../crypto/encrypt';
 
 const DAY = 86_400_000;
@@ -716,6 +717,32 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
   scn('everyday', 'Everyday situations across the portfolio',
     'Net-metering true-up (home SDG&E), escrowed home insurance and Seaview property tax, a premium-financed policy, a payment arrangement, a tenant falling behind with a 3-day notice and an eviction case, Section 8, a commercial NNN tenant, a pending lease, a vacant house in turnover, a property-tax default, insurance claims, code citations, repairs with messages, a project abroad, tax forms.',
     'Throughout');
+
+  // ── 33. The property looked at as a whole: what would make it earn more ─────────────────────────
+  // A staged report (the demo is never researched on the web): the exact half from the demo's own records,
+  // the researched half invented for the demo, with example sources.
+  {
+    const facts = await propertyFacts(userId, P.storefront.id);
+    const ex = (path: string) => `https://example.com/${path}`;
+    const research = cleanResearch({
+      summary: 'A two-storey mixed-use building: a ground-floor shop and two flats above, on a 5,200 sq ft lot in a commercial zone that allows housing above shops. It earns a modest return on today’s value because the shop rents below the street and the rear of the lot is parking used by no one. The moves worth most: lease the shop at market on a triple-net lease when the current term ends (about $9,000–$14,000 a year), add a rear two-bedroom unit where the zone and the state’s ADU rules allow (about $26,000–$32,000 a year, $180,000–$230,000 to build), and refinance the bank loan once the new rents show in a full year of income. Selling now would reset the property tax from about $11,000 to about $14,500 a year for a buyer, which a buyer prices in.',
+      site: { zoning: 'C-2 (demo)', zoningMeans: 'Neighbourhood commercial: shops and offices on the ground floor, housing above or behind; 35 ft height, no front setback, one parking space per unit, waived within half a mile of frequent transit.', landUse: 'Mixed use — retail with residential', buildingSqft: 3200, yearBuilt: 1962, notes: 'Rear 2,000 sq ft is asphalt parking with alley access.', sources: [ex('zoning/c-2'), ex('assessor/parcel')] },
+      market: { rents: [{ unit: 'Shop (ground floor)', current: 2600, market: { low: 3300, high: 3800 }, source: ex('retail-comps') }, { unit: 'Unit A (2 bed)', current: 2350, market: { low: 2450, high: 2650 }, source: ex('rent-comps') }], value: { low: 1180000, high: 1290000 }, valueSource: ex('sales-comps'), notes: 'Ground-floor retail on this block has leased in 60–90 days in the last year.' },
+      opportunities: [
+        { title: 'Add a rear two-bedroom unit on the parking', category: 'units', annualGain: { low: 26000, high: 32000 }, valueGain: { low: 300000, high: 380000 }, cost: { low: 180000, high: 230000 }, timeline: '12–18 months (plans, permit, build)', confidence: 'medium', why: 'The zone allows housing behind commercial space and the parking requirement is waived near transit, so the unused rear lot can hold a new unit renting at about $2,400 a month.', steps: ['Ask the city for a pre-application meeting', 'Get a site plan and cost estimate from an ADU builder', 'Price a construction loan or a cash-out refinance'], risks: 'Construction costs and permit time; the alley access needs a fire-lane check.', sources: [ex('zoning/c-2'), ex('adu-rules')] },
+        { title: 'Lease the shop at market, triple net, when its term ends', category: 'rent', annualGain: { low: 9000, high: 14000 }, valueGain: { low: 120000, high: 190000 }, cost: { low: 3000, high: 8000 }, timeline: 'At the lease end', confidence: 'high', why: 'The shop pays $2,600 gross; comparable shops on the street lease for $3,300–$3,800 with the tenant paying taxes, insurance and common costs.', steps: ['Send the renewal terms 90 days before the term ends', 'List with a retail broker if the tenant declines'], risks: 'A month or two of vacancy.', sources: [ex('retail-comps')] },
+        { title: 'Refinance once a full year shows the new rents', category: 'financing', annualGain: { low: 2000, high: 6000 }, valueGain: null, cost: { low: 4000, high: 7000 }, timeline: '12 months', confidence: 'low', why: 'Higher income supports a larger, cheaper loan and frees cash for the rear unit.', steps: ['Track a full year of the new rents', 'Get quotes from two lenders'], risks: 'Rates may not fall.', sources: [] },
+      ],
+      risks: [{ title: 'Insurance premiums rising', detail: 'The property’s premium has risen each year; carriers are leaving the state’s market.', costIfIgnored: 2500, sources: [ex('insurance-market')] }],
+      taxes: { reading: 'The tax grows 2% a year under Prop 13 from the purchase value; a new rear unit is assessed only for what is built.', actions: ['Keep the purchase-year assessment: avoid transfers that count as a change in ownership.'] },
+      insurance: { reading: 'Cover matches the building; the premium trend is the risk.', actions: ['Shop the renewal 60 days ahead with two brokers.'] },
+      dataGaps: ['The shop lease’s end date and terms', 'The building’s square footage by space'],
+    })!;
+    await db.propertyReport.create({ data: { propertyId: P.storefront.id, userId, status: 'DONE', model: 'demo', costUsd: 0, startedAt: addDays(TODAY, -2), finishedAt: addDays(TODAY, -2), reportJson: { facts, research } as unknown as Prisma.InputJsonValue } });
+    scn('property-report', 'What would make a property earn more',
+      'A report on the mixed-use storefront: its numbers, its taxes and insurance over time with what comes next, and researched moves — a rear unit on the unused parking, the shop leased at market, a refinance — each with what it adds a year and to the value, its cost and sources. (Staged: the demo is never researched on the web.)',
+      `${P.storefront.nickname} → Strategy`);
+  }
 
   return out;
 }

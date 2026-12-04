@@ -154,6 +154,48 @@ export const getNeedsYou = () => api.get<{ total: number; sections: NeedsYouSect
 // Properties
 export const getProperties = () =>
   api.get<Property[]>('/properties').then(r => r.data);
+// ─── Property report (backend services/propertyReport.ts) ───
+export interface MoneyRange { low: number; high: number }
+export interface TaxYearRow { taxYear: string; startYear: number; assessedValue: number | null; landValue: number | null; improvementValue: number | null; annualTax: number; ratePct: number | null; specials: number; taxChangePct: number | null; assessedChangePct: number | null; status: string | null; balanceOwed: number | null }
+export interface PropertyFacts {
+  property: { name: string; address: string; city: string; county: string | null; state: string; zip: string; type: string; apn: string | null; lotSqft: number | null; acquired: string | null; purchasePrice: number | null; estimatedValue: number | null; landValue: number | null; valuedOn: string | null };
+  units: { label: string; bedrooms: number | null; bathrooms: number | null; sqft: number | null; rent: number | null; lease: string | null; leaseEnds: string | null; arrears: number; vacant: boolean; nextIncrease: string | null }[];
+  lastTwelveMonths: { from: string; to: string; rentScheduled: number; rentCollected: number; operatingCosts: number; insurance: number; propertyTax: number; noi: number; debtService: number; cashFlow: number };
+  rentRollMonthly: number;
+  occupancy: { units: number; leased: number; vacant: number };
+  loans: { lender: string; type: string; balance: number | null; ratePct: number | null; payment: number | null; escrow: number | null; matures: string | null }[];
+  value: { estimated: number | null; debt: number; equity: number | null; capRatePct: number | null; dscr: number | null; loanToValuePct: number | null };
+  taxes: {
+    years: TaxYearRow[]; yearsOnFile: number; firstYear: string | null; lastYear: string | null; gaps: number[]; cap: { pct: number | null; rule: string };
+    growthPct: number; growthWhy: string; avgTaxChangePct: number | null; projection: { taxYear: string; assessedValue: number | null; annualTax: number }[];
+    ifSold: { assessedValue: number; annualTax: number; moreAYear: number } | null; appeal: { assessedValue: number; estimatedValue: number; savingAYear: number; how: string } | null;
+    unpaid: { taxYear: string; balance: number }[];
+  };
+  insurance: {
+    years: { year: number; paid: number; source: 'bills' | 'policy'; carriers: string[]; changePct: number | null }[]; avgChangePct: number | null;
+    current: { carrier: string; annualPremium: number | null; renews: string | null; dwellingLimit: number | null; deductible: number | null; perThousand: number | null } | null;
+    renewal: { on: string | null; expected: number | null; low: number | null; high: number | null; why: string } | null;
+    underinsured: { dwellingLimit: number; buildingValue: number; short: number } | null;
+  };
+}
+export interface PropertyOpportunity { title: string; category: string; annualGain: MoneyRange | null; valueGain: MoneyRange | null; cost: MoneyRange | null; timeline: string; confidence: 'high' | 'medium' | 'low'; why: string; steps: string[]; risks: string; sources: string[] }
+export interface PropertyResearch {
+  summary: string;
+  site: { zoning: string | null; zoningMeans: string | null; landUse: string | null; buildingSqft: number | null; yearBuilt: number | null; notes: string | null; sources: string[] };
+  market: { rents: { unit: string; current: number | null; market: MoneyRange | null; source: string | null }[]; value: MoneyRange | null; valueSource: string | null; notes: string | null };
+  opportunities: PropertyOpportunity[];
+  risks: { title: string; detail: string; costIfIgnored: number | null; sources: string[] }[];
+  taxes: { reading: string; actions: string[] };
+  insurance: { reading: string; actions: string[] };
+  dataGaps: string[];
+}
+export interface PropertyReportRun { id: string; status: 'RUNNING' | 'DONE' | 'FAILED'; progress: string | null; model: string | null; costUsd: number; error: string | null; startedAt: string; finishedAt: string | null; report: { facts?: PropertyFacts; research?: PropertyResearch } | null }
+/** What Sollux knows about the property, with no AI. */
+export const getPropertyFacts = (id: string) => api.get<PropertyFacts>(`/properties/${id}/facts`).then(r => r.data);
+/** The newest report, and the last finished one while a new one runs. */
+export const getPropertyReport = (id: string) => api.get<{ latest: PropertyReportRun | null; lastDone: PropertyReportRun | null }>(`/properties/${id}/report`).then(r => r.data);
+/** Research the property in the background. */
+export const startPropertyReport = (id: string) => api.post<{ id: string; already: boolean }>(`/properties/${id}/report`).then(r => r.data);
 export const getProperty = (id: string) =>
   api.get<Property>(`/properties/${id}`).then(r => r.data);
 export const createProperty = (data: Partial<Property>) =>
