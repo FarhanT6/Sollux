@@ -14,7 +14,8 @@ import type { PlaidItem } from '../api/client';
 import { StatCard, InsightCard, Skeleton, EmptyState } from '../components/ui';
 import { format } from 'date-fns';
 import AddPropertyModal from '../components/property/AddPropertyModal';
-import { fmtDate } from '../lib/date';
+import { fmtDate, todayISO } from '../lib/date';
+import { rentDueState, dueLabel, DUE_ORDER } from '../lib/rentDueState';
 import AskSollux from '../components/AskSollux';
 
 
@@ -383,9 +384,10 @@ function RentSummaryCard({ leases, payments }: { leases: Lease[]; payments: Rent
     .map(l => ({
       lease: l,
       remaining: dueFor(l) - (paidByLease.get(l.id) ?? 0),
-      overdue: now.getDate() > (l.rentDueDay ?? 1),
+      // Not due before the due day, due through the grace days, late after them (lib/rentDueState.ts).
+      due: rentDueState({ month: ym, dueDay: l.rentDueDay, graceDays: l.lateFeeGraceDays, today: todayISO(), owed: dueFor(l) - (paidByLease.get(l.id) ?? 0) }),
     }))
-    .sort((a, b) => Number(b.overdue) - Number(a.overdue) || b.remaining - a.remaining);
+    .sort((a, b) => DUE_ORDER[a.due.state] - DUE_ORDER[b.due.state] || b.remaining - a.remaining);
 
   const pct = expected > 0 ? Math.round((collected / expected) * 100) : 0;
 
@@ -423,7 +425,7 @@ function RentSummaryCard({ leases, payments }: { leases: Lease[]; payments: Rent
         </div>
         {unpaid.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-            {(showAll ? unpaid : unpaid.slice(0, 8)).map(({ lease, remaining, overdue }) => {
+            {(showAll ? unpaid : unpaid.slice(0, 8)).map(({ lease, remaining, due }) => {
               const prop = lease.unit?.property;
               const tenants = lease.leaseTenants?.map(lt => lt.tenant.fullName).join(', ') || '—';
               return (
@@ -439,7 +441,7 @@ function RentSummaryCard({ leases, payments }: { leases: Lease[]; payments: Rent
                   </div>
                   <div className="text-right flex-shrink-0">
                     <p className="text-xs font-medium text-white">{money(remaining)}</p>
-                    <p className={`text-[11px] ${overdue ? 'text-red-400' : 'text-gray-500'}`}>{overdue ? 'Late' : 'Not yet due'}</p>
+                    <p className={`text-[11px] ${due.state === 'late' ? 'text-red-400' : due.state === 'due' ? 'text-amber-400' : 'text-gray-500'}`}>{dueLabel(due)}</p>
                   </div>
                 </Link>
               );

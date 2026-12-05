@@ -165,6 +165,8 @@ export interface PropertyFacts {
   occupancy: { units: number; leased: number; vacant: number };
   loans: { lender: string; type: string; balance: number | null; ratePct: number | null; payment: number | null; escrow: number | null; matures: string | null }[];
   value: { estimated: number | null; debt: number; equity: number | null; capRatePct: number | null; dscr: number | null; loanToValuePct: number | null };
+  /** The owner's changes the county's record does not show, added up; null when there are none (older reports: absent). */
+  asImproved?: { changes: number; sqft: number; bedrooms: number; bathrooms: number; units: number; cost: number; unpermitted: number } | null;
   taxes: {
     years: TaxYearRow[]; yearsOnFile: number; firstYear: string | null; lastYear: string | null; gaps: number[]; cap: { pct: number | null; rule: string };
     growthPct: number; growthWhy: string; avgTaxChangePct: number | null; projection: { taxYear: string; assessedValue: number | null; annualTax: number }[];
@@ -184,11 +186,15 @@ export interface RentComp { address: string | null; unitType: string; rent: numb
 export interface ValueSpan { low: number; mid: number; high: number }
 /** The value worked out in code from the comparables (backend lib/compsValue.ts). */
 export interface CompsCheck { used: number; perSqft: (ValueSpan & { n: number }) | null; bySqft: ValueSpan | null; perUnit: (ValueSpan & { n: number }) | null; byUnit: ValueSpan | null; byIncome: ValueSpan | null; atMarketRents: ValueSpan | null; notes: string[] }
+export interface PropertyValuation { bySales: MoneyRange | null; bySalesMethod: string; byIncome: MoneyRange | null; marketCapRatePct: MoneyRange | null; marketRentRoll: number | null; conclusion: MoneyRange | null; reasoning: string }
 export interface PropertyResearch {
   summary: string;
   subject?: { beds: number | null; baths: number | null; buildingSqft: number | null; lotSqft: number | null; yearBuilt: number | null; units: number | null; lastSale: { date: string | null; price: number } | null; sources: string[] };
   comps?: { sales: SaleComp[]; rentals: RentComp[] };
-  valuation?: { bySales: MoneyRange | null; bySalesMethod: string; byIncome: MoneyRange | null; marketCapRatePct: MoneyRange | null; marketRentRoll: number | null; conclusion: MoneyRange | null; reasoning: string };
+  valuation?: PropertyValuation;
+  /** With the owner's changes the county's record does not show: the property as it is now, and its value so. */
+  subjectAsImproved?: { beds: number | null; baths: number | null; buildingSqft: number | null; units: number | null } | null;
+  valuationImproved?: PropertyValuation | null;
   site: { zoning: string | null; zoningMeans: string | null; landUse: string | null; buildingSqft: number | null; yearBuilt: number | null; notes: string | null; sources: string[] };
   market: { rents: { unit: string; current: number | null; market: MoneyRange | null; source: string | null }[]; value: MoneyRange | null; valueSource: string | null; notes: string | null };
   opportunities: PropertyOpportunity[];
@@ -197,7 +203,7 @@ export interface PropertyResearch {
   insurance: { reading: string; actions: string[] };
   dataGaps: string[];
 }
-export interface PropertyReportRun { id: string; status: 'RUNNING' | 'DONE' | 'FAILED'; progress: string | null; model: string | null; costUsd: number; error: string | null; startedAt: string; finishedAt: string | null; report: { facts?: PropertyFacts; research?: PropertyResearch; check?: CompsCheck } | null }
+export interface PropertyReportRun { id: string; status: 'RUNNING' | 'DONE' | 'FAILED'; progress: string | null; model: string | null; costUsd: number; error: string | null; startedAt: string; finishedAt: string | null; report: { facts?: PropertyFacts; research?: PropertyResearch; check?: CompsCheck; checkImproved?: CompsCheck | null } | null }
 /** What Sollux knows about the property, with no AI. */
 export const getPropertyFacts = (id: string) => api.get<PropertyFacts>(`/properties/${id}/facts`).then(r => r.data);
 /** The newest report, and the last finished one while a new one runs. */
@@ -369,15 +375,31 @@ export const deleteRentPayment = (id: string) =>
 export const rentPaymentToUtilities = (id: string) =>
   api.post<{ note: string }>(`/rent-payments/${id}/utilities`).then(r => r.data);
 
+/** What the tenant owed right after each payment (the payment history's Past due column), and today. */
+export const getPastDueHistory = (leaseId: string) =>
+  api.get<{ now: number; byPayment: Record<string, number | null> }>(`/leases/${leaseId}/past-due-history`).then(r => r.data);
+
 // Notices
 export const getNotices = (params?: { leaseId?: string; propertyId?: string }) =>
   api.get<RentNotice[]>('/notices', { params }).then(r => r.data);
 export const getNotice = (id: string) =>
   api.get<RentNotice>(`/notices/${id}`).then(r => r.data);
-export const getNoticePreview = (leaseId: string) =>
-  api.get<{ lineItems: { amount: number; dueDate: string }[]; totalDue: number }>(`/notices/preview/${leaseId}`).then(r => r.data);
-export const createNotice = (data: any) =>
-  api.post<RentNotice>('/notices', data).then(r => r.data);
+/** A 3-day notice's content (backend lib/threeDayNotice.ts): what the form prints. */
+export interface NoticeContent {
+  to: string; premises: string; lines: { amount: number; dueDate: string }[]; noticeDate: string; signer: string;
+  payable: { name: string; phone: string; address: string; email: string; hours: string };
+}
+export interface NoticeDraft { content: NoticeContent; total: number; backRent: number; thisMonthOwed: number; leftOut: number; warnings: string[] }
+/** The notice Sollux would serve today for a lease: months owed on their due days, the payable-to details. */
+export const getNoticeDraft = (leaseId: string) => api.get<NoticeDraft>(`/notices/draft/${leaseId}`).then(r => r.data);
+/** The PDF of a notice as it is being written (nothing saved). */
+export const previewNoticePdf = (content: NoticeContent, signal?: AbortSignal) =>
+  api.post('/notices/preview', content, { responseType: 'blob', signal }).then(r => r.data as Blob);
+export const createNotice = (leaseId: string, content: NoticeContent) =>
+  api.post<RentNotice>('/notices', { leaseId, content }).then(r => r.data);
+/** A saved notice in the owner's form: the PDF to print or the Word file to change by hand. */
+export const getNoticeFile = (id: string, format: 'pdf' | 'docx') =>
+  api.get(`/notices/${id}/${format}`, { responseType: 'blob' }).then(r => r.data as Blob);
 export const deleteNotice = (id: string) =>
   api.delete(`/notices/${id}`);
 
@@ -1778,7 +1800,7 @@ export const apiOrigin = () => {
 };
 
 /** Who rent is payable to on 3-day notices (the account's own details). */
-export interface RentPayableTo { name: string; phone: string; email: string; address: string }
+export interface RentPayableTo { name: string; phone: string; email: string; address: string; hours?: string; signer?: string }
 export const getRentPayableTo = () => api.get<{ payableTo: RentPayableTo | null }>('/account/payable-to').then(r => r.data.payableTo);
 export const saveRentPayableTo = (p: RentPayableTo) => api.put<{ payableTo: RentPayableTo }>('/account/payable-to', p).then(r => r.data.payableTo);
 

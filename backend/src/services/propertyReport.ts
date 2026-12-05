@@ -46,7 +46,9 @@ export interface PropertyFacts {
   occupancy: { units: number; leased: number; vacant: number };
   loans: { lender: string; type: string; balance: number | null; ratePct: number | null; payment: number | null; escrow: number | null; matures: string | null }[];
   value: { estimated: number | null; debt: number; equity: number | null; capRatePct: number | null; dscr: number | null; loanToValuePct: number | null };
-  improvements: { what: string; cost: number; done: string | null }[];
+  improvements: { what: string; cost: number; done: string | null; notOnRecord: boolean; permitted: boolean | null; added: { sqft: number | null; bedrooms: number | null; bathrooms: number | null; units: number | null } }[];
+  /** The changes the owner made that the county's record does not show, added up; null when there are none. */
+  asImproved: { changes: number; sqft: number; bedrooms: number; bathrooms: number; units: number; cost: number; unpermitted: number } | null;
   taxes: TaxOutlook;
   insurance: InsuranceOutlook;
 }
@@ -60,7 +62,7 @@ export async function propertyFacts(userId: string, propertyId: string): Promise
       loans: { where: { isActive: true, isPersonal: false }, select: { lender: true, loanType: true, currentBalance: true, interestRate: true, monthlyPayment: true, escrowAmount: true, maturityDate: true } },
       taxAssessments: true,
       insurance: { where: { isPersonal: false } },
-      improvements: { orderBy: { completionDate: 'desc' }, take: 25, select: { description: true, cost: true, completionDate: true, startDate: true } },
+      improvements: { orderBy: { completionDate: 'desc' }, take: 40, select: { description: true, cost: true, completionDate: true, startDate: true, notOnRecord: true, permitted: true, addedSqft: true, addedBedrooms: true, addedBathrooms: true, addedUnits: true } },
       utilityAccounts: { where: { category: 'INSURANCE', isPersonal: false }, select: { id: true, providerName: true, statements: { where: { statementDate: { gte: new Date(Date.now() - 6 * 365 * DAY) }, isDownPayment: false }, select: { statementDate: true, amountDue: true } } } },
     },
   });
@@ -100,6 +102,16 @@ export async function propertyFacts(userId: string, propertyId: string): Promise
   });
 
   const annualDebt = loans.reduce((t, l) => t + (l.payment ?? 0) * 12, 0);
+  const improvements = p.improvements.map(i => ({
+    what: i.description, cost: num(i.cost) ?? 0, done: iso(i.completionDate ?? i.startDate), notOnRecord: i.notOnRecord, permitted: i.permitted,
+    added: { sqft: i.addedSqft, bedrooms: i.addedBedrooms, bathrooms: i.addedBathrooms, units: i.addedUnits },
+  }));
+  const off = improvements.filter(i => i.notOnRecord);
+  const sum = (k: 'sqft' | 'bedrooms' | 'bathrooms' | 'units') => off.reduce((t, i) => t + (i.added[k] ?? 0), 0);
+  const asImproved = off.length ? {
+    changes: off.length, sqft: sum('sqft'), bedrooms: sum('bedrooms'), bathrooms: sum('bathrooms'), units: sum('units'),
+    cost: r2(off.reduce((t, i) => t + i.cost, 0)), unpermitted: off.filter(i => i.permitted === false).length,
+  } : null;
   return {
     property: {
       name: p.nickname || p.address, address: p.address, city: p.city, county: p.county, state: p.state, zip: p.zip, type: String(p.type), apn: p.apn,
@@ -121,7 +133,7 @@ export async function propertyFacts(userId: string, propertyId: string): Promise
       dscr: annualDebt > 0 ? r2(pnl.noi / annualDebt) : null,
       loanToValuePct: est && debt ? r2((debt / est) * 100) : null,
     },
-    improvements: p.improvements.map(i => ({ what: i.description, cost: num(i.cost) ?? 0, done: iso(i.completionDate ?? i.startDate) })),
+    improvements, asImproved,
     taxes, insurance,
   };
 }
@@ -133,12 +145,17 @@ export interface Opportunity {
 }
 export interface SaleCompOut { address: string; soldOn: string | null; price: number; beds: number | null; baths: number | null; sqft: number | null; lotSqft: number | null; units: number | null; yearBuilt: number | null; distanceMiles: number | null; similarity: string; source: string | null }
 export interface RentCompOut { address: string | null; unitType: string; rent: number; beds: number | null; sqft: number | null; listedOn: string | null; source: string | null }
+export interface Valuation { bySales: Range | null; bySalesMethod: string; byIncome: Range | null; marketCapRatePct: Range | null; marketRentRoll: number | null; conclusion: Range | null; reasoning: string }
 export interface Research {
   summary: string;
   /** The property itself, as the assessor or a listing describes it. */
   subject: { beds: number | null; baths: number | null; buildingSqft: number | null; lotSqft: number | null; yearBuilt: number | null; units: number | null; lastSale: { date: string | null; price: number } | null; sources: string[] };
   comps: { sales: SaleCompOut[]; rentals: RentCompOut[] };
-  valuation: { bySales: Range | null; bySalesMethod: string; byIncome: Range | null; marketCapRatePct: Range | null; marketRentRoll: number | null; conclusion: Range | null; reasoning: string };
+  valuation: Valuation;
+  /** With the owner's changes the county's record does not show (facts.asImproved): the property as it is now,
+   *  and its value so; null when there are none. `valuation` is then the property as the record describes it. */
+  subjectAsImproved: { beds: number | null; baths: number | null; buildingSqft: number | null; units: number | null } | null;
+  valuationImproved: Valuation | null;
   site: { zoning: string | null; zoningMeans: string | null; landUse: string | null; buildingSqft: number | null; yearBuilt: number | null; notes: string | null; sources: string[] };
   market: { rents: { unit: string; current: number | null; market: Range | null; source: string | null }[]; value: Range | null; valueSource: string | null; notes: string | null };
   opportunities: Opportunity[];
@@ -155,6 +172,7 @@ You are given what Sollux knows from the owner's records (exact). Use web_search
 2. More from the same land: added units (ADUs and junior ADUs — in California state law allows them on most residential lots), a lot split (California SB 9 for single-family zones), density bonus, conversion of underused space (garage, storage, a second story), a change or mix of use (commercial, mixed use, live-work), and anything the specific city encourages (pre-approved ADU plans, fee waivers, overlay zones).
 3. Rents and use: market rents for these unit types nearby versus what the units rent for now; legal rent increase limits (local rent control, California AB 1482 caps for covered units, exemptions); short-term or mid-term (furnished, 30+ day) rental rules for this city; parking, storage, laundry, utility bill-back (RUBS) income.
 4. Value from comparables: first the subject itself — beds, baths, building and lot size, year built, units, last sale date and price — from the county assessor or a listing. Then 4 to 8 recent sales of similar properties (same use and kind, similar size; within about a mile and the last 12 months, widening to 24 months or a few miles only when needed — say so in similarity) from sale records and listing sites (the county recorder, Redfin, Zillow, Realtor.com; LoopNet or Crexi for commercial and mixed use), each with its address, sale date, price, size, units and source; and 3 to 6 current rentals for each unit type. Value it two ways: by comparable sales (price per square foot and, for 2+ units, per unit, adjusted for size, age, condition and use) and by income (market rents for every unit less realistic expenses, at the cap rates such properties trade at here), then conclude a range. Sollux recomputes the sales and income figures from your comps, so report each sale's real numbers.
+4b. Changes not on the record: when "asImproved" is given, the owner has made changes the county's record does not show (the improvements marked notOnRecord, with what each added — square feet, bedrooms, bathrooms, units — and whether it was permitted). Then value the property twice from the same comparables: "valuation" as the record describes it (the assessor's beds, baths, size and units, without those changes; rents for the recorded units only), and "valuationImproved" as it is now with them ("subjectAsImproved" gives its beds, baths, size and units after them). In valuationImproved.reasoning say what the changes add and, for work done without a permit, how that weighs on the value, lending, insurance and a sale, and what legalizing it would take, cost and add. When asImproved is null, both are null.
 5. Exit and financing: refinancing or cash-out given the loans and rates and the value, a 1031 exchange, selling versus holding.
 6. Taxes and insurance: read the tax history and outlook given (assessment caps, what a sale or new construction would trigger, appeal windows, special assessments ending) and the insurance history (premium trend, cover against the building's value, the state's market — California's FAIR Plan and non-renewals), and say what to do.
 
@@ -166,6 +184,8 @@ When you have researched enough (use your searches well — about 15 to 20), ans
  "comps": {"sales": [{"address": string, "soldOn": "YYYY-MM-DD"|null, "price": number, "beds": number|null, "baths": number|null, "sqft": number|null, "lotSqft": number|null, "units": number|null, "yearBuilt": number|null, "distanceMiles": number|null, "similarity": string, "source": url|null}],
            "rentals": [{"address": string|null, "unitType": string, "rent": number, "beds": number|null, "sqft": number|null, "listedOn": "YYYY-MM-DD"|null, "source": url|null}]},
  "valuation": {"bySales": {"low": number, "high": number}|null, "bySalesMethod": string, "byIncome": {"low": number, "high": number}|null, "marketCapRatePct": {"low": number, "high": number}|null, "marketRentRoll": number|null (all units at market, a month), "conclusion": {"low": number, "high": number}|null, "reasoning": string},
+ "subjectAsImproved": {"beds": number|null, "baths": number|null, "buildingSqft": number|null, "units": number|null}|null,
+ "valuationImproved": (the same shape as valuation)|null,
  "site": {"zoning": string|null, "zoningMeans": string|null, "landUse": string|null, "buildingSqft": number|null, "yearBuilt": number|null, "notes": string|null, "sources": [url]},
  "market": {"rents": [{"unit": string, "current": number|null, "market": {"low": number, "high": number}|null, "source": url|null}], "value": {"low": number, "high": number}|null, "valueSource": url|null, "notes": string|null},
  "opportunities": [{"title": string, "category": "rent"|"units"|"use"|"zoning"|"expansion"|"tax"|"insurance"|"financing"|"operations"|"exit"|"other", "annualGain": {"low": number, "high": number}|null, "valueGain": {"low": number, "high": number}|null, "cost": {"low": number, "high": number}|null, "timeline": string, "confidence": "high"|"medium"|"low", "why": string, "steps": [string], "risks": string, "sources": [url]}],
@@ -206,11 +226,17 @@ export function cleanResearch(j: any): Research | null {
     address: str(c?.address, 160) || null, unitType: str(c?.unitType, 80), rent: Math.round(num(c?.rent) ?? 0), beds: num(c?.beds), sqft: num(c?.sqft), listedOn: day(c?.listedOn), source: urls([c?.source])[0] ?? null,
   })).filter((c: RentCompOut) => c.unitType && c.rent > 0).slice(0, 20);
   const lastPrice = num(j.subject?.lastSale?.price);
-  const valuation = {
-    bySales: rangeOf(j.valuation?.bySales), bySalesMethod: str(j.valuation?.bySalesMethod, 800), byIncome: rangeOf(j.valuation?.byIncome),
-    marketCapRatePct: (() => { const lo = num(j.valuation?.marketCapRatePct?.low), hi = num(j.valuation?.marketCapRatePct?.high); return lo != null && hi != null && lo > 0 && hi > 0 && lo < 20 && hi < 20 ? { low: Math.min(lo, hi), high: Math.max(lo, hi) } : null; })(),
-    marketRentRoll: num(j.valuation?.marketRentRoll), conclusion: rangeOf(j.valuation?.conclusion), reasoning: str(j.valuation?.reasoning, 2500),
-  };
+  const valuationOf = (v: any): Valuation => ({
+    bySales: rangeOf(v?.bySales), bySalesMethod: str(v?.bySalesMethod, 800), byIncome: rangeOf(v?.byIncome),
+    marketCapRatePct: (() => { const lo = num(v?.marketCapRatePct?.low), hi = num(v?.marketCapRatePct?.high); return lo != null && hi != null && lo > 0 && hi > 0 && lo < 20 && hi < 20 ? { low: Math.min(lo, hi), high: Math.max(lo, hi) } : null; })(),
+    marketRentRoll: num(v?.marketRentRoll), conclusion: rangeOf(v?.conclusion), reasoning: str(v?.reasoning, 2500),
+  });
+  const valuation = valuationOf(j.valuation);
+  const improved = j.valuationImproved && typeof j.valuationImproved === 'object' ? valuationOf(j.valuationImproved) : null;
+  const valuationImproved = improved && (improved.conclusion || improved.bySales || improved.byIncome) ? improved : null;
+  const asImp = j.subjectAsImproved;
+  const subjectAsImproved = valuationImproved && asImp && typeof asImp === 'object'
+    ? { beds: num(asImp.beds), baths: num(asImp.baths), buildingSqft: num(asImp.buildingSqft), units: num(asImp.units) } : null;
   return {
     summary: str(j.summary, 3000),
     subject: {
@@ -219,7 +245,7 @@ export function cleanResearch(j: any): Research | null {
       lastSale: lastPrice != null && lastPrice > 0 ? { date: day(j.subject?.lastSale?.date), price: Math.round(lastPrice) } : null, sources: urls(j.subject?.sources),
     },
     comps: { sales, rentals },
-    valuation,
+    valuation, subjectAsImproved, valuationImproved,
     site: { zoning: str(j.site?.zoning, 120) || null, zoningMeans: str(j.site?.zoningMeans, 1500) || null, landUse: str(j.site?.landUse, 200) || null, buildingSqft: num(j.site?.buildingSqft), yearBuilt: num(j.site?.yearBuilt), notes: str(j.site?.notes, 1500) || null, sources: urls(j.site?.sources) },
     market: {
       rents: (Array.isArray(j.market?.rents) ? j.market.rents : []).map((r: any) => ({ unit: str(r?.unit, 80), current: num(r?.current), market: rangeOf(r?.market), source: urls([r?.source])[0] ?? null })).filter((r: { unit: string }) => r.unit).slice(0, 20),
@@ -236,13 +262,35 @@ export function cleanResearch(j: any): Research | null {
 /**
  * The value worked out in code from the research's comparables and the owner's own numbers (lib/compsValue.ts):
  * the building's size from the research, else its units' sizes on file; NOI only from a year with rent in it.
+ * With changes the record does not show (facts.asImproved), this is the property as the record describes
+ * it: the size and units without them, and no income check when they added units (today's rents include
+ * them) — checkImproved is the property as it is.
  */
 export function checkValue(facts: PropertyFacts, found: Research, today = new Date()): CompsCheck {
   const unitSqft = facts.units.length && facts.units.every(u => (u.sqft ?? 0) > 0) ? facts.units.reduce((t, u) => t + (u.sqft ?? 0), 0) : null;
+  const added = facts.asImproved;
+  const recordUnits = found.subject.units ?? (added?.units ? Math.max(1, facts.occupancy.units - added.units) : facts.occupancy.units || null);
+  const recordSqft = found.subject.buildingSqft ?? (unitSqft != null && added?.sqft ? Math.max(0, unitSqft - added.sqft) || null : unitSqft);
+  const unitsAdded = (added?.units ?? 0) > 0;
   return valueFromComps({
-    sales: found.comps.sales, subjectSqft: found.subject.buildingSqft ?? unitSqft, subjectUnits: facts.occupancy.units || found.subject.units, today,
-    noi: facts.lastTwelveMonths.rentScheduled > 0 ? facts.lastTwelveMonths.noi : null, capRatePct: found.valuation.marketCapRatePct,
-    marketRentRoll: found.valuation.marketRentRoll, currentRentRoll: facts.rentRollMonthly || null,
+    sales: found.comps.sales, subjectSqft: recordSqft, subjectUnits: added ? recordUnits : facts.occupancy.units || found.subject.units, today,
+    noi: !unitsAdded && facts.lastTwelveMonths.rentScheduled > 0 ? facts.lastTwelveMonths.noi : null, capRatePct: found.valuation.marketCapRatePct,
+    marketRentRoll: found.valuation.marketRentRoll, currentRentRoll: unitsAdded ? null : facts.rentRollMonthly || null,
+  });
+}
+
+/** The same from the same comparables for the property as it is, with the owner's changes; null when there are none. */
+export function checkImproved(facts: PropertyFacts, found: Research, today = new Date()): CompsCheck | null {
+  const added = facts.asImproved;
+  if (!added || !found.valuationImproved) return null;
+  const record = found.subject.buildingSqft;
+  const sqft = found.subjectAsImproved?.buildingSqft ?? (record != null ? record + added.sqft : null);
+  const units = found.subjectAsImproved?.units ?? (facts.occupancy.units || (found.subject.units != null ? found.subject.units + added.units : null));
+  const v = found.valuationImproved;
+  return valueFromComps({
+    sales: found.comps.sales, subjectSqft: sqft, subjectUnits: units, today,
+    noi: facts.lastTwelveMonths.rentScheduled > 0 ? facts.lastTwelveMonths.noi : null, capRatePct: v.marketCapRatePct ?? found.valuation.marketCapRatePct,
+    marketRentRoll: v.marketRentRoll, currentRentRoll: facts.rentRollMonthly || null,
   });
 }
 
@@ -308,7 +356,8 @@ async function runReport(id: string, userId: string, propertyId: string): Promis
     const { research: found, cost } = await research(facts, (line, spent) =>
       db.propertyReport.update({ where: { id }, data: { progress: line.slice(0, 300), costUsd: r2(spent) } }).then(() => undefined).catch(() => undefined));
     const check = checkValue(facts, found);
-    await db.propertyReport.update({ where: { id }, data: { status: 'DONE', progress: null, costUsd: r2(cost), finishedAt: new Date(), reportJson: { facts, research: found, check } as unknown as Prisma.InputJsonValue } });
+    const improvedCheck = checkImproved(facts, found);
+    await db.propertyReport.update({ where: { id }, data: { status: 'DONE', progress: null, costUsd: r2(cost), finishedAt: new Date(), reportJson: { facts, research: found, check, checkImproved: improvedCheck } as unknown as Prisma.InputJsonValue } });
   } catch (err) {
     const why = err instanceof Error ? err.message.split('\n')[0] : String(err);
     console.warn('[PropertyReport] failed:', why);

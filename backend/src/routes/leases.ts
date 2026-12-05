@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
 import { arrearsAsOf } from '../lib/arrearsAsOf';
+import { pastDueAfterPayments } from '../lib/pastDueLedger';
+import { homeToday } from '../lib/rentDueState';
 import { uploadDocument, getSignedDocumentUrl } from '../services/s3Service';
 import { extractLeaseTerms } from '../services/leaseExtract';
 import { assessLateFees, waiveCharge } from '../services/rentCharges';
@@ -215,6 +217,25 @@ router.get('/:id/rent-changes', async (req, res, next) => {
     if (!lease) return res.status(404).json({ error: 'Lease not found' });
     const changes = await db.rentChange.findMany({ where: { leaseId: lease.id }, orderBy: { effectiveDate: 'desc' } });
     res.json(changes);
+  } catch (err) { next(err); }
+});
+
+// GET /api/leases/:id/past-due-history — what the tenant owed right after each payment, for the payment
+// history's Past due column (lib/pastDueLedger.ts): walked back from today's balance.
+router.get('/:id/past-due-history', async (req, res, next) => {
+  try {
+    const lease = await db.lease.findFirst({
+      where: { id: req.params.id, unit: { property: { userId: req.dbUserId! } } },
+      include: { rentPayments: true, rentCharges: true, rentChanges: true },
+    });
+    if (!lease) return res.status(404).json({ error: 'Lease not found' });
+    const r = pastDueAfterPayments({
+      lease, today: homeToday(),
+      payments: lease.rentPayments.map(p => ({ id: p.id, amount: Number(p.amount), appliedToArrears: Number(p.appliedToArrears), periodDate: p.periodDate, paidDate: p.paidDate, status: p.status, applyTo: p.applyTo, createdAt: p.createdAt })),
+      charges: lease.rentCharges.map(c => ({ amount: Number(c.amount), periodDate: c.periodDate })),
+      changes: lease.rentChanges.map(c => ({ effectiveDate: c.effectiveDate, previousAmount: c.previousAmount == null ? null : Number(c.previousAmount), newAmount: Number(c.newAmount) })),
+    });
+    res.json({ now: r.now, byPayment: Object.fromEntries(r.byPayment) });
   } catch (err) { next(err); }
 });
 

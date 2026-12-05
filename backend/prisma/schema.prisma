@@ -1090,6 +1090,10 @@ model RentNotice {
   signedByPhone   String?
   signedByEmail   String?
   signedByAddress String?
+  /// What the notice says beyond the lines (lib/threeDayNotice.ts NoticeContent): who it is to, the
+  /// premises, and who the rent is paid to and how — kept as served, so a later change to the account's
+  /// payable-to details or the tenants does not change a notice already given.
+  detailsJson     Json?
   createdAt       DateTime @default(now())
 
   @@index([leaseId])
@@ -1774,6 +1778,17 @@ model Improvement {
   completionDate DateTime?
   documentUrl    String?
   notes          String?
+  /// Not on the county's record: the assessor's beds, baths, size or units do not show it (work done
+  /// without a permit, or permitted and not assessed yet). The property report then values the property
+  /// twice — as the records describe it, and as it is with these changes (services/propertyReport.ts).
+  notOnRecord    Boolean  @default(false)
+  /// Done with a permit (true), without one (false), or not known (null).
+  permitted      Boolean?
+  /// What the change added to the building, when it added any.
+  addedSqft      Int?
+  addedBedrooms  Float?
+  addedBathrooms Float?
+  addedUnits     Int?
 
   @@index([propertyId])
   @@map("improvements")

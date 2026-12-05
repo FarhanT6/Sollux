@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { monthRentDue, backRentByMonth } from '../lib/rentDue';
+import { rentDueState, homeToday } from '../lib/rentDueState';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
 import { Decimal } from '@prisma/client/runtime/library';
@@ -39,6 +40,7 @@ router.get('/monthly', async (req, res, next) => {
       },
     });
 
+    const today = homeToday();
     const rentRows = activeLeases.map(lease => {
       const expected  = monthRentDue(lease, new Date(Date.UTC(year, month - 1, 1)));
       const collected = lease.rentPayments.reduce((s, p) => s + toNum(p.amount), 0);
@@ -71,6 +73,9 @@ router.get('/monthly', async (req, res, next) => {
         remaining,
         arrearsBalance: toNum(lease.arrearsBalance),
         status: towardMonth <= 0.005 ? 'unpaid' : towardMonth >= expected - 0.005 ? 'paid' : 'partial',
+        // Not due before its due day, due through the grace days, late after them, back rent once the
+        // month has ended (lib/rentDueState.ts).
+        ...rentDueState({ month: key, dueDay: lease.rentDueDay, graceDays: lease.lateFeeGraceDays, today, owed: remaining }),
         payments: lease.rentPayments.map(p => ({
           id: p.id,
           amount: toNum(p.amount),

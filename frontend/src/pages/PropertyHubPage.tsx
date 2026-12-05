@@ -38,6 +38,7 @@ import { PROPERTY_TYPE_LABELS, EXPENSE_CATEGORY_LABELS, DOCUMENT_CATEGORY_LABELS
   RENT_PAYMENT_METHODS, RENT_PAYMENT_METHOD_LABELS, BANK_LINKED_METHODS } from '../types';
 import type { Document as DocType } from '../types';
 import { fmtDate as fmtDateSafe, monthKey, localMonthKey, todayISO, thisMonthISO } from '../lib/date';
+import { addDaysIso } from '../lib/rentDueState';
 import LegalPage from './LegalPage';
 import UnitsTab from '../components/UnitsTab';
 import { usePhone, Section, Row } from '../ios';
@@ -1990,11 +1991,16 @@ function TenantsTab({ propertyId, leases, setLeases, propertyType }: {
                         const dueDate = firstMonth && lease.startDate
                           ? new Date(Number(lease.startDate.slice(0, 4)), Number(lease.startDate.slice(5, 7)) - 1, Number(lease.startDate.slice(8, 10)))
                           : new Date(now.getFullYear(), now.getMonth(), Math.min(dueDay, daysInMonth));
-                        const overdue = now > dueDate;
+                        // Due on the due day, late only after the grace days (lib/rentDueState.ts).
+                        const dueIso = `${dueDate.getFullYear()}-${String(dueDate.getMonth() + 1).padStart(2, '0')}-${String(dueDate.getDate()).padStart(2, '0')}`;
+                        const lateAfter = addDaysIso(dueIso, lease.lateFeeGraceDays ?? 0);
+                        const today = todayISO();
+                        const overdue = today > lateAfter;
+                        const inGrace = !overdue && today >= dueIso;
                         const partial = paidThisPeriod > 0;
                         return (
-                          <p className={`text-xs ${overdue ? 'text-red-400' : 'text-gray-500'}`}>
-                            {money(owed)} {overdue ? `overdue for ${monthName}` : `due ${fmtDateSafe(dueDate.toISOString(), 'MMM d')}`}
+                          <p className={`text-xs ${overdue ? 'text-red-400' : inGrace ? 'text-amber-400' : 'text-gray-500'}`}>
+                            {money(owed)} {overdue ? `overdue for ${monthName}` : inGrace ? (lateAfter === dueIso ? 'due today' : `due · late after ${fmtDateSafe(lateAfter, 'MMM d')}`) : `due ${fmtDateSafe(dueIso, 'MMM d')}`}
                             {firstMonth && <span className="text-gray-500"> · first month, from the {fmtDateSafe(lease.startDate, 'do')}</span>}
                             {feeNote}
                             {partial && <span className="text-gray-500"> · {money(paidThisPeriod)} paid</span>}

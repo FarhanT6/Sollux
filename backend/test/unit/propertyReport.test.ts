@@ -55,3 +55,35 @@ test('comparables and the valuation are kept, and the value is worked out again 
   assert.equal(c.byUnit!.mid, 1_600_000);
   assert.ok(c.byIncome && c.atMarketRents && c.atMarketRents.mid > c.byIncome.mid);
 });
+
+test('changes not on the record: valued by the record and as it is, each worked out from the same sales', async () => {
+  const { checkValue, checkImproved } = await import('../../src/services/propertyReport');
+  const sales = [
+    { address: '1 Sample St', soldOn: '2026-08-01', price: 900_000, sqft: 1_500, units: 1, source: 'https://example.com/a' },
+    { address: '2 Sample St', soldOn: '2026-06-01', price: 960_000, sqft: 1_600, units: 1, source: 'https://example.com/b' },
+    { address: '3 Sample St', soldOn: '2026-04-01', price: 1_000_000, sqft: 1_700, units: 1, source: 'https://example.com/c' },
+  ];
+  const r = cleanResearch({
+    summary: 'A house with a garage made into a studio.',
+    subject: { beds: 3, baths: 2, buildingSqft: 1_400, units: 1 },
+    comps: { sales },
+    valuation: { conclusion: { low: 820_000, high: 880_000 }, marketCapRatePct: { low: 5, high: 5.5 }, marketRentRoll: 3_600, reasoning: 'By the record.' },
+    subjectAsImproved: { beds: 4, baths: 3, buildingSqft: 1_800, units: 2 },
+    valuationImproved: { conclusion: { low: 940_000, high: 1_020_000 }, marketCapRatePct: { low: 5, high: 5.5 }, marketRentRoll: 5_400, reasoning: 'With the studio, unpermitted.' },
+  })!;
+  assert.deepEqual(r.subjectAsImproved, { beds: 4, baths: 3, buildingSqft: 1_800, units: 2 });
+  assert.ok(r.valuationImproved?.conclusion);
+  const facts = {
+    units: [{ sqft: null }, { sqft: null }], occupancy: { units: 2 }, lastTwelveMonths: { rentScheduled: 60_000, noi: 42_000 }, rentRollMonthly: 5_000,
+    asImproved: { changes: 1, sqft: 400, bedrooms: 1, bathrooms: 1, units: 1, cost: 40_000, unpermitted: 1 },
+  } as any;
+  const today = new Date('2026-12-04T12:00:00Z');
+  const byRecord = checkValue(facts, r, today);
+  const asIs = checkImproved(facts, r, today)!;
+  assert.ok(byRecord.bySqft && asIs.bySqft);
+  assert.ok(asIs.bySqft.mid > byRecord.bySqft.mid, 'the added 400 sq ft is in the value as it is');
+  assert.equal(byRecord.byIncome, null, 'today’s rents include the unit not on record, so no income check by the record');
+  assert.ok(asIs.byIncome, 'as it is, its own income counts');
+  // Without changes there is nothing to value apart.
+  assert.equal(checkImproved({ ...facts, asImproved: null }, r, today), null);
+});

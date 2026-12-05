@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { updateRentPayment, deleteRentPayment, rentPaymentToUtilities, getBankAccounts } from '../../api/client';
+import { updateRentPayment, deleteRentPayment, rentPaymentToUtilities, getBankAccounts, getPastDueHistory } from '../../api/client';
 import type { BankAccount, RentPayment, RentPaymentMethod } from '../../types';
 import { RENT_PAYMENT_METHOD_LABELS, BANK_LINKED_METHODS, creditLabel } from '../../types';
 import { fmtDate } from '../../lib/date';
@@ -34,6 +34,16 @@ function DepositedTo({ p }: { p: RentPayment }) {
   return <span className="text-gray-600" title="Edit to say which account it went into">Not recorded</span>;
 }
 
+/** The past due right after a payment: red while something is owed, "paid up" at zero, a credit below it. */
+function PastDueCell({ value, pending }: { value: number | null | undefined; pending: boolean }) {
+  if (pending) return <span className="font-sans text-gray-600" title="Not received yet: it changes nothing until it arrives">—</span>;
+  if (value === undefined) return <span className="text-gray-700">…</span>;
+  if (value === null) return <span className="text-gray-600">—</span>;
+  if (value > 0.005) return <span className="text-red-400">{money(value)}</span>;
+  if (value < -0.005) return <span className="text-sky-300" title="Paid ahead: a credit toward rent not due yet">{money(-value)} credit</span>;
+  return <span className="font-sans text-emerald-500">paid up</span>;
+}
+
 // The owner's bank accounts, loaded once for the account picker.
 let accountsOnce: Promise<BankAccount[]> | null = null;
 const loadAccounts = () => (accountsOnce ??= getBankAccounts().then(a => a.filter(x => x.accountType !== 'CREDIT_CARD')).catch(() => { accountsOnce = null; return []; }));
@@ -46,6 +56,16 @@ export default function RentPaymentTable({ payments, onEdited }: {
   const monthOf = (iso: string) => fmtDate(iso, 'MMM yyyy');
   const day = (iso: string) => fmtDate(iso, 'MMM d, yyyy');
   const [editing, setEditing] = useState<string | null>(null);
+  // What the tenant owed right after each payment, walked back from today's balance
+  // (GET /api/leases/:id/past-due-history). Loaded again whenever the payments change.
+  const leaseId = payments.length && payments.every(p => p.leaseId === payments[0].leaseId) ? payments[0].leaseId : null;
+  const [pastDue, setPastDue] = useState<Record<string, number | null> | null>(null);
+  useEffect(() => {
+    if (!leaseId) { setPastDue(null); return; }
+    let live = true;
+    getPastDueHistory(leaseId).then(r => { if (live) setPastDue(r.byPayment); }).catch(() => { if (live) setPastDue(null); });
+    return () => { live = false; };
+  }, [leaseId, payments]);
   // Newest first by the day paid; two payments the same day show the later
   // month on top (August above July), then the one logged last.
   const rows = [...payments].sort((a, b) =>
@@ -60,6 +80,7 @@ export default function RentPaymentTable({ payments, onEdited }: {
           <th className="text-left pb-1 font-normal">Paid on</th>
           <th className="text-right pb-1 font-normal">Amount</th>
           <th className="text-right pb-1 font-normal">To arrears</th>
+          <th className="text-right pb-1 pl-3 font-normal" title="What the tenant owed right after this payment: all rent due by then (on the due day) less everything paid by then">Past due after</th>
           <th className="text-left pb-1 pl-4 font-normal">Method</th>
           <th className="text-left pb-1 pl-4 font-normal">Deposited to</th>
           <th className="text-left pb-1 pl-4 font-normal">Status</th>
@@ -76,6 +97,7 @@ export default function RentPaymentTable({ payments, onEdited }: {
             <td className="py-1 text-gray-400">{day(p.paidDate)}</td>
             <td className="py-1 text-right text-emerald-500 font-mono">{money(Number(p.amount))}</td>
             <td className="py-1 text-right text-gray-500 font-mono">{p.applyTo === 'HISTORY' ? <span className="font-sans" title="Logged for the record; back rent was left as it is">record only</span> : Number(p.appliedToArrears) > 0 ? money(Number(p.appliedToArrears)) : '—'}</td>
+            <td className="py-1 pl-3 text-right font-mono"><PastDueCell value={pastDue ? pastDue[p.id] : undefined} pending={p.status !== 'RECEIVED'} /></td>
             <td className="py-1 pl-4 text-gray-400">{p.method === 'CREDIT' ? <span className="text-sky-300" title="A credit toward rent — no money received">Credit · {creditLabel(p.creditFor)}</span> : RENT_PAYMENT_METHOD_LABELS[p.method] ?? p.method}</td>
             <td className="py-1 pl-4 max-w-[220px] truncate"><DepositedTo p={p} /></td>
             <td className={`py-1 pl-4 ${p.status === 'RECEIVED' ? 'text-emerald-500' : 'text-amber-500'}`}>{p.status === 'RECEIVED' ? 'received' : 'pending'}</td>
@@ -155,6 +177,7 @@ function PaymentEditRow({ payment: p, onCancel, onSaved }: { payment: RentPaymen
           <option value="HISTORY">Record only</option>
         </select>
       </td>
+      <td />
       <td className="py-1.5 pl-4">
         <select value={f.method} onChange={set('method')} className={`${input} w-28`}>
           {Object.entries(RENT_PAYMENT_METHOD_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -180,7 +203,7 @@ function PaymentEditRow({ payment: p, onCancel, onSaved }: { payment: RentPaymen
     </tr>
     {/* The buttons on their own line: with every column open, a row no longer fits beside them. */}
     <tr style={tint}>
-      <td colSpan={9} className="pb-2 pt-0.5 whitespace-nowrap">
+      <td colSpan={10} className="pb-2 pt-0.5 whitespace-nowrap">
         <button onClick={save} disabled={busy} className="text-amber-400 hover:text-amber-300 disabled:opacity-50">{busy ? 'Saving…' : 'Save'}</button>
         <button onClick={onCancel} disabled={busy} className="text-gray-500 hover:text-gray-300 ml-3">Cancel</button>
         {p.method !== 'CREDIT' && (
