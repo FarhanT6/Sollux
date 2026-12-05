@@ -13,6 +13,8 @@ import { connectorFor } from './connector';
 type Status = { status: 'queued' | 'running' | 'done' | 'failed' | 'choose' | 'cancelled' | 'waiting'; at: string; note?: string | null; progress?: string | null; years?: number; defaults?: number;
   /** Years the lookup added that were not on file before (the rest were updated). */
   added?: number;
+  /** Tax bill PDFs the lookup put on years that had none. */
+  bills?: number;
   /** What the lookup spent on AI. */
   costUsd?: number;
   /** waiting: the property whose lookup has to work first. */
@@ -101,7 +103,7 @@ async function runOne(propertyId: string): Promise<void> {
     return;
   }
   await setStatus(propertyId, r.ok
-    ? { status: 'done', at: new Date().toISOString(), note: r.report?.notes ?? null, years, defaults, added: r.saved?.added ?? 0, costUsd }
+    ? { status: 'done', at: new Date().toISOString(), note: r.report?.notes ?? null, years, defaults, added: r.saved?.added ?? 0, bills: r.billPdfs ?? 0, costUsd }
     : r.candidates?.length
       ? { status: 'choose', at: new Date().toISOString(), note: r.error ?? null, candidates: r.candidates, costUsd }
       : { status: 'failed', at: new Date().toISOString(), note: r.error ?? 'The lookup did not finish.', costUsd });

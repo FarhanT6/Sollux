@@ -752,7 +752,7 @@ export const updateTaxDefault = (id: string, data: Record<string, any>) =>
 export const deleteTaxDefault = (id: string) => api.delete(`/taxes/defaults/${id}`);
 export interface TaxLookupStatus { status: 'queued' | 'running' | 'done' | 'failed' | 'choose' | 'cancelled' | 'waiting'; at: string; note?: string | null; progress?: string | null; years?: number; defaults?: number;
   /** Years new to Sollux (the rest of `years` were updated); what the lookup spent on AI; waiting: the property that goes first. */
-  added?: number; costUsd?: number; firstId?: string; candidates?: { apn: string; situsAddress: string | null; owner: string | null; note: string | null }[] }
+  added?: number; bills?: number; costUsd?: number; firstId?: string; candidates?: { apn: string; situsAddress: string | null; owner: string | null; note: string | null }[] }
 /** anyway: run in Sollux's own browser although the owner's connector is offline (refused with needsConnector otherwise). */
 export const startTaxLookup = (propertyId: string, anyway = false) => api.post('/taxes/lookup', { propertyId, ...(anyway ? { anyway } : {}) }).then(r => r.data);
 /** One property goes first; the rest wait and start only if it works. */

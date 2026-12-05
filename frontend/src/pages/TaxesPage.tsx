@@ -254,7 +254,7 @@ function PropertyTaxTab() {
     if (st.status === 'choose') return <span className="block text-xs text-amber-300">Several possible parcels — open Parcel to pick one</span>;
     const spent = st.costUsd != null ? ` · ${fmtMoney(st.costUsd)} of AI` : '';
     if (st.status === 'failed') return <span className="block text-xs text-red-400 whitespace-normal max-w-md">Lookup failed: {st.note}{spent}</span>;
-    return <span className="block text-xs text-emerald-500">Looked up {fmtDate(st.at)}{st.added ? ` · ${st.added} new year${st.added === 1 ? '' : 's'}` : ''}{spent}</span>;
+    return <span className="block text-xs text-emerald-500">Looked up {fmtDate(st.at)}{st.added ? ` · ${st.added} new year${st.added === 1 ? '' : 's'}` : ''}{st.bills ? ` · ${st.bills} bill PDF${st.bills === 1 ? '' : 's'} saved` : ''}{spent}</span>;
   };
   async function lookupAll(anyway = false) {
     if (!anyway && !confirm(`Look up taxes for your properties on the county sites?\n\nOne property goes first (at most about ${fmtMoney(TAX_LOOKUP_MAX_USD)} of AI). The others start only if it works — at most about ${fmtMoney(TAX_LOOKUP_MAX_USD)} each — and skip the years already in Sollux.`)) return;
