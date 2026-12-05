@@ -83,7 +83,14 @@ export function routeGotTheBill(opts: { since: string | null; got: string | null
  * the agent did not say it checked them — fetched in a sign-in of their own next. A run that failed reached nobody,
  * and is not followed up.
  */
-export function notReachedOf<T extends { id: string; last4: string }>(r: { ok: boolean; filedFor?: Record<string, number>; accountResults?: Record<string, string> }, also: T[]): T[] {
+export function notReachedOf<T extends { id: string; last4: string }>(r: RunSaid & { ok: boolean; filedFor?: Record<string, number> }, also: T[]): T[] {
   if (!r.ok) return [];
-  return also.filter(o => !(r.filedFor?.[o.id] ?? 0) && !['nothing_new', 'downloaded', 'not_listed'].includes((o.last4 ? r.accountResults?.[o.last4] : undefined) ?? ''));
+  return also.filter(o => !(r.filedFor?.[o.id] ?? 0) && !['nothing_new', 'downloaded', 'not_listed'].includes(agentSaid(r, o) ?? ''));
+}
+
+/** What a run's agent said of each account: by id, else (a run from before ids were kept) by last 4. */
+export interface RunSaid { resultsById?: Record<string, string>; accountResults?: Record<string, string> }
+export function agentSaid(r: RunSaid, a: { id: string; last4?: string | null }): string | undefined {
+  if (r.resultsById) return r.resultsById[a.id];
+  return a.last4 ? r.accountResults?.[a.last4] : undefined;
 }

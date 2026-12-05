@@ -38,6 +38,7 @@ export async function laddersFor(userId: string, accountIds?: string[]): Promise
       outcomes: a.fetchOutcomes.map(o => ({ code: o.code as FetchCode, via: o.via, at: o.at })),
       connector, email: { connected: inboxes > 0, billsByEmail: via.filter(v => v === 'email').length },
       uploads: via.filter(v => v === 'upload').length, overdueDays, ownerCode: a.codeFrom === 'OWNER',
+      fetchOff: !a.syncEnabled && (!!a.usernameEnc || isLookupPage(a.loginUrl) || !!a.lookupCustomerId),
     }));
   }
   return out;

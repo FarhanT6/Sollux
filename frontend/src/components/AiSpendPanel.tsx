@@ -309,7 +309,7 @@ function RunLine({ a, workers, queue, onCodeSent }: { a: PortalTestAccount; work
     ? `The worker is busy with ${queue.active.map(j => `${j.account} (${j.kind}${j.since ? `, ${Math.max(1, Math.round((Date.now() - new Date(j.since).getTime()) / 60000))} min so far` : ''})`).join(', ')}${queue.waiting > 1 ? `; ${queue.waiting - 1} other${queue.waiting === 2 ? '' : 's'} waiting` : ''}. Yours goes next.`
     : null;
   const r = a.run;
-  if (!a.syncEnabled) return <p className="text-xs text-amber-400 mt-0.5">Syncing is turned off for this account (marked inactive).</p>;
+  if (!a.syncEnabled) return <p className="text-xs text-amber-400 mt-0.5">Fetching is off for this account — turn it on from its account page.</p>;
   if (!r) return a.lastSyncError && a.lastSyncStatus === 'FAILED' ? <p className="text-xs text-red-400 mt-0.5">{a.lastSyncError}</p> : null;
   const live = r.state === 'queued' || r.state === 'running';
   return (

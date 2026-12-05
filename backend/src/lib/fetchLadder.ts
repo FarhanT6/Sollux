@@ -18,7 +18,7 @@ import type { FetchCode } from './fetchOutcome';
 
 export type Rung = 'COMPUTER' | 'CLOUD' | 'EMAIL' | 'UPLOAD';
 export type StepState = 'works' | 'failing' | 'not-set-up' | 'not-tried';
-export type OwnerAction = 'password' | 'computer' | 'paperless' | 'connect-email' | 'upload' | 'code';
+export type OwnerAction = 'password' | 'computer' | 'paperless' | 'connect-email' | 'upload' | 'code' | 'turn-on';
 
 export const RUNG_LABEL: Record<Rung, string> = { COMPUTER: 'Your computer', CLOUD: 'Sollux’s browser', EMAIL: 'Bill email', UPLOAD: 'You upload it' };
 
@@ -35,6 +35,8 @@ export interface LadderInput {
   overdueDays: number;
   /** Its website asks for a code only the owner can give (utility_accounts.codeFrom OWNER): not fetched at night. */
   ownerCode?: boolean;
+  /** A website login is saved but fetching is turned off for the account: not "no website login". */
+  fetchOff?: boolean;
 }
 export interface Ladder {
   rung: Rung;
@@ -66,6 +68,11 @@ export function ladderFor(i: LadderInput): Ladder {
   const upload = (why: string): Ladder['action'] => ({ kind: 'upload', text: `${why} Upload ${i.provider}'s latest bill (Add) — Sollux could not get it by itself.` });
 
   // Not fetched from the website at all: email, else uploads.
+  // Waste Management read "No website login and no bill emails" with its login saved: fetching was off.
+  if (i.fetchOff) {
+    const why = 'Its website login is saved, but fetching is turned off for this account.';
+    return { rung: emailWorks ? 'EMAIL' : 'UPLOAD', healthy: false, why, action: { kind: 'turn-on', text: `${why} Turn it on (Fetching is off → Turn on, on the account page) and Sollux fetches its bills again.` }, steps };
+  }
   if (!i.fetchable) {
     if (emailWorks) return { rung: 'EMAIL', healthy: true, why: 'Its bills come by email.', action: null, steps };
     if (i.overdueDays > 10) return { rung: 'UPLOAD', healthy: false, why: 'No website login and no bill emails: the bill that is due has not come in.', action: upload(`No website login and no bill emails, and the bill due ${i.overdueDays} days ago has not come in.`), steps };

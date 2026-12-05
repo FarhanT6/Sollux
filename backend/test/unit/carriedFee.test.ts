@@ -171,3 +171,13 @@ test('a ledger saved without its dated payments is known by its transaction tabl
     listed: [{ date: '2026-08-01', amount: 1_800 }, { date: '2026-08-16', amount: -1_200 }, { date: '2026-09-01', amount: 1_000 }, { date: '2026-09-14', amount: -1_200 }] });
   assert.equal(carriedFeeBetween(aug, sep).kind, 'none');
 });
+
+test('a jump far beyond a small bill is not taken for its late fee', () => {
+  // A $9.75 trash bill, then a past due of $75.28 on the next: $65.53 is no late fee on $9.75 — reported, not recorded.
+  const jul = bill('2026-06-01', { total: 9.75 });
+  const aug = bill('2026-07-06', { carried: 75.28, paymentsShown: 0 });
+  assert.equal(carriedFeeBetween(jul, aug).kind, 'unexplained');
+  // A flat fee up to $50 on a small bill still is one (a door-hanger fee).
+  const r = carriedFeeBetween(jul, bill('2026-07-06', { carried: 34.75, paymentsShown: 0 }));
+  assert.equal(r.kind === 'fee' && r.fee, 25);
+});

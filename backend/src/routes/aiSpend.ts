@@ -285,7 +285,7 @@ router.post('/test/portal/:accountId', async (req: Request, res: Response) => {
   if (!a) return res.status(404).json({ error: 'Account not found' });
   // A bill lookup page needs no login (the name on the bill instead).
   if (!a.usernameEnc && !isLookupAccount(a)) return res.status(400).json({ error: 'Add a portal login to this account first.' });
-  if (!a.syncEnabled) return res.status(400).json({ error: 'Syncing is turned off for this account (it is marked inactive). Turn it back on from the account first.' });
+  if (!a.syncEnabled) return res.status(400).json({ error: 'Fetching is turned off for this account. Turn it on from the account page first.' });
   // One run at a time: a second would fight the first over the same login.
   const running = await db.syncJob.findFirst({ where: { utilityAccountId: a.id, status: 'PENDING', createdAt: { gte: new Date(Date.now() - 15 * 60_000) } }, select: { id: true } });
   if (running) return res.status(409).json({ error: 'A fetch is already running for this account.' });

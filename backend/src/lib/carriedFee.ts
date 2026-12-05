@@ -84,6 +84,8 @@ export function carriedFeeBetween(a: BillFacts, b: BillFacts, loggedOnA = 0, pai
   if (b.ownFee > 0.005 && Math.abs(difference - b.ownFee) < 0.05) return { kind: 'none', why: 'listed on the next bill' };
   const fee = r2(difference - loggedOnA);
   if (fee < 0.5) return { kind: 'none', why: difference < -0.5 ? 'a credit or adjustment' : 'no difference' };
-  if (fee > Math.max(0.5 * Math.abs(a.total), 150)) return { kind: 'unexplained', difference, why: 'too large for a fee — a deposit, a correction or a missing bill' };
+  // At most half the bill, or $50 on a small one (a door-hanger fee). The floor was $150: a $65.53 jump into the
+  // past due after a $9.75 trash bill was put on it as a late fee.
+  if (fee > Math.max(0.5 * Math.abs(a.total), 50)) return { kind: 'unexplained', difference, why: 'too large for a fee — a deposit, a correction or a missing bill' };
   return { kind: 'fee', fee, difference };
 }

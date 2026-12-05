@@ -65,3 +65,13 @@ test('accounts a shared sign-in never got to are the ones followed up', async ()
   assert.deepEqual(notReachedOf(r, also).map(o => o.id), ['d', 'e']);
   assert.deepEqual(notReachedOf({ ...r, ok: false }, also), []);
 });
+
+test('what the agent said is read by account id, so two accounts sharing a last 4 keep their own', async () => {
+  const { notReachedOf, agentSaid } = await import('../../src/lib/fetchRoute');
+  const also = [{ id: 'x', last4: '2001' }, { id: 'y', last4: '2001' }];
+  const r = { ok: true, resultsById: { x: 'nothing_new' }, accountResults: { '2001': 'nothing_new' } };
+  assert.equal(agentSaid(r, also[0]), 'nothing_new');
+  assert.deepEqual(notReachedOf(r, also).map(o => o.id), ['y']);
+  // A run from before ids were kept: by last 4.
+  assert.equal(agentSaid({ accountResults: { '1111': 'downloaded' } }, { id: 'q', last4: '1111' }), 'downloaded');
+});

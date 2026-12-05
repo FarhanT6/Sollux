@@ -40,7 +40,7 @@ import { BaseScraperProvider } from './base';
 import { cardIssuerSite, cardStartUrl } from '../lib/cardIssuerSites';
 import { SESSION_ENDED_TEXT, SESSION_ENDED_URL, AUTH_STEP_URL, SITE_ERROR_TEXT } from '../lib/signInPages';
 import { withoutDetours, cycleDaysOf, routeGotTheBill } from '../lib/fetchRoute';
-import { endingsOf, whichAccount, accountLine } from '../lib/siteAccount';
+import { endingsOf, whichAccount, accountLine, withUniqueEndings, CHECK_DIGIT_SITES } from '../lib/siteAccount';
 
 // A run that needs more than this is lost, not nearly done; each step resends
 // the conversation (cached), so the last steps cost the most.
@@ -89,6 +89,8 @@ export interface PortalRun {
   filedList?: { accountId: string; statementDate?: string; amount?: number | null; was?: 'new' | 'updated' | 'on-file' }[];
   /** What the agent reported for each account, by the last 4 of its number (several accounts on one login). */
   accountResults?: Record<string, string>;
+  /** The same, by account id: two accounts on a login can share their last 4 (lib/fetchRoute.ts agentSaid). */
+  resultsById?: Record<string, string>;
   /** The portal's software (lib/portalVendors.ts), where the run went, and the links it took (services/fetchOutcomes.ts). */
   vendor?: PortalVendor | null;
   host?: string | null;
@@ -709,14 +711,17 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   }) : [];
   // The accounts this run fetches for: what it brings back is filed to them (intakeBill).
   // With the ending a site may show instead (SDG&E's picker drops the bill number's last digit) and the address (lib/siteAccount.ts).
-  const forAccounts = [{ id: account.id, ...endingsOf(fullNumber || account.accountNumber), address: account.property?.address ?? '' }, ...others.map(o => ({ id: o.id, ...endingsOf(o.accountNumber), address: o.property.address }))];
+  // Each with an ending long enough to tell it from the others (two Waste Management accounts on one login end 2001).
+  const checkDigit = CHECK_DIGIT_SITES.test(start.hostname);
+  const forAccounts = withUniqueEndings([{ id: account.id, ...endingsOf(fullNumber || account.accountNumber, checkDigit), address: account.property?.address ?? '' }, ...others.map(o => ({ id: o.id, ...endingsOf(o.accountNumber, checkDigit), address: o.property.address }))]);
   // What the agent said of each account, keyed by the account's own last 4 digits — however it named the account
   // (the site's number, "54 3", the address).
+  // By account id; one it names that fits none (or two) is left out rather than given to the wrong one.
   const reportedResults = (list: unknown): [string, string][] => (Array.isArray(list) ? list : []).flatMap((a: { account?: unknown; result?: unknown }): [string, string][] => {
     const hit = whichAccount(a?.account, forAccounts);
-    const key = hit?.last4 ?? String(a?.account ?? '').replace(/\D/g, '').slice(-4);
-    return key ? [[key, String(a?.result ?? '')]] : [];
+    return hit ? [[hit.id, String(a?.result ?? '')]] : [];
   });
+  const byLast4 = (byId: [string, string][]) => Object.fromEntries(byId.flatMap(([id, r]) => { const k = forAccounts.find(f => f.id === id)?.last4; return k ? [[k, r]] : []; }));
   const othersFrom = await Promise.all(others.map(async o => ({ ...o, from: await fetchFrom(o.id, o.statements[0]?.statementDate) })));
   const n = 1 + others.length;
   const maxDownloads = Math.min(MAX_DOWNLOADS * n, 24);
@@ -1230,6 +1235,7 @@ Always end with the finish tool, never with a message. If the page seems gone or
             if (mine && routeGotTheBill({ since, got: mine.statementDate, was: mine.was, cycleDays: cycleDaysOf(dates) })) {
               fastDone = true;
               run.summary = `Replayed the saved route and brought in ${filedWords(mine)} — the bill that was due, with no AI steps.`;
+              run.resultsById = { [account.id]: 'downloaded' };
               if (forAccounts[0].last4) run.accountResults = { [forAccounts[0].last4]: 'downloaded' };
             } else {
               opening = `${opening} Before you were asked, Sollux replayed the saved route and this came down and was saved: ${filedResults.map(filedWords).join('; ')}. Get any other bill dated after ${since ?? 'the last 12 months'} that is not on file yet, or finish if there is none — do not download that one again.`;
@@ -1758,7 +1764,7 @@ Always end with the finish tool, never with a message. If the page seems gone or
               if (i.outcome === 'done' && others.length && !toldAccounts) {
                 const said = new Map<string, string>(reportedResults(i.accounts));
                 const left = forAccounts
-                  .filter(a => !run.filedFor![a.id] && !reviewedFor.has(a.id) && !['nothing_new', 'not_listed'].includes(said.get(a.last4) ?? ''));
+                  .filter(a => !run.filedFor![a.id] && !reviewedFor.has(a.id) && !['nothing_new', 'not_listed'].includes(said.get(a.id) ?? ''));
                 if (left.length) {
                   toldAccounts = true;
                   content = `Not finished: ${left.map(a => accountLine(a)).join('; ')} — ${left.length === 1 ? 'has' : 'have'} not been opened in this run. Switch to ${left.length === 1 ? 'it' : 'each'} (account picker, "switch account", a list of accounts or contracts — by its number, else its service address), open its statements or payment history, and download or save it with account set to its ending as listed. If ${left.length === 1 ? 'it is' : 'one is'} not on this login, finish with that account reported as not_listed; if there is nothing new, as nothing_new.`;
@@ -1768,7 +1774,7 @@ Always end with the finish tool, never with a message. If the page seems gone or
               finished = true;
               run.ok = i.outcome === 'done';
               run.summary = String(i.summary ?? '').slice(0, 500);
-              if (Array.isArray(i.accounts)) run.accountResults = Object.fromEntries(reportedResults(i.accounts));
+              if (Array.isArray(i.accounts)) { const byId = reportedResults(i.accounts); run.resultsById = Object.fromEntries(byId); run.accountResults = byLast4(byId); }
               if (!run.ok) run.error = { bad_login: 'The portal rejected the username or password.', captcha: 'The portal showed a captcha the agent cannot solve — sync this one by email or upload.', no_code: `The portal asked for a verification code or sign-in link and none was found. ${mailNote || 'It may go to your phone.'}${opts.interactive ? '' : ' Press Fetch now to type it yourself.'}`, turned_away: 'turned_away', blocked: 'The agent could not get to the statements.' }[String(i.outcome)] + (run.summary ? ` ${run.summary}` : '');
               break;
             default: content = 'Unknown tool.';

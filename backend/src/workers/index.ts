@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { startHeartbeat } from './heartbeat';
 import { runAutopay } from '../services/rentCollection';
 import '../config/playwrightPath';
-import { handOffActiveJobs } from './scrapeWorker';
+import { handOffActiveJobs, sameLogin } from './scrapeWorker';
 import './insightWorker';
 // The Gmail and Drive-import workers run inside the API (index.ts). Here they
 // only doubled up and cost ~50MB of the worker's 512MB, which Chrome needs.
@@ -107,7 +107,8 @@ setTimeout(() => void (async () => {
   // an HOA ledger's eCheck read as a late fee on every bill; settling again takes those off.
   // v3: ledgers saved before their payments were kept are known by their transaction table, and
   // loan statements are left out.
-  const KEY = 'carried-fees:history-v3';
+  // v4: a difference over half the bill and over $50 is no longer a fee (the floor was $150), so those come off.
+  const KEY = 'carried-fees:history-v4';
   if (await db.appSetting.findUnique({ where: { key: KEY } }).catch(() => null)) return;
   const r = await (await import('../services/carriedFees')).settleAllCarriedFees();
   await db.appSetting.upsert({ where: { key: KEY }, create: { key: KEY, value: JSON.stringify({ ...r, at: new Date().toISOString() }) }, update: { value: JSON.stringify({ ...r, at: new Date().toISOString() }) } });
@@ -420,6 +421,9 @@ setTimeout(async () => {
   try {
     const live = await scrapeQueue.getJobs(['active', 'waiting', 'prioritized', 'delayed', 'paused'], 0, 500);
     const busy = new Set(live.map(j => j.data?.utilityAccountId).filter(Boolean) as string[]);
+    // The accounts riding along in a running sign-in are being fetched too: a deploy at midnight marked three
+    // Waste Management accounts "Interrupted — press Fetch now" while the run that held them was still going.
+    for (const id of [...busy]) for (const o of await sameLogin(id).catch(() => [])) busy.add(o.id);
     const cutoff = new Date(Date.now() - 60_000);
     const stuck = await db.syncJob.findMany({ where: { status: 'PENDING', completedAt: null, startedAt: { not: null, lt: cutoff } }, select: { id: true, utilityAccountId: true } });
     const dead = stuck.filter(j => !busy.has(j.utilityAccountId));
