@@ -190,7 +190,8 @@ async function fillLookup(page: Page, number: string, name: string, customerId: 
   const parts = lookupNumberParts(number);
   const out = { filled: [] as string[], missing: [] as string[], searched: false, captcha: false };
   for (const frame of page.frames()) {
-    if (/challenges\.cloudflare\.com|recaptcha|hcaptcha|turnstile/i.test(frame.url())) { out.captcha = true; continue; }
+    // A check's own frame holds no fields; whether it asks anything of anyone is decided below.
+    if (/challenges\.cloudflare\.com|recaptcha|hcaptcha|turnstile/i.test(frame.url())) continue;
     const fields = await frame.evaluate(`(function () {
       var out = [];
       Array.prototype.slice.call(document.querySelectorAll('input')).forEach(function (el, i) {
@@ -223,7 +224,8 @@ async function fillLookup(page: Page, number: string, name: string, customerId: 
       await frame.locator(`[data-sollux-lookup="${f.i}"]`).fill(value).then(() => out.filled.push(what)).catch(() => out.missing.push(what));
     }
   }
-  if (!out.captcha) out.captcha = await page.locator('iframe[src*="challenges.cloudflare.com"], iframe[src*="recaptcha"], iframe[src*="hcaptcha"], .cf-turnstile, .g-recaptcha').count().then(c => c > 0).catch(() => false);
+  // Only a check a person would see and tick (not Google's invisible reCAPTCHA, which asks nothing).
+  out.captcha = (await visibleChecks(page)).length > 0;
   if (out.filled.includes('account number') && !out.missing.length && !out.captcha) {
     const search = page.locator('button, a, input[type="submit"], input[type="button"]')
       .filter({ hasText: /search invoices|search bills|^\s*search\s*$|find (my )?(bill|account|invoice)|look ?up|view bill/i }).first();
@@ -241,6 +243,59 @@ async function fillLookup(page: Page, number: string, name: string, customerId: 
 const rootOf = (host: string) => host.split('.').slice(-2).join('.');
 
 /** Numbered interactive elements and visible text, with the login scrubbed out. */
+/**
+ * Tick a "Verify you are human" / "I'm not a robot" checkbox (Cloudflare, reCAPTCHA, hCaptcha) the way a
+ * hand would: the box sits in the check's own frame, out of reach of the page's elements, so the mouse goes
+ * to it. False when the page has none. Used by the portal agent and the tax lookup.
+ */
+/**
+ * The human checks on the page a person would actually see and tick. Google's invisible reCAPTCHA (its
+ * frame says size=invisible; a "protected by reCAPTCHA" badge at most) and frames that are hidden or tiny
+ * are left out: they ask nothing of anyone. Counting them told the tax lookup that San Diego's tax search
+ * was behind an "I'm not a robot" box it does not have, and it gave up without pressing Begin Search.
+ */
+export async function visibleChecks(page: Page): Promise<{ frame: Frame; box: { x: number; y: number; width: number; height: number } }[]> {
+  const out: { frame: Frame; box: { x: number; y: number; width: number; height: number } }[] = [];
+  for (const f of page.frames()) {
+    if (!CAPTCHA_FRAME.test(f.url()) || /[?&#]size=invisible\b/i.test(f.url())) continue;
+    const owner = await f.frameElement().catch(() => null);
+    if (!owner || !(await owner.isVisible().catch(() => false))) continue;
+    const box = await owner.boundingBox().catch(() => null);
+    if (!box || box.width < 40 || box.height < 30) continue;
+    out.push({ frame: f, box });
+  }
+  return out;
+}
+
+export async function tickCaptcha(page: Page): Promise<boolean> {
+  const boxes = await visibleChecks(page);
+  if (!boxes.length) return false;
+  for (const { box } of boxes) {
+    // The checkbox sits at the left of the widget; get there the way a hand would.
+    const x = box.x + Math.min(30, box.width / 4), y = box.y + box.height / 2;
+    await page.mouse.move(x - 60 - Math.random() * 30, y + 20 + Math.random() * 10, { steps: 6 });
+    await page.mouse.move(x + Math.random() * 3, y + Math.random() * 3, { steps: 14 });
+    await page.waitForTimeout(150 + Math.random() * 250);
+    await page.mouse.click(x, y);
+  }
+  await page.waitForTimeout(5000);
+  return true;
+}
+
+/**
+ * Whether the page's human check has passed: its answer is filled in (reCAPTCHA's g-recaptcha-response,
+ * hCaptcha's, Cloudflare Turnstile's), or reCAPTCHA's box shows its tick.
+ */
+export async function captchaPassed(page: Page): Promise<boolean> {
+  for (const f of page.frames()) {
+    const filled = await f.evaluate(() => Array.from(document.querySelectorAll<HTMLTextAreaElement | HTMLInputElement>('textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"], input[name="cf-turnstile-response"]'))
+      .some(e => (e.value || '').length > 20)).catch(() => false);
+    if (filled) return true;
+    if (/recaptcha\/(api2|enterprise)\/anchor/.test(f.url()) && await f.locator('#recaptcha-anchor').getAttribute('aria-checked', { timeout: 1000 }).catch(() => null) === 'true') return true;
+  }
+  return false;
+}
+
 export async function describe(page: Page, secrets: string[]): Promise<string> {
   // Every visible frame (sign-in forms often live in an embedded one), each
   // read including the inside of web components (shadow DOM) — a page search
@@ -337,7 +392,7 @@ export async function describe(page: Page, secrets: string[]): Promise<string> {
   setRefFrames(page, refs);
   const main = parts[0] ?? { url: page.url(), title: '', text: '', els: [], inFrame: false };
   const framed = parts.slice(1).filter(f => f.els.length || f.text.trim());
-  const checks = page.frames().filter(f => CAPTCHA_FRAME.test(f.url()));
+  const checks = (await visibleChecks(page)).map(c => c.frame);
   const checkNote = checks.length ? `\n\nSecurity check on this page: ${checks.map(f => /cloudflare/.test(f.url()) ? 'Cloudflare "Verify you are human"' : /hcaptcha/.test(f.url()) ? 'hCaptcha "I am human"' : 'reCAPTCHA "I\'m not a robot"').join(', ')} checkbox — use tick_captcha before submitting.` : '';
   let text = `URL: ${main.url}\nTitle: ${main.title}\n\nVisible text:\n${main.text}\n\nElements:\n${main.els.join('\n')}`;
   for (const f of framed) text += `\n\nEmbedded frame (${f.url.slice(0, 100)}):\n${f.text.slice(0, 600)}\nElements in it:\n${f.els.join('\n')}`;
@@ -1296,21 +1351,10 @@ Always end with the finish tool, never with a message. If the page seems gone or
               break;
             }
             case 'tick_captcha': {
-              const boxes = page.frames().filter(f => CAPTCHA_FRAME.test(f.url()));
-              if (!boxes.length) { content = await after('There is no checkbox check on this page.'); break; }
-              for (const f of boxes) {
-                const owner = await f.frameElement().catch(() => null);
-                const box = owner ? await owner.boundingBox().catch(() => null) : null;
-                if (!box || box.width < 20) continue;
-                // The checkbox sits at the left of the widget; get there the way a hand would.
-                const x = box.x + Math.min(30, box.width / 4), y = box.y + box.height / 2;
-                await page.mouse.move(x - 60 - Math.random() * 30, y + 20 + Math.random() * 10, { steps: 6 });
-                await page.mouse.move(x + Math.random() * 3, y + Math.random() * 3, { steps: 14 });
-                await page.waitForTimeout(150 + Math.random() * 250);
-                await page.mouse.click(x, y);
-              }
-              await page.waitForTimeout(5000);
-              content = await after('Ticked the check. If it passed (no error, or a green tick), carry on; if a picture puzzle or "complete the security check" remains, finish with captcha.');
+              if (!(await tickCaptcha(page))) { content = await after('There is no checkbox check on this page.'); break; }
+              content = await after(await captchaPassed(page)
+                ? 'Ticked the check: it passed. Carry on (press Search / Next / Sign in).'
+                : 'Ticked the check. If it passed (no error, or a green tick), carry on; if a picture puzzle or "complete the security check" remains, finish with captcha.');
               break;
             }
             case 'type_code': {

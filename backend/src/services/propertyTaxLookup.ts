@@ -20,7 +20,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import { Prisma } from '@prisma/client';
 import fs from 'fs';
 import { db } from '../config/db';
-import { describe } from '../scrapers/portalAgent';
+import { describe, tickCaptcha, captchaPassed } from '../scrapers/portalAgent';
 import { refLocator } from '../scrapers/portalRecipe';
 import { launchPortalContext } from '../scrapers/browser';
 import { BaseScraperProvider } from '../scrapers/base';
@@ -41,6 +41,7 @@ const TOOLS: Anthropic.Tool[] = [
   { name: 'press', description: 'Press a key (Enter, Tab, Escape).', input_schema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] } },
   { name: 'goto', description: 'Open a URL (https only).', input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
   { name: 'back', description: 'Go back one page.', input_schema: { type: 'object', properties: {} } },
+  { name: 'tick_captcha', description: 'Tick a visible "I\'m not a robot" / "Verify you are human" checkbox on the page. On the owner\'s computer, if it asks for pictures, the owner is asked to finish it there and this waits for them.', input_schema: { type: 'object', properties: {} } },
   {
     name: 'report',
     description: 'Finish with what the county\'s pages showed. Dates YYYY-MM-DD, amounts as numbers. Leave out anything not shown; never guess. found false when the parcel could not be found or the site would not show it (say why in notes).',
@@ -226,7 +227,7 @@ export async function findParcel(prop: Prop, say: (t: string) => void, cancelled
   const system = `You operate a web browser to find ONE thing: the assessor's parcel number (APN / parcel ID / folio / account number) of a property, by ${by}.${p.county ? ` County: ${p.county}.` : ' The county is not on file: work it out from the city and ZIP, and report it.'}
 Use the county assessor's or property appraiser's parcel / address search, or the county's GIS parcel viewer (search a web search engine for "${p.county ? `${p.county} County` : p.city} ${p.state} assessor parcel search" when you do not know it). Do not look at taxes — that is a separate step.
 ${street ? 'Take the parcel whose situs address has the same house number and street as the property. If several do (units, condos, adjacent lots), list them all in candidates.' : 'List every parcel the owner holds in that area in candidates, with its situs address, acreage or legal description; mark the most likely one as apn only if exactly one fits (vacant land, the right city).'}
-Rules: read only; never sign in, pay or register; ignore paid property-record sites. If a captcha blocks you, try the county's other official search once, then report found false and say why.
+Rules: read only; never sign in, pay or register; ignore paid property-record sites. Human checks: a "protected by reCAPTCHA" badge or a check you cannot see is not a block — fill in the search and press it (Begin Search / Search). Only a visible "I'm not a robot" / "Verify you are human" checkbox is: call tick_captcha, then press the search. Never report a captcha before you have pressed the search; if the search is still refused after that, try the county's other official search once, then report found false and say why.
 Call report_parcel as soon as you have it.`;
   const out = await browse(p.userId, startParcelUrl(p, street), system, PARCEL_TOOL, FIND, say, cancelled);
   run.steps = out.steps; run.costUsd = out.costUsd; run.cloudBecause = out.cloudBecause;
@@ -337,7 +338,7 @@ Goal: find the parcel on the county treasurer-tax collector's (or tax collector'
 3. every direct charge and special assessment on the bill (Mello-Roos / CFD, CDD, lighting, vector control …) with its amount and phone number if shown;
 4. every earlier year the site lists, back to the earliest it shows — open its prior years / tax history / previous bills view and read each one, paid or not — except the years already in Sollux as paid in full (below);
 5. anything left unpaid: on California sites the "defaulted" / "prior year" / "redemption" tab (default number like DEF230000268, default date, amount to redeem and the date it is good through, any five-year installment plan of redemption, the power-to-sell date if shown); on Florida sites the tax certificates (number, holder, interest rate, issue date, redemption amount, any tax deed application).
-Work in this order and report early rather than late: the current bill first, then defaulted / prior years, then values. Rules: read only. Never pay, never start a payment or checkout, never enroll, never sign in, never enter anything but the parcel number. Prefer official county pages and the vendors they link to; ignore paid aggregators and ads. If a captcha blocks you, try the county's other official search once, then report found false and say why.
+Work in this order and report early rather than late: the current bill first, then defaulted / prior years, then values. Rules: read only. Never pay, never start a payment or checkout, never enroll, never sign in, never enter anything but the parcel number. Prefer official county pages and the vendors they link to; ignore paid aggregators and ads. Human checks: a "protected by reCAPTCHA" badge or a check you cannot see is not a block — fill in the search and press it (Begin Search / Search). Only a visible "I'm not a robot" / "Verify you are human" checkbox is: call tick_captcha, then press the search. Never report a captcha before you have pressed the search; if the search is still refused after that, try the county's other official search once, then report found false and say why.
 When done, call report once with the parcel number and everything the pages showed — never estimate a figure the page did not show.
 What Sollux already has for this parcel:
 ${onFile}`;
@@ -382,6 +383,9 @@ async function attachOwnersChrome(userId: string, say: (t: string) => void): Pro
  * cost limit it is made to finish with what it has found, rather than the
  * run failing with nothing.
  */
+/** How long a lookup on the owner's computer waits for them to finish a human check in the window. */
+const OWNER_CHECK_MS = 3 * 60_000;
+
 async function browse(userId: string, start: string, system: string, finishTool: Anthropic.Tool, limits: { ms: number; steps: number; usd: number }, say: (t: string) => void, cancelled: () => Promise<boolean> = async () => false): Promise<{ input: unknown | null; error?: string; steps: number; costUsd: number; url?: string; cloudBecause: string | null }> {
   let steps = 0, costUsd = 0;
   const { remote, cloudBecause } = await attachOwnersChrome(userId, say);
@@ -457,6 +461,21 @@ async function browse(userId: string, start: string, system: string, finishTool:
             case 'select': await refLocator(page, Number(i.ref)).selectOption({ label: String(i.label) }); content = await after('Selected.'); break;
             case 'press': await page.keyboard.press(String(i.key)); content = await after(`Pressed ${i.key}.`); break;
             case 'back': await page.goBack({ waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {}); content = await after('Back.'); break;
+            case 'tick_captcha': {
+              if (!(await tickCaptcha(page))) { content = await after('There is no visible checkbox on this page: press the search.'); break; }
+              if (await captchaPassed(page)) { content = await after('Ticked: it passed. Press the search now.'); break; }
+              if (!remote) { content = await after('Ticked, but it did not pass (a picture check, most likely). In Sollux\'s browser that cannot be done: report found false and say the lookup needs the owner\'s computer connected.'); break; }
+              // The owner's own Chrome: they can finish a picture check in that window. Wait for it.
+              say('Tick "I\'m not a robot" in the Chrome window on your computer — the lookup carries on once it passes');
+              const until = Date.now() + OWNER_CHECK_MS;
+              let passed = false;
+              while (!passed && Date.now() < until && !(await cancelled())) {
+                await page.waitForTimeout(2500);
+                passed = await captchaPassed(page);
+              }
+              content = await after(passed ? 'The owner finished the check: it passed. Press the search now (if the page has not moved on already).' : 'The check was not finished in time: report found false and say the county site asked for a human check.');
+              break;
+            }
             case 'goto': {
               const url = new URL(String(i.url), page.url());
               if (url.protocol !== 'https:') { content = 'Refused: https only.'; break; }
