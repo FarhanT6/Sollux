@@ -38,6 +38,7 @@ import { loadRecipe, saveRecipe, recipeWorked, replay, targetOf, refLocator, set
 import { intakeBill, type ReviewItem } from '../services/documentIntake';
 import { BaseScraperProvider } from './base';
 import { cardIssuerSite, cardStartUrl } from '../lib/cardIssuerSites';
+import { SESSION_ENDED_TEXT, SESSION_ENDED_URL, AUTH_STEP_URL } from '../lib/signInPages';
 
 // A run that needs more than this is lost, not nearly done; each step resends
 // the conversation (cached), so the last steps cost the most.
@@ -45,6 +46,11 @@ const MAX_STEPS = 20;
 // A first visit (no saved route yet) has to find its way: sign-in, account
 // picker, billing, statements. Prescott and Eternal Hills ran out at 20.
 const MAX_STEPS_FIRST = 32;
+// Signed in late (a detour through an error page, a long sign-in): at least this many steps after it to find
+// the statements — Nelnet's run reached its dashboard at step 20 of 32 and ran out there — never past the
+// absolute limit, and the run's cost cap still applies.
+const STEPS_AFTER_SIGN_IN = 16;
+const MAX_STEPS_ABSOLUTE = 48;
 // Stop a run that has cost this much, whatever it is doing (dollars).
 const RUN_MAX_USD = Number(process.env.PORTAL_RUN_MAX_USD) || 0.75;
 const MAX_DOWNLOADS = 6;
@@ -882,6 +888,11 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   // Where the run was once signed in (a reconnect goes back there), and whether the sign-in was kept yet.
   let resumeUrl: string | null = null;
   let keptEarly = false;
+  // The step the run was first signed in at (the steps left are counted from it), the step now, and whether
+  // an ended sign-in has been sent back to the login already this run.
+  let signedInStep: number | null = null;
+  let stepNow = 0;
+  let backFromEnded = false;
   // Whether this run has itself submitted the password: only then can a rejection be this run's.
   let submittedLogin = false;
   // Told once to sign in past a leftover error; a second bad_login is taken as given.
@@ -1005,10 +1016,21 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
     await page.waitForTimeout(800);
     lastPage = await describe(page, secrets);
     if (!signedIn && await looksSignedIn(page, lastPage)) signedIn = true;
-    if (signedIn) {
+    if (signedIn && !AUTH_STEP_URL.test(page.url())) {
       resumeUrl = page.url();
-      // Signed in (after a code, often): kept at once, so a dropped connection does not cost another code.
+      signedInStep ??= stepNow;
+      // Signed in (after a code, often): kept at once, so a dropped connection does not cost another code —
+      // never from a page still part of signing in, which would keep a half-finished sign-in.
       if (!keptEarly) { keptEarly = true; void keepSignIn(); }
+    }
+    // An earlier sign-in that ended or was never finished: back to the login, without spending a step.
+    if (!signedIn && !backFromEnded && (SESSION_ENDED_URL.test(page.url()) || SESSION_ENDED_TEXT.test(lastPage.slice(0, 2500)))) {
+      backFromEnded = true;
+      say('The site ended an earlier sign-in — opening the login again');
+      await page.goto(loginUrl, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+      await page.waitForTimeout(1200);
+      lastPage = await describe(page, secrets);
+      what = `${what} The site then showed that an earlier sign-in had ended or was not finished, so Sollux opened the login page again: sign in from here.`;
     }
     return `${what}\n\n${lastPage}${await tabsNote()}`;
   };
@@ -1082,7 +1104,10 @@ Always end with the finish tool, never with a message. If the page seems gone or
     if (learned) opening = `${opening}\n\n${learned}`;
     const messages: Anthropic.MessageParam[] = [{ role: 'user', content: opening }];
     const stepLimit = (recipe && run.replayed === recipe.steps.length ? MAX_STEPS : MAX_STEPS_FIRST) + (n - 1) * 10;
-    for (let step = 0; step < stepLimit && Date.now() < deadline && !cancelled; step++) {
+    // Room after a late sign-in: at least STEPS_AFTER_SIGN_IN from it, never past the absolute limit.
+    const limit = () => Math.min(MAX_STEPS_ABSOLUTE, Math.max(stepLimit, signedInStep != null ? signedInStep + STEPS_AFTER_SIGN_IN : 0));
+    for (let step = 0; step < limit() && Date.now() < deadline && !cancelled; step++) {
+      stepNow = step;
       if ((run.costUsd ?? 0) >= costCap) { run.error = `Stopped after spending $${(run.costUsd ?? 0).toFixed(2)} without finishing — the portal needs a look.`; break; }
       // Cached: each step resends the run so far, and reads it back at a tenth of the price.
       const res = await meteredCreate(client, 'portal-agent', { ...paramsFor(PRIMARY_MODEL, { maxTokens: 1500, system, messages, cache: true }), tools: lookup ? LOOKUP_TOOLS : TOOLS });
