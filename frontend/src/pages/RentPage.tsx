@@ -10,6 +10,7 @@ import type { RentPayment } from '../types';
 import type {
   BudgetSummary, DelinquencyTenant,
 } from '../types';
+import { fmtDate } from '../lib/date';
 import RentRemindersPanel from '../components/tenant/RentRemindersPanel';
 import LogRentPaymentModal from '../components/tenant/LogRentPaymentModal';
 import ArrearsAsOfDialog from '../components/tenant/ArrearsAsOfDialog';
@@ -150,6 +151,23 @@ function OverviewTab({ budget, onChanged }: { budget: BudgetSummary; onChanged: 
   );
 }
 
+const fmtDay = (iso: string) => fmtDate(iso, 'MMM d');
+
+/**
+ * The month's state in the tiers it is read by (lib/rentDueState.ts): not due before the due day, due
+ * through the grace days, late after them, and once the month has ended its unpaid rent is back rent.
+ */
+function RentStateChip({ row }: { row: import('../types').BudgetRentRow }) {
+  const partial = row.status === 'partial';
+  const [label, cls, title] =
+    row.status === 'paid' ? ['paid', 'bg-emerald-900/40 text-emerald-500', undefined]
+    : row.state === 'not-due' ? [`${partial ? 'partial · ' : ''}due ${fmtDay(row.dueOn!)}`, 'bg-white/5 text-gray-400', 'Not due yet']
+    : row.state === 'due' ? [row.dueOn === row.lateAfter ? `${partial ? 'partial · ' : ''}due today` : `${partial ? 'partial · ' : ''}due · late after ${fmtDay(row.lateAfter!)}`, 'bg-amber-900/50 text-amber-500', 'Due, within the grace days']
+    : row.state === 'late' ? [`${partial ? 'partial · ' : ''}late`, 'bg-red-900/50 text-red-500', `Past the due day${row.lateAfter && row.lateAfter !== row.dueOn ? ' and grace days' : ''} (due ${fmtDay(row.dueOn!)}); it becomes back rent if still unpaid when the month ends`]
+    : [partial ? 'partial' : 'unpaid', partial ? 'bg-amber-900/50 text-amber-500' : 'bg-red-900/50 text-red-500', row.state === 'back-rent' ? 'The month has ended: what is unpaid is in back rent' : undefined];
+  return <span title={title} className={`text-xs px-2 py-0.5 rounded-full whitespace-nowrap ${cls}`}>{label}</span>;
+}
+
 // ─── Rent Collection table ──
 //
 // One row per lease, organized the way it is worked through: search by
@@ -158,9 +176,9 @@ function OverviewTab({ budget, onChanged }: { budget: BudgetSummary; onChanged: 
 // property with each property's subtotals, a group folded with a click.
 // The choices are remembered between visits.
 
-type RentView = 'all' | 'owes' | 'arrears' | 'paid' | 'partial' | 'unpaid';
+type RentView = 'all' | 'owes' | 'late' | 'arrears' | 'paid' | 'partial' | 'unpaid';
 const RENT_VIEWS: { key: RentView; label: string }[] = [
-  { key: 'all', label: 'All' }, { key: 'owes', label: 'Owes this month' }, { key: 'arrears', label: 'Back rent' },
+  { key: 'all', label: 'All' }, { key: 'owes', label: 'Owes this month' }, { key: 'late', label: 'Late' }, { key: 'arrears', label: 'Back rent' },
   { key: 'unpaid', label: 'Unpaid' }, { key: 'partial', label: 'Partial' }, { key: 'paid', label: 'Paid' },
 ];
 type RentSort = 'property' | 'tenant' | 'owed' | 'remaining' | 'arrears';
@@ -206,7 +224,8 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
 
   const owed = (r: typeof rows[number]) => r.remaining + r.arrearsBalance;
   const matchesView = (r: typeof rows[number], v: RentView) =>
-    v === 'all' ? true : v === 'owes' ? r.remaining > 0.005 : v === 'arrears' ? r.arrearsBalance > 0.005 : r.status === v;
+    v === 'all' ? true : v === 'owes' ? r.remaining > 0.005 : v === 'late' ? r.remaining > 0.005 && (r.state === 'late' || r.state === 'back-rent')
+    : v === 'arrears' ? r.arrearsBalance > 0.005 : r.status === v;
   const counts = useMemo(() => Object.fromEntries(RENT_VIEWS.map(v => [v.key, rows.filter(r => matchesView(r, v.key)).length])) as Record<RentView, number>, [rows]);
 
   const sortedRows = useMemo(() => {
@@ -257,19 +276,14 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
         <td className="py-2 text-gray-400">{prefs.group ? row.unit : `${row.unit} · ${row.property}`}</td>
         <td className="py-2 text-right text-gray-300">{fmt(row.expected)}</td>
         <td className="py-2 text-right text-emerald-500">{fmt(row.collected)}</td>
-        <td className="py-2 text-right text-amber-500">{row.remaining > 0 ? fmt(row.remaining) : '—'}</td>
+        <td className={`py-2 text-right ${row.state === 'not-due' ? 'text-gray-400' : 'text-amber-500'}`} title={row.state === 'not-due' && row.dueOn ? `Due ${fmtDay(row.dueOn)}` : undefined}>{row.remaining > 0 ? fmt(row.remaining) : '—'}</td>
         <td className="py-2 text-right">
           <button onClick={() => setArrearsFor(row)} title="Set or correct back rent"
             className={`${row.arrearsBalance > 0 ? 'text-red-500' : 'text-gray-600'} hover:text-amber-400 hover:underline decoration-dotted`}>
             {row.arrearsBalance > 0 ? fmt(row.arrearsBalance) : '—'}
           </button>
         </td>
-        <td className="py-2 pl-3">
-          <span className={`text-xs px-2 py-0.5 rounded-full ${
-            row.status === 'paid' ? 'bg-emerald-900/40 text-emerald-500' : row.status === 'partial' ? 'bg-amber-900/50 text-amber-500' : 'bg-red-900/50 text-red-500'}`}>
-            {row.status}
-          </span>
-        </td>
+        <td className="py-2 pl-3"><RentStateChip row={row} /></td>
         <td className="py-2 text-right">
           {row.status !== 'paid' && <button onClick={() => setLogRent(row)} className="text-xs text-amber-400 hover:text-amber-300">Log payment</button>}
         </td>
@@ -601,6 +615,9 @@ function PaymentHistory({ row, payments, onLog, onEdited }: {
           <button onClick={onLog} className="text-xs text-amber-400 hover:text-amber-300">Log payment</button>
           <button onClick={() => setSettingArrears(true)} className="text-xs text-gray-400 hover:text-amber-400" title="Set back rent from a figure you know, like a 3-day notice's total">Set back rent…</button>
           {settingArrears && <ArrearsAsOfDialog leaseId={row.leaseId} tenant={row.tenant} onClose={() => setSettingArrears(false)} onSaved={onEdited} />}
+          {(row.arrearsBalance > 0 || row.state === 'late') && (
+            <Link to={`/tenants?tab=notices&lease=${row.leaseId}`} className="text-xs text-gray-400 hover:text-amber-400" title="A 3-day notice to pay rent or quit, filled in from this lease">3-day notice…</Link>
+          )}
           {row.tenantId && <Link to={`/tenants/${row.tenantId}`} className="text-xs text-gray-400 hover:text-amber-400">Tenant page →</Link>}
         </div>
       </div>

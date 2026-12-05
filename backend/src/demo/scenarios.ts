@@ -16,7 +16,7 @@ import { linkBilledLoans } from '../services/billedLoans';
 import { recheckStoredStatements } from '../services/textRecheck';
 import { repairNoticesFiledAsBills } from '../services/noticesAsBills';
 import { settleAutopay } from '../services/autopay';
-import { propertyFacts, cleanResearch, checkValue } from '../services/propertyReport';
+import { propertyFacts, cleanResearch, checkValue, checkImproved } from '../services/propertyReport';
 import { encrypt } from '../crypto/encrypt';
 
 const DAY = 86_400_000;
@@ -734,6 +734,12 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
 
   // ── 32. A shut-off notice resolved; the rest already in the portfolio ──────────────────────────
   await db.serviceNotice.create({ data: { userId, utilityAccountId: acct(P.storefront, 'Waste Management').id, kind: 'FINAL_NOTICE', provider: 'Waste Management', noticeDate: addDays(TODAY, -95), amountDemanded: 211.75, summary: 'Final notice before service suspension.', status: 'RESOLVED', resolvedAt: addDays(TODAY, -90), resolvedReason: 'Paid', source: 'email' } });
+  scn('rent-due-tiers', 'Not due yet, due, late, back rent',
+    'Each tenant’s month reads by the lease’s due day and grace days: not due before the due day (“due Dec 15”), due through the grace days (“due · late after Dec 6”), late after them, and back rent only once the month has ended. Seaview C is behind: open its name for the payment history, where Past due after shows what was owed right after each payment.',
+    'Tenants & rent → Rent → Seaview C');
+  scn('three-day-notice', 'A 3-day notice in the owner’s own form',
+    'Seaview C’s notice from last month as the PDF and the Word file in the owner’s form — Times New Roman, the form’s margins, one line per month owed on its due day — and + New notice (or 3-day notice… on a late tenant’s rent row) fills one in from the lease with a live preview of the PDF.',
+    'Tenants & rent → 3-day notices');
   scn('everyday', 'Everyday situations across the portfolio',
     'Net-metering true-up (home SDG&E), escrowed home insurance and Seaview property tax, a premium-financed policy, a payment arrangement, a tenant falling behind with a 3-day notice and an eviction case, Section 8, a commercial NNN tenant, a pending lease, a vacant house in turnover, a property-tax default, insurance claims, code citations, repairs with messages, a project abroad, tax forms.',
     'Throughout');
@@ -742,6 +748,8 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
   // A staged report (the demo is never researched on the web): the exact half from the demo's own records,
   // the researched half invented for the demo, with example sources.
   {
+    // A change the owner made that the county's record does not show: valued both ways.
+    await db.improvement.create({ data: { propertyId: P.storefront.id, description: 'Enclosed the rear patio as a bedroom for Apt 2', category: 'ADDITION', cost: 18_500, completionDate: addDays(TODAY, -400), notOnRecord: true, permitted: false, addedSqft: 240, addedBedrooms: 1 } });
     const facts = await propertyFacts(userId, P.storefront.id);
     const ex = (path: string) => `https://example.com/${path}`;
     const research = cleanResearch({
@@ -760,6 +768,8 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
         ],
       },
       valuation: { bySales: { low: 1180000, high: 1300000 }, bySalesMethod: 'Price per square foot of four nearby mixed-use sales in the last ten months, adjusted for size and age.', byIncome: { low: 1120000, high: 1260000 }, marketCapRatePct: { low: 5.25, high: 5.75 }, marketRentRoll: 8600, conclusion: { low: 1180000, high: 1280000 }, reasoning: 'Sales of similar shop-and-flat buildings nearby put it at about $370–$400 a square foot; its income at market rents and local cap rates for mixed use lands in the same range. The value on file is within it.' },
+      subjectAsImproved: { beds: 5, baths: 3, buildingSqft: 3440, units: 3 },
+      valuationImproved: { bySales: { low: 1240000, high: 1350000 }, bySalesMethod: 'The same four sales at the building’s size with the enclosed patio (3,440 sq ft), adjusted for the added bedroom.', byIncome: { low: 1150000, high: 1290000 }, marketCapRatePct: { low: 5.25, high: 5.75 }, marketRentRoll: 8850, conclusion: { low: 1210000, high: 1310000 }, reasoning: 'With the enclosed patio Apt 2 is a three-bedroom and the building 3,440 sq ft, worth about $30,000 more on price per square foot and the higher rent. It was done without a permit: an appraiser for a lender usually gives unpermitted space little or no value, an insurer may not cover it, and a buyer will discount it. Legalizing it with an as-built permit (plans, inspection, any upgrades the inspector asks for) costs about $6,000–$12,000 and makes the added value count.' },
       site: { zoning: 'C-2 (demo)', zoningMeans: 'Neighbourhood commercial: shops and offices on the ground floor, housing above or behind; 35 ft height, no front setback, one parking space per unit, waived within half a mile of frequent transit.', landUse: 'Mixed use — retail with residential', buildingSqft: 3200, yearBuilt: 1962, notes: 'Rear 2,000 sq ft is asphalt parking with alley access.', sources: [ex('zoning/c-2'), ex('assessor/parcel')] },
       market: { rents: [{ unit: 'Shop (ground floor)', current: 2600, market: { low: 3300, high: 3800 }, source: ex('retail-comps') }, { unit: 'Unit A (2 bed)', current: 2350, market: { low: 2450, high: 2650 }, source: ex('rent-comps') }], value: { low: 1180000, high: 1290000 }, valueSource: ex('sales-comps'), notes: 'Ground-floor retail on this block has leased in 60–90 days in the last year.' },
       opportunities: [
@@ -772,9 +782,9 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       insurance: { reading: 'Cover matches the building; the premium trend is the risk.', actions: ['Shop the renewal 60 days ahead with two brokers.'] },
       dataGaps: ['The shop lease’s end date and terms', 'The building’s square footage by space'],
     })!;
-    await db.propertyReport.create({ data: { propertyId: P.storefront.id, userId, status: 'DONE', model: 'demo', costUsd: 0, startedAt: addDays(TODAY, -2), finishedAt: addDays(TODAY, -2), reportJson: { facts, research, check: checkValue(facts, research, TODAY) } as unknown as Prisma.InputJsonValue } });
+    await db.propertyReport.create({ data: { propertyId: P.storefront.id, userId, status: 'DONE', model: 'demo', costUsd: 0, startedAt: addDays(TODAY, -2), finishedAt: addDays(TODAY, -2), reportJson: { facts, research, check: checkValue(facts, research, TODAY), checkImproved: checkImproved(facts, research, TODAY) } as unknown as Prisma.InputJsonValue } });
     scn('property-report', 'What would make a property earn more',
-      'A report on the mixed-use storefront: what it is worth from four comparable sales and its income (with Sollux’s own math from those sales, and Save as the value), its numbers, its taxes and insurance over time with what comes next, and researched moves — a rear unit on the unused parking, the shop leased at market, a refinance — each with what it adds a year and to the value, its cost and sources. (Staged: the demo is never researched on the web.)',
+      'A report on the mixed-use storefront: what it is worth from four comparable sales and its income (with Sollux’s own math from those sales, and Save as the value) — by the county’s record and, since the owner enclosed a patio as a bedroom without a permit (Changes not on the county’s record), with that change too, its numbers, its taxes and insurance over time with what comes next, and researched moves — a rear unit on the unused parking, the shop leased at market, a refinance — each with what it adds a year and to the value, its cost and sources. (Staged: the demo is never researched on the web.)',
       `${P.storefront.nickname} → Strategy`);
   }
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { rentDueState, dueLabel } from '../../lib/rentDueState';
 import { markLoad } from '../../lib/loadTiming';
 import { useUser } from '@clerk/clerk-react';
 import { Screen, Section, Row, Sheet, BarButton, categoryIcon } from '../../ios';
@@ -124,14 +125,16 @@ export default function OverviewScreen() {
         {unpaid.map(({ l, due, paid }) => {
           const names = (l.leaseTenants ?? []).map(lt => lt.tenant.fullName).join(', ') || 'Tenant';
           const place = [l.unit?.property?.nickname || l.unit?.property?.address, l.unit?.unitLabel].filter(Boolean).join(' · ');
-          const late = new Date().getDate() > (l.rentDueDay ?? 1);
+          // Not due before the due day, due through the grace days, late after them (lib/rentDueState.ts).
+          const tier = rentDueState({ month: todayISO().slice(0, 7), dueDay: l.rentDueDay, graceDays: l.lateFeeGraceDays, today: todayISO(), owed: due - paid });
+          const late = tier.state === 'late' || tier.state === 'back-rent';
           return (
             <Row key={l.id} to={`/portfolio/${l.unit?.property?.id ?? ''}`}
               icon={{ bg: late ? 'var(--ios-red)' : 'var(--ios-orange)', glyph: <span style={{ fontWeight: 600, fontSize: 13 }}>{initials(names)}</span> }}
               title={names} subtitle={place}
               value={<>
                 <span className="strong">{fmtMoney(due - paid)}</span>
-                <span className={`small ${late && paid === 0 ? 'ios-red' : ''}`}>{paid > 0 ? `${money0(paid)} paid` : late ? 'Overdue' : 'Due'}</span>
+                <span className={`small ${late && paid === 0 ? 'ios-red' : ''}`}>{paid > 0 ? `${money0(paid)} paid · ${dueLabel(tier).toLowerCase()}` : late ? 'Overdue' : dueLabel(tier)}</span>
               </>}
             />
           );

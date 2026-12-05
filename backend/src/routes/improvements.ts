@@ -10,12 +10,19 @@ const ImprovementSchema = z.object({
   propertyId: z.string(),
   description: z.string().min(1),
   category: z.string().optional().nullable(),
-  cost: z.number().positive(),
+  // A change noted only because the county's record does not show it may have no cost on file.
+  cost: z.number().min(0),
   contractor: z.string().optional().nullable(),
   startDate: z.string().transform(s => new Date(s)).optional().nullable(),
   completionDate: z.string().transform(s => new Date(s)).optional().nullable(),
   documentUrl: z.string().optional().nullable(),
   notes: z.string().optional().nullable(),
+  notOnRecord: z.boolean().optional(),
+  permitted: z.boolean().optional().nullable(),
+  addedSqft: z.number().int().min(0).max(100_000).optional().nullable(),
+  addedBedrooms: z.number().min(0).max(100).optional().nullable(),
+  addedBathrooms: z.number().min(0).max(100).optional().nullable(),
+  addedUnits: z.number().int().min(0).max(500).optional().nullable(),
 });
 
 router.get('/', async (req, res, next) => {

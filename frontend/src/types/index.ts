@@ -319,6 +319,10 @@ export interface RentNotice {
   signedByAddress?: string;
   createdAt: string;
   lease?: Lease & { unit?: Unit & { property?: Property }; leaseTenants?: LeaseTenant[] };
+  /** What the notice says, as served (GET /api/notices/:id). */
+  content?: import('../api/client').NoticeContent | null;
+  /** The form's own file name, without the extension. */
+  fileName?: string | null;
 }
 
 export interface Expense {
@@ -797,6 +801,14 @@ export interface Improvement {
   completionDate?: string;
   documentUrl?: string;
   notes?: string;
+  /** Not on the county's record (the assessor does not show it): the property report values it both ways. */
+  notOnRecord?: boolean;
+  /** Done with a permit, without one, or not known (null). */
+  permitted?: boolean | null;
+  addedSqft?: number | null;
+  addedBedrooms?: number | null;
+  addedBathrooms?: number | null;
+  addedUnits?: number | null;
   property?: Pick<Property, 'id' | 'address' | 'nickname'>;
 }
 
@@ -1361,6 +1373,11 @@ export interface BudgetRentRow {
   remaining: number;
   arrearsBalance: number;
   status: 'paid' | 'partial' | 'unpaid';
+  /** Where the month stands today (lib/rentDueState.ts): not due before the due day, due through the
+   *  grace days, late after them, back rent once the month has ended. */
+  state?: import('../lib/rentDueState').DueState;
+  dueOn?: string;
+  lateAfter?: string;
 }
 
 export interface BudgetMortgageRow {

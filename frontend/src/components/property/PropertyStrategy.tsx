@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getPropertyFacts, getPropertyReport, startPropertyReport, updateProperty, type PropertyFacts, type PropertyReportRun, type PropertyResearch, type MoneyRange, type PropertyOpportunity, type CompsCheck, type ValueSpan } from '../../api/client';
+import { getPropertyFacts, getPropertyReport, startPropertyReport, updateProperty, getImprovements, createImprovement, updateImprovement, type PropertyFacts, type PropertyReportRun, type PropertyResearch, type MoneyRange, type PropertyOpportunity, type CompsCheck, type ValueSpan, type PropertyValuation } from '../../api/client';
 import { toast } from '../../lib/toast';
 import { describeApiError } from '../../lib/apiError';
 import { fmtMoney } from '../../lib/money';
 import { fmtDate, todayISO } from '../../lib/date';
+import type { Improvement } from '../../types';
 
 const whole = (n: number | null | undefined) => (n == null ? '—' : fmtMoney(Math.round(n)).replace(/\.00$/, ''));
 const range = (r: MoneyRange | null | undefined) => (!r ? '—' : r.low === r.high ? whole(r.low) : `${whole(r.low)}–${whole(r.high)}`);
@@ -77,7 +78,42 @@ const mid = (r: MoneyRange | null | undefined) => (r ? Math.round((r.low + r.hig
  * income, and the same worked out in code from those comparables (backend lib/compsValue.ts) — with Save to
  * make it the property's value on file (equity, cap rate, the tax appeal check all read it).
  */
-function Value({ propertyId, r, check, f, onSaved }: { propertyId: string; r: PropertyResearch; check: CompsCheck | null; f: PropertyFacts | null; onSaved: () => void }) {
+/** "4 bed · 3 bath · 3,200 sq ft · 3 units · built 1962" for a subject as described. */
+function describe(s: { beds?: number | null; baths?: number | null; buildingSqft?: number | null; lotSqft?: number | null; units?: number | null; yearBuilt?: number | null } | null | undefined): string[] {
+  if (!s) return [];
+  const out: string[] = [];
+  if (s.beds != null) out.push(`${s.beds} bed`);
+  if (s.baths != null) out.push(`${s.baths} bath`);
+  if (s.buildingSqft) out.push(`${s.buildingSqft.toLocaleString()} sq ft`);
+  if (s.lotSqft) out.push(`${s.lotSqft.toLocaleString()} sq ft lot`);
+  if (s.units) out.push(`${s.units} unit${s.units === 1 ? '' : 's'}`);
+  if (s.yearBuilt) out.push(`built ${s.yearBuilt}`);
+  return out;
+}
+
+/** One way of valuing the property — by the record, or with the owner's changes — with Save as the value. */
+function ValueSide({ title, sub, v, check, rentNow, saving, onSave }: {
+  title: string; sub: string; v: PropertyValuation | null | undefined; check: CompsCheck | null | undefined; rentNow: number | null | undefined;
+  saving: boolean; onSave: (value: number, how: string) => void;
+}) {
+  const value = mid(v?.conclusion ?? null);
+  return (
+    <div className="rounded-lg p-3" style={{ border: '1px solid rgba(255,255,255,0.07)' }}>
+      <p className="text-xs text-gray-300 font-medium">{title}</p>
+      {sub && <p className="text-[11px] text-gray-500 mt-0.5">{sub}</p>}
+      <p className="text-lg text-white font-semibold mt-2">{range(v?.conclusion)}</p>
+      <div className="grid grid-cols-3 gap-3 mt-2">
+        <Stat label="By sales" value={range(v?.bySales)} hint={check?.bySqft ? `Sollux: ${span(check.bySqft)}` : undefined} />
+        <Stat label="By income" value={range(v?.byIncome)} hint={v?.marketCapRatePct ? `${v.marketCapRatePct.low}–${v.marketCapRatePct.high}% cap` : undefined} />
+        <Stat label="At market rents" value={span(check?.atMarketRents)} hint={v?.marketRentRoll ? `${whole(v.marketRentRoll)}/mo vs ${whole(rentNow)} now` : undefined} />
+      </div>
+      {value != null && <button onClick={() => onSave(value, `${title}: ${range(v?.conclusion)}`)} disabled={saving} className="btn text-xs mt-3 disabled:opacity-40">{saving ? 'Saving…' : `Save ${whole(value)} as the value`}</button>}
+      {v?.reasoning && <p className="text-xs text-gray-400 mt-3 whitespace-pre-line">{v.reasoning}</p>}
+    </div>
+  );
+}
+
+function Value({ propertyId, r, check, checkImproved, f, onSaved }: { propertyId: string; r: PropertyResearch; check: CompsCheck | null; checkImproved: CompsCheck | null; f: PropertyFacts | null; onSaved: () => void }) {
   const [saving, setSaving] = useState(false);
   const v = r.valuation;
   const sales = r.comps?.sales ?? [];
@@ -86,41 +122,53 @@ function Value({ propertyId, r, check, f, onSaved }: { propertyId: string; r: Pr
   const s = r.subject;
   const value = mid(v?.conclusion ?? null);
   const onFile = f?.property.estimatedValue ?? null;
-  async function save() {
-    if (value == null) return;
+  async function save(amount: number | null, how: string) {
+    if (amount == null) return;
     setSaving(true);
     try {
-      await updateProperty(propertyId, { estimatedValue: value, valuationDate: todayISO(), valuationNotes: `From ${sales.length} comparable sale${sales.length === 1 ? '' : 's'} and its income (Strategy report): ${range(v?.conclusion)}` } as any);
-      toast(`Saved ${whole(value)} as the property’s value.`);
+      await updateProperty(propertyId, { estimatedValue: amount, valuationDate: todayISO(), valuationNotes: `From ${sales.length} comparable sale${sales.length === 1 ? '' : 's'} and its income (Strategy report). ${how}` } as any);
+      toast(`Saved ${whole(amount)} as the property’s value.`);
       onSaved();
     } catch (e) { toast(describeApiError(e, 'Could not save the value.'), 'error'); }
     finally { setSaving(false); }
   }
-  const facts: string[] = [];
-  if (s?.beds != null) facts.push(`${s.beds} bed`);
-  if (s?.baths != null) facts.push(`${s.baths} bath`);
-  if (s?.buildingSqft) facts.push(`${s.buildingSqft.toLocaleString()} sq ft`);
-  if (s?.lotSqft) facts.push(`${s.lotSqft.toLocaleString()} sq ft lot`);
-  if (s?.units) facts.push(`${s.units} unit${s.units === 1 ? '' : 's'}`);
-  if (s?.yearBuilt) facts.push(`built ${s.yearBuilt}`);
+  const facts = describe(s);
   if (s?.lastSale) facts.push(`last sold ${s.lastSale.date ? fmtDate(s.lastSale.date, 'MMM yyyy') : ''} for ${whole(s.lastSale.price)}`.replace('sold  for', 'sold for'));
+  // Changes the county's record does not show: the property valued both ways.
+  const improved = r.valuationImproved ?? null;
+  const changes = f?.asImproved ?? null;
   return (
     <Card title="What it’s worth — from comparable sales and its income" sub="Recent sales and rentals nearby, the research’s valuation, and the same worked out by Sollux from those sales.">
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        <Stat label="Concluded value" value={range(v?.conclusion)} hint={onFile != null ? `${whole(onFile)} on file` : 'none on file'} />
-        <Stat label="By comparable sales" value={range(v?.bySales)} hint={check?.bySqft ? `Sollux: ${span(check.bySqft)}` : undefined} />
-        <Stat label="By income" value={range(v?.byIncome)} hint={v?.marketCapRatePct ? `at ${v.marketCapRatePct.low}–${v.marketCapRatePct.high}% cap rates` : undefined} />
-        <Stat label="At market rents" value={span(check?.atMarketRents)} hint={v?.marketRentRoll ? `${whole(v.marketRentRoll)}/mo at market vs ${whole(f?.rentRollMonthly)} now` : undefined} />
-      </div>
-      {value != null && (
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <button onClick={() => void save()} disabled={saving} className="btn text-xs disabled:opacity-40">{saving ? 'Saving…' : `Save ${whole(value)} as this property’s value`}</button>
-          <span className="text-[11px] text-gray-500">Equity, the cap rate and the tax-appeal check read the value on file.</span>
-        </div>
+      {improved ? (
+        <>
+          <p className="text-[11px] text-gray-500 mb-2">{onFile != null ? `${whole(onFile)} on file.` : 'No value on file.'} Your changes not on the county’s record are valued apart, so you can see what the record supports and what the property is worth as it is.</p>
+          <div className="grid md:grid-cols-2 gap-3">
+            <ValueSide title="By the county’s record" sub={describe(s).join(' · ')} v={v} check={check} rentNow={f?.rentRollMonthly} saving={saving} onSave={(x, how) => void save(x, how)} />
+            <ValueSide title="With your changes" sub={[describe(r.subjectAsImproved).join(' · '), changes ? `${changes.changes} change${changes.changes === 1 ? '' : 's'} not on record${changes.unpermitted ? `, ${changes.unpermitted} without a permit` : ''}` : ''].filter(Boolean).join(' — ')}
+              v={improved} check={checkImproved} rentNow={f?.rentRollMonthly} saving={saving} onSave={(x, how) => void save(x, how)} />
+          </div>
+          {facts.length > 0 && <p className="text-xs text-gray-400 mt-3">On the record: {facts.join(' · ')}</p>}
+          {s && <Sources urls={s.sources} />}
+        </>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <Stat label="Concluded value" value={range(v?.conclusion)} hint={onFile != null ? `${whole(onFile)} on file` : 'none on file'} />
+            <Stat label="By comparable sales" value={range(v?.bySales)} hint={check?.bySqft ? `Sollux: ${span(check.bySqft)}` : undefined} />
+            <Stat label="By income" value={range(v?.byIncome)} hint={v?.marketCapRatePct ? `at ${v.marketCapRatePct.low}–${v.marketCapRatePct.high}% cap rates` : undefined} />
+            <Stat label="At market rents" value={span(check?.atMarketRents)} hint={v?.marketRentRoll ? `${whole(v.marketRentRoll)}/mo at market vs ${whole(f?.rentRollMonthly)} now` : undefined} />
+          </div>
+          {value != null && (
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <button onClick={() => void save(value, range(v?.conclusion))} disabled={saving} className="btn text-xs disabled:opacity-40">{saving ? 'Saving…' : `Save ${whole(value)} as this property’s value`}</button>
+              <span className="text-[11px] text-gray-500">Equity, the cap rate and the tax-appeal check read the value on file.</span>
+            </div>
+          )}
+          {facts.length > 0 && <p className="text-xs text-gray-400 mt-3">This property: {facts.join(' · ')}</p>}
+          {s && <Sources urls={s.sources} />}
+          {v?.reasoning && <p className="text-xs text-gray-300 mt-3 whitespace-pre-line">{v.reasoning}</p>}
+        </>
       )}
-      {facts.length > 0 && <p className="text-xs text-gray-400 mt-3">This property: {facts.join(' · ')}</p>}
-      {s && <Sources urls={s.sources} />}
-      {v?.reasoning && <p className="text-xs text-gray-300 mt-3 whitespace-pre-line">{v.reasoning}</p>}
       {check && (check.perSqft || check.perUnit || check.byIncome) && (
         <div className="mt-3 text-xs text-gray-400 space-y-0.5">
           <p className="text-gray-300">Sollux’s math from these comparables:</p>
@@ -276,6 +324,104 @@ function Insurance({ f, r }: { f: PropertyFacts; r: PropertyResearch | null }) {
  * insurance from the owner's records at once, and on request a researched report of what would make it
  * earn more — zoning, uses, rents, expansion, financing — each move priced, with its sources.
  */
+/**
+ * Changes the owner made that the county's record does not show — a converted garage, an enclosed patio,
+ * an added bathroom or unit, with or without a permit. Marked here (on the property's improvements), the
+ * research values the property twice: as the record describes it, and as it is with these changes.
+ */
+function ChangesNotOnRecord({ propertyId, reported, onChanged }: { propertyId: string; reported: number | null; onChanged: () => void }) {
+  const [items, setItems] = useState<Improvement[] | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState({ description: '', done: '', cost: '', sqft: '', beds: '', baths: '', units: '', permitted: '' });
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => { getImprovements({ propertyId }).then(setItems).catch(() => setItems([])); }, [propertyId]);
+  useEffect(load, [load]);
+  const n = (v: string) => (v.trim() === '' ? null : Number(v));
+  const permittedOf = (v: string) => (v === 'yes' ? true : v === 'no' ? false : null);
+  async function patch(id: string, data: Partial<Improvement>) {
+    setItems(xs => xs?.map(x => (x.id === id ? { ...x, ...data } : x)) ?? xs);
+    try { await updateImprovement(id, data); onChanged(); } catch (e) { toast(describeApiError(e, 'Could not save that change.'), 'error'); load(); }
+  }
+  async function add() {
+    if (!form.description.trim()) return;
+    setBusy(true);
+    try {
+      await createImprovement({
+        propertyId, description: form.description.trim(), cost: n(form.cost) ?? 0, completionDate: form.done || undefined, notOnRecord: true,
+        addedSqft: n(form.sqft), addedBedrooms: n(form.beds), addedBathrooms: n(form.baths), addedUnits: n(form.units), permitted: permittedOf(form.permitted),
+      } as Partial<Improvement>);
+      setForm({ description: '', done: '', cost: '', sqft: '', beds: '', baths: '', units: '', permitted: '' });
+      setAdding(false); load(); onChanged();
+    } catch (e) { toast(describeApiError(e, 'Could not add that change.'), 'error'); }
+    finally { setBusy(false); }
+  }
+  if (!items) return null;
+  const off = items.filter(i => i.notOnRecord);
+  const stale = reported != null && reported !== off.length;
+  const small = 'input-dark text-xs py-1 px-1.5';
+  return (
+    <Card title="Changes not on the county’s record" sub="Work you did that the assessor’s record doesn’t show — a converted garage, an enclosed patio, an added bath or unit, permitted or not. With any marked here, the research values the property twice: by the record, and as it is with your changes.">
+      {off.length === 0 && !adding && <p className="text-xs text-gray-500">None marked: the property is valued as the county’s record describes it.</p>}
+      {items.length > 0 && (
+        <div className="space-y-2">
+          {items.map(i => (
+            <div key={i.id} className={`text-xs rounded-lg px-3 py-2 ${i.notOnRecord ? '' : 'opacity-70'}`} style={{ border: '1px solid rgba(255,255,255,0.06)' }}>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <label className="flex items-center gap-1.5 cursor-pointer text-gray-300">
+                  <input type="checkbox" checked={!!i.notOnRecord} onChange={e => void patch(i.id, { notOnRecord: e.target.checked })} />
+                  <span className="text-white">{i.description}</span>
+                </label>
+                <span className="text-gray-500">{i.completionDate ? fmtDate(i.completionDate, 'MMM yyyy') : ''}{Number(i.cost) > 0 ? ` · ${whole(Number(i.cost))}` : ''}</span>
+                {!i.notOnRecord && <span className="text-gray-600">on the record (or not a change to the building)</span>}
+              </div>
+              {i.notOnRecord && (
+                <div className="flex flex-wrap items-center gap-2 mt-2 text-gray-400">
+                  <span>Added</span>
+                  <label className="flex items-center gap-1"><input type="number" min={0} defaultValue={i.addedSqft ?? ''} onBlur={e => void patch(i.id, { addedSqft: n(e.target.value) })} className={`${small} w-20`} />sq ft</label>
+                  <label className="flex items-center gap-1"><input type="number" min={0} step="1" defaultValue={i.addedBedrooms ?? ''} onBlur={e => void patch(i.id, { addedBedrooms: n(e.target.value) })} className={`${small} w-14`} />bed</label>
+                  <label className="flex items-center gap-1"><input type="number" min={0} step="0.5" defaultValue={i.addedBathrooms ?? ''} onBlur={e => void patch(i.id, { addedBathrooms: n(e.target.value) })} className={`${small} w-14`} />bath</label>
+                  <label className="flex items-center gap-1"><input type="number" min={0} step="1" defaultValue={i.addedUnits ?? ''} onBlur={e => void patch(i.id, { addedUnits: n(e.target.value) })} className={`${small} w-14`} />unit</label>
+                  <select value={i.permitted === true ? 'yes' : i.permitted === false ? 'no' : ''} onChange={e => void patch(i.id, { permitted: permittedOf(e.target.value) })} className={small}>
+                    <option value="">Permit: not sure</option>
+                    <option value="yes">Permitted</option>
+                    <option value="no">No permit</option>
+                  </select>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {adding ? (
+        <div className="mt-3 grid sm:grid-cols-2 gap-2 text-xs">
+          <input value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} className="input-dark text-xs sm:col-span-2" placeholder="What you changed — e.g. converted the garage to a studio" />
+          <input type="date" value={form.done} onChange={e => setForm(f => ({ ...f, done: e.target.value }))} className="input-dark text-xs" title="When it was finished" />
+          <input type="number" min={0} value={form.cost} onChange={e => setForm(f => ({ ...f, cost: e.target.value }))} className="input-dark text-xs" placeholder="What it cost (optional)" />
+          <div className="flex flex-wrap items-center gap-2 sm:col-span-2 text-gray-400">
+            <span>Added</span>
+            <label className="flex items-center gap-1"><input type="number" min={0} value={form.sqft} onChange={e => setForm(f => ({ ...f, sqft: e.target.value }))} className={`${small} w-20`} />sq ft</label>
+            <label className="flex items-center gap-1"><input type="number" min={0} value={form.beds} onChange={e => setForm(f => ({ ...f, beds: e.target.value }))} className={`${small} w-14`} />bed</label>
+            <label className="flex items-center gap-1"><input type="number" min={0} step="0.5" value={form.baths} onChange={e => setForm(f => ({ ...f, baths: e.target.value }))} className={`${small} w-14`} />bath</label>
+            <label className="flex items-center gap-1"><input type="number" min={0} value={form.units} onChange={e => setForm(f => ({ ...f, units: e.target.value }))} className={`${small} w-14`} />unit</label>
+            <select value={form.permitted} onChange={e => setForm(f => ({ ...f, permitted: e.target.value }))} className={small}>
+              <option value="">Permit: not sure</option>
+              <option value="yes">Permitted</option>
+              <option value="no">No permit</option>
+            </select>
+          </div>
+          <div className="flex gap-2 sm:col-span-2">
+            <button onClick={() => void add()} disabled={busy || !form.description.trim()} className="btn text-xs disabled:opacity-40">{busy ? 'Adding…' : 'Add'}</button>
+            <button onClick={() => setAdding(false)} className="text-xs text-gray-500 hover:text-gray-300">Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <button onClick={() => setAdding(true)} className="text-xs text-amber-400 hover:text-amber-300 mt-3">+ Add a change not on the record</button>
+      )}
+      {stale && <p className="text-xs text-amber-400 mt-3">These changed since the last research: Research again to value the property {off.length ? 'both ways' : 'by the record'}.</p>}
+    </Card>
+  );
+}
+
 export default function PropertyStrategy({ propertyId }: { propertyId: string }) {
   const [facts, setFacts] = useState<PropertyFacts | null>(null);
   const [run, setRun] = useState<{ latest: PropertyReportRun | null; lastDone: PropertyReportRun | null } | null>(null);
@@ -306,6 +452,7 @@ export default function PropertyStrategy({ propertyId }: { propertyId: string })
   const shown = run?.latest?.status === 'DONE' ? run.latest : run?.lastDone ?? (run?.latest?.report?.research ? run.latest : null);
   const research = shown?.report?.research ?? null;
   const check = shown?.report?.check ?? null;
+  const checkImproved = shown?.report?.checkImproved ?? null;
   const f = facts ?? run?.latest?.report?.facts ?? null;
   const best = research?.opportunities ?? [];
   const topYear = best.reduce((t, o) => t + (o.annualGain ? (o.annualGain.low + o.annualGain.high) / 2 : 0), 0);
@@ -340,7 +487,9 @@ export default function PropertyStrategy({ propertyId }: { propertyId: string })
         )}
       </section>
 
-      {research && <Value propertyId={propertyId} r={research} check={check} f={f} onSaved={() => { getPropertyFacts(propertyId).then(setFacts).catch(() => {}); }} />}
+      <ChangesNotOnRecord propertyId={propertyId} reported={shown?.report?.facts?.asImproved?.changes ?? (shown ? 0 : null)} onChanged={() => { getPropertyFacts(propertyId).then(setFacts).catch(() => {}); }} />
+
+      {research && <Value propertyId={propertyId} r={research} check={check} checkImproved={checkImproved} f={f} onSaved={() => { getPropertyFacts(propertyId).then(setFacts).catch(() => {}); }} />}
 
       {best.length > 0 && (
         <Card title="Opportunities, most valuable first" sub="Each with what it adds a year, what it adds to the value, what it costs, and how sure the research is.">

@@ -49,6 +49,10 @@ const PayableTo = z.object({
   phone: z.string().trim().max(40).default(''),
   email: z.string().trim().max(120).default(''),
   address: z.string().trim().min(1).max(240),
+  /** When rent can be paid in person, as the notice prints it. */
+  hours: z.string().trim().max(200).optional(),
+  /** Who signs the notices (the person authorized to give notice). */
+  signer: z.string().trim().max(120).optional(),
 });
 router.get('/payable-to', async (req, res, next) => {
   try {

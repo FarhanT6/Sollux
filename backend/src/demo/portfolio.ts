@@ -280,7 +280,23 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
   await db.scheduledRentIncrease.create({ data: { leaseId: heron.id, effectiveDate: D(y + 1, 6, 1), percent: 3.5, note: 'Renewal increase in the lease' } });
   await db.leaseUtilityCharge.createMany({ data: [{ leaseId: cafe.id, category: 'WATER', amount: 85, note: 'Water/sewer share (NNN)' }, { leaseId: cafe.id, category: 'TRASH', amount: 65, note: 'Trash share (NNN)' }] });
   await db.leasePaymentAlias.create({ data: { leaseId: seaA.id, name: `${seaA.tenants[0]!.fullName.split(' ')[0]![0]}. ${seaA.tenants[0]!.fullName.split(' ')[1]}`, note: 'How the bank shows their Zelle' } });
-  await db.rentNotice.create({ data: { leaseId: seaC.id, noticeDate: addDays(TODAY, -34), lineItems: [{ label: 'Rent owed', amount: seaC.arrears - 2_700 }] as unknown as Prisma.InputJsonValue, totalDue: Math.max(0, seaC.arrears - 2_700), signedByName: 'Alex Morgan', signedByPhone: '(555) 010-2200' } });
+  // A 3-day notice as served, in the owner's form: the back rent by month on its due day, oldest month in part.
+  {
+    const owed = Math.max(0, seaC.arrears - 2_700);
+    const served = addDays(TODAY, -34);
+    const lines: { amount: number; dueDate: string }[] = [];
+    for (let i = 1, left = owed; left > 0.005 && i <= 12; i++) {
+      const amount = Math.min(2_700, left);
+      lines.unshift({ amount, dueDate: ymd(addMonths(firstOf(served), -i + 1)) });
+      left -= amount;
+    }
+    const payable = { name: 'Alex Morgan', phone: '(555) 010-2200', address: '400 Harbor View Dr, Oceanside, CA 92054', email: 'rent@example.com', hours: 'Monday through Friday from 9:00 AM - 5:00 PM' };
+    await db.rentNotice.create({ data: {
+      leaseId: seaC.id, noticeDate: served, lineItems: lines as unknown as Prisma.InputJsonValue, totalDue: owed, signedByName: 'Alex Morgan', signedByPhone: payable.phone,
+      detailsJson: { to: seaC.tenants.map(t => t.fullName).join(', '), premises: '2418 Driftwood Ct, Unit C, Oceanside, CA 92056, San Diego County', payable } as unknown as Prisma.InputJsonValue,
+    } });
+    await db.user.update({ where: { id: userId }, data: { rentPayableToJson: { ...payable, signer: 'Alex Morgan' } } });
+  }
   bump('rentNotices');
   await db.lease.update({ where: { id: seaA.id }, data: { nextIncreaseDate: D(y + 1, 8, 1), nextIncreasePercent: 3 } });
 
