@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import CodeFromSelect from './utility/CodeFromSelect';
 import PortalLogin from './utility/PortalLogin';
 import { getAiSpend, setAiBudget, getAiTest, startAiTest, getPortalTests, testPortal, cancelFetch, type AiSpend, type AiTestState, type PortalTestAccount, type WorkerStatus, type QueueSnapshot, fillLookupFromBills } from '../api/client';
 import { fmtMoney } from '../lib/money';
@@ -191,6 +192,7 @@ export default function AiSpendPanel() {
                       {a.recipe ? `Recipe saved · replayed ${a.recipe.successes}×${a.recipe.failures ? `, broke ${a.recipe.failures}×` : ''}` : shared ? 'No recipe for this account yet (may use the provider\'s)' : 'No recipe yet — the first fetch records one'}
                       {a.lastAgentRunAt ? ` · last run ${fmtMoment(a.lastAgentRunAt)}` : ''}
                       {a.lastSyncStatus ? ` · ${a.lastSyncStatus.toLowerCase()}` : ''}
+                      {a.hasCredentials && <>{' · '}<CodeFromSelect accountId={a.id} codeFrom={a.codeFrom} setBy={a.codeFromSetBy} onChanged={() => void getPortalTests().then(setPortal)} /></>}
                     </p>
                     <RunLine a={a} workers={portal.workers} queue={portal.queue} onCodeSent={() => void getPortalTests().then(setPortal)} />
                   </div>

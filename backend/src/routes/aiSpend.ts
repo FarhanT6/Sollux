@@ -351,7 +351,7 @@ router.post('/fetch-month/fetch', async (req: Request, res: Response, next) => {
 router.get('/test/portal', async (req: Request, res: Response) => {
   const accounts = await db.utilityAccount.findMany({
     where: { property: { userId: req.dbUserId! } },
-    select: { id: true, providerName: true, providerSlug: true, category: true, escrowLoanId: true, usernameEnc: true, lookupName: true, lookupCustomerId: true, propertyId: true, accountNumber: true, loginUrl: true, lastSyncStatus: true, lastSyncError: true, lastAgentRunAt: true, syncEnabled: true, mfaPrompt: true, mfaRequestedAt: true, property: { select: { nickname: true, address: true } } },
+    select: { id: true, providerName: true, providerSlug: true, category: true, escrowLoanId: true, usernameEnc: true, lookupName: true, lookupCustomerId: true, propertyId: true, accountNumber: true, loginUrl: true, lastSyncStatus: true, lastSyncError: true, lastAgentRunAt: true, syncEnabled: true, mfaPrompt: true, mfaRequestedAt: true, codeFrom: true, codeFromSetBy: true, property: { select: { nickname: true, address: true } } },
     orderBy: { providerName: 'asc' },
   });
   const jobs = await db.syncJob.findMany({
@@ -384,7 +384,7 @@ router.get('/test/portal', async (req: Request, res: Response) => {
         return null;
       })() as 'login' | 'name' | 'escrow' | null,
       place: a.property.nickname || a.property.address, lastSyncStatus: a.lastSyncStatus, lastSyncError: a.lastSyncError, lastAgentRunAt: a.lastAgentRunAt,
-      syncEnabled: a.syncEnabled, mfaPrompt: a.mfaPrompt, mfaRequestedAt: a.mfaRequestedAt,
+      syncEnabled: a.syncEnabled, mfaPrompt: a.mfaPrompt, mfaRequestedAt: a.mfaRequestedAt, codeFrom: a.codeFrom, codeFromSetBy: a.codeFromSetBy,
       run: (() => {
         const j = lastJob.get(a.id);
         if (!j) return null;

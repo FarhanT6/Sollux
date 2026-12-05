@@ -62,6 +62,26 @@ test('one fetch per login, led by the account on it that is due; none without a 
   await scrapeQueue.remove(`sched-${ids.late}-${slot}`);
 });
 
+test('a login whose code only the owner can give is not fetched at night', { skip }, async () => {
+  const { scheduleAllScrapes } = await import('../../src/services/fetchScheduler');
+  const { scrapeQueue } = await import('../../src/workers/queues');
+  // The due account's login now texts its code: the whole sign-in waits for the owner.
+  await api.db.utilityAccount.update({ where: { id: ids.late }, data: { codeFrom: 'OWNER', codeFromSetBy: 'learned' } });
+  try {
+    const r = await scheduleAllScrapes(NOW);
+    assert.equal(r.queued, 0);
+    const slot = Math.floor(NOW.getTime() / (6 * 3_600_000));
+    assert.equal(await scrapeQueue.getJob(`sched-${ids.late}-${slot}`), undefined);
+    // Its bill is due: it is put to the owner in Needs you.
+    const { needsYou } = await import('../../src/services/needsYou');
+    const n = await needsYou(ids.user);
+    const codes = n.sections.find(x => x.key === 'codes');
+    assert.ok(codes && codes.items.some(i => /Example Power/.test(i.title)), 'listed under Bills due that need your code');
+  } finally {
+    await api.db.utilityAccount.update({ where: { id: ids.late }, data: { codeFrom: null, codeFromSetBy: null } });
+  }
+});
+
 test('the schedule runs when its last run is 6 hours old, and survives a restart', { skip }, async () => {
   const { scheduleTick, lastScheduleRun } = await import('../../src/services/fetchScheduler');
   assert.equal(await scheduleTick(NOW), true);

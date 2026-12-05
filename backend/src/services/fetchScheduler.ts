@@ -57,7 +57,7 @@ export async function scheduleAllScrapes(now = new Date()): Promise<{ queued: nu
     where: { syncEnabled: true, isActive: true, escrowLoanId: null, billingCadence: { not: 'ONE_TIME' }, property: { user: { isDemo: false } } },
     select: {
       id: true, providerName: true, providerSlug: true, loginUrl: true, usernameEnc: true, passwordEnc: true, lookupCustomerId: true,
-      billingCadence: true, termMonths: true, lastAgentRunAt: true, property: { select: { userId: true } },
+      billingCadence: true, termMonths: true, lastAgentRunAt: true, codeFrom: true, property: { select: { userId: true } },
     },
   });
   const accounts = rows.filter(canFetch).map(a => ({ ...a, userId: a.property.userId }));
@@ -69,7 +69,11 @@ export async function scheduleAllScrapes(now = new Date()): Promise<{ queued: nu
   const slot = Math.floor(now.getTime() / (SCHEDULE_EVERY_HOURS * HOUR));
   let queued = 0, notDue = 0, timed = 0;
   const horizon = now.getTime() + SCHEDULE_EVERY_HOURS * HOUR + 15 * 60_000;
+  let ownerCode = 0;
   for (const members of groups.values()) {
+    // A sign-in whose code only the owner can give (texted, or sent to an inbox Sollux cannot read) is not run
+    // with nobody there: it would stop at the code. It waits in Needs you for a Fetch now (services/needsYou.ts).
+    if (members.some(m => m.codeFrom === 'OWNER')) { ownerCode += members.length; continue; }
     let lead: (typeof accounts)[number] | null = null;
     let soonest: { m: (typeof accounts)[number]; at: Date } | null = null;
     for (const m of members) {
@@ -95,7 +99,7 @@ export async function scheduleAllScrapes(now = new Date()): Promise<{ queued: nu
     });
     queued++;
   }
-  console.log(`[Scheduler] ${queued} fetch(es) queued for ${accounts.length} fetchable account(s); ${notDue} not due yet, ${timed} login(s) set for the minute they are due`);
+  console.log(`[Scheduler] ${queued} fetch(es) queued for ${accounts.length} fetchable account(s); ${notDue} not due yet, ${timed} login(s) set for the minute they are due, ${ownerCode} left for the owner (a code only they can give)`);
   return { queued, accounts: accounts.length, notDue };
 }
 

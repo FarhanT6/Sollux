@@ -15,7 +15,7 @@ const asNum = (v: unknown): number | null => (v == null || v === '' || !Number.i
 const last4 = (n: string | null | undefined) => { const d = String(n ?? '').replace(/\D/g, '').slice(-4); return d ? ` ··${d}` : ''; };
 
 export interface NeedsYouItem { title: string; detail?: string; to: string }
-export interface NeedsYouSection { key: 'logins' | 'review' | 'conflicts' | 'loan-payments' | 'transfers' | 'figures' | 'blocked' | 'fetching'; title: string; hint: string; count: number; items: NeedsYouItem[] }
+export interface NeedsYouSection { key: 'logins' | 'review' | 'conflicts' | 'loan-payments' | 'transfers' | 'figures' | 'blocked' | 'fetching' | 'codes'; title: string; hint: string; count: number; items: NeedsYouItem[] }
 
 export async function needsYou(userId: string): Promise<{ total: number; sections: NeedsYouSection[] }> {
   const sections: NeedsYouSection[] = [];
@@ -106,6 +106,15 @@ export async function needsYou(userId: string): Promise<{ total: number; section
   // paperless, the inbox, an upload. A rejected login or a blocking site are listed above already.
   const ladders = await laddersFor(userId).catch(() => new Map());
   const stuck = [...ladders.entries()].filter(([, l]) => l.action && ['paperless', 'connect-email', 'upload'].includes(l.action.kind));
+  // Bills due on a website that asks for a code only the owner can give: Fetch now while they are there.
+  const codes = [...ladders.entries()].filter(([, l]) => l.action?.kind === 'code');
+  if (codes.length) {
+    const rows = await db.utilityAccount.findMany({ where: { id: { in: codes.map(([id]) => id) } }, select: { id: true, propertyId: true, providerName: true, accountNumber: true, property: { select: { nickname: true, address: true } } } });
+    sections.push({
+      key: 'codes', title: 'Bills due that need your code', hint: 'These websites send a code only you can give (by text, or to an inbox Sollux doesn’t read), so Sollux doesn’t fetch them at night. Press Fetch now and type the code when asked.',
+      count: rows.length, items: rows.map(a => ({ title: `${a.providerName}${last4(a.accountNumber)} · ${a.property.nickname || a.property.address}`, to: accountLink(a) })).slice(0, 10),
+    });
+  }
   if (stuck.length) {
     const where = new Map((await db.utilityAccount.findMany({ where: { id: { in: stuck.map(([id]) => id) } }, select: { id: true, propertyId: true, providerName: true, accountNumber: true, property: { select: { nickname: true, address: true } } } }))
       .map(a => [a.id, a]));

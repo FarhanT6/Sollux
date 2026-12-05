@@ -16,7 +16,7 @@ export async function laddersFor(userId: string, accountIds?: string[]): Promise
   const accounts = await db.utilityAccount.findMany({
     where: { property: { userId }, isActive: true, ...(accountIds ? { id: { in: accountIds } } : {}) },
     select: {
-      id: true, providerName: true, usernameEnc: true, loginUrl: true, lookupCustomerId: true, syncEnabled: true, billingCadence: true, termMonths: true, escrowLoanId: true,
+      id: true, providerName: true, usernameEnc: true, loginUrl: true, lookupCustomerId: true, syncEnabled: true, codeFrom: true, billingCadence: true, termMonths: true, escrowLoanId: true,
       statements: { where: { statementDate: { gte: new Date(Date.now() - 200 * DAY) } }, orderBy: { statementDate: 'desc' }, select: { statementDate: true, rawDataJson: true, sourceType: true } },
       fetchOutcomes: { where: { code: { not: 'CANCELLED' } }, orderBy: { at: 'desc' }, take: 6, select: { code: true, via: true, at: true } },
     },
@@ -37,7 +37,7 @@ export async function laddersFor(userId: string, accountIds?: string[]): Promise
       fetchable: a.syncEnabled && (!!a.usernameEnc || isLookupPage(a.loginUrl) || !!a.lookupCustomerId),
       outcomes: a.fetchOutcomes.map(o => ({ code: o.code as FetchCode, via: o.via, at: o.at })),
       connector, email: { connected: inboxes > 0, billsByEmail: via.filter(v => v === 'email').length },
-      uploads: via.filter(v => v === 'upload').length, overdueDays,
+      uploads: via.filter(v => v === 'upload').length, overdueDays, ownerCode: a.codeFrom === 'OWNER',
     }));
   }
   return out;

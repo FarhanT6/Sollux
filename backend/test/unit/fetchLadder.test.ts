@@ -43,3 +43,15 @@ test('no website login: email, else uploads, asked for only when a bill is overd
   assert.equal(ladderFor({ ...base, fetchable: false }).action, null);
   assert.equal(ladderFor({ ...base, fetchable: false, overdueDays: 20 }).action?.kind, 'upload');
 });
+
+test('a code only the owner can give: never fetched at night; put to the owner once the bill is due', () => {
+  const fine = ladderFor({ ...base, ownerCode: true, outcomes: [o('GOT')] });
+  assert.equal(fine.healthy, true); assert.equal(fine.action, null);
+  assert.match(fine.why, /code only you can give/);
+  const due = ladderFor({ ...base, ownerCode: true, overdueDays: 3, outcomes: [o('GOT')] });
+  assert.equal(due.healthy, false);
+  assert.equal(due.action?.kind, 'code');
+  assert.match(due.action!.text, /press Fetch now/);
+  // A rejected password still comes first.
+  assert.equal(ladderFor({ ...base, ownerCode: true, overdueDays: 3, outcomes: [o('SIGN_IN')] }).action?.kind, 'password');
+});

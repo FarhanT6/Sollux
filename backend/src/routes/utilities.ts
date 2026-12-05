@@ -715,6 +715,19 @@ router.delete('/:id/payment-plan', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// PUT /api/utilities/:id/code-from — who gives the website's verification code, set by the owner:
+// OWNER (texted, or to an inbox Sollux cannot read: not fetched at night, waits in Needs you when due),
+// EMAIL (Sollux reads it from the inbox), or null to let the runs learn it again (portalAgent learnCodeFrom).
+router.put('/:id/code-from', async (req, res, next) => {
+  try {
+    const { codeFrom } = z.object({ codeFrom: z.enum(['OWNER', 'EMAIL']).nullable() }).parse(req.body);
+    const acct = await db.utilityAccount.findFirst({ where: { id: req.params.id, property: { userId: req.dbUserId! } }, select: { id: true } });
+    if (!acct) return res.status(404).json({ error: 'Account not found' });
+    await db.utilityAccount.update({ where: { id: acct.id }, data: { codeFrom, codeFromSetBy: codeFrom ? 'owner' : null } });
+    res.json({ codeFrom, codeFromSetBy: codeFrom ? 'owner' : null });
+  } catch (err) { next(err); }
+});
+
 // POST /api/utilities/:id/recheck — { includeOwnerEdited? }: the account's bills checked against
 // their PDFs now with the free readers, and a report of what changed and what was left.
 // ─── AUTOPAY ─────────────────────────────────────────────
