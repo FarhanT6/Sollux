@@ -22,6 +22,7 @@ import { stripe } from '../config/stripe';
 import { monthRentDue } from '../lib/rentDue';
 import { chargesFor, creditedTo, recordRentPayment } from './rentPaymentService';
 import { emailConfigured, sendAlertEmail } from './notificationService';
+import { withAiContext } from '../ai/meter';
 
 export type PayMethod = 'card' | 'us_bank_account';
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -250,10 +251,10 @@ async function removePayment(p: { id: string; leaseId: string; appliedToArrears:
 }
 
 async function tellOwner(leaseId: string, headline: string, lines: string[], urgent = true) {
-  const l = await db.lease.findUnique({ where: { id: leaseId }, select: { unit: { select: { unitLabel: true, property: { select: { address: true, user: { select: { email: true } } } } } }, leaseTenants: { take: 1, include: { tenant: { select: { fullName: true } } } } } });
+  const l = await db.lease.findUnique({ where: { id: leaseId }, select: { unit: { select: { unitLabel: true, property: { select: { address: true, userId: true, user: { select: { email: true } } } } } }, leaseTenants: { take: 1, include: { tenant: { select: { fullName: true } } } } } });
   if (!l || !emailConfigured()) return;
   const who = l.leaseTenants[0]?.tenant.fullName ?? 'A tenant';
-  await sendAlertEmail({ to: l.unit.property.user.email, subject: headline, headline: urgent ? headline : `${headline}`, lines: [`${who} · ${l.unit.property.address}${l.unit.unitLabel ? ` ${l.unit.unitLabel}` : ''}`, ...lines], path: `/payments` }).catch(() => {});
+  await withAiContext({ userId: l.unit.property.userId }, () => sendAlertEmail({ to: l.unit.property.user.email, subject: headline, headline: urgent ? headline : `${headline}`, lines: [`${who} · ${l.unit.property.address}${l.unit.unitLabel ? ` ${l.unit.unitLabel}` : ''}`, ...lines], path: `/payments` })).catch(() => {});
 }
 
 /** Rent-collection events from the Stripe webhook (routes/stripe.ts). */

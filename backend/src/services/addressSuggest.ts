@@ -8,6 +8,7 @@
  * one session when both carry the same session token; Photon answers with
  * the parts at once.
  */
+import { recordCost } from './costs';
 import { AddressParts, fromGoogleComponents, fromPhoton } from '../lib/addressParts';
 
 export interface AddressSuggestion {
@@ -37,6 +38,7 @@ export async function suggestAddresses(q: string, sessionToken?: string): Promis
 }
 
 async function google(input: string, sessionToken?: string): Promise<AddressSuggestion[]> {
+  void recordCost('MAPS_AUTOCOMPLETE', 1, 'address-suggest');
   const r = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': googleKey() },
@@ -59,6 +61,7 @@ async function google(input: string, sessionToken?: string): Promise<AddressSugg
 export async function addressDetails(placeId: string, sessionToken?: string): Promise<AddressParts> {
   if (!googleKey()) throw new Error('Address lookup is not set up');
   const qs = sessionToken ? `?sessionToken=${encodeURIComponent(sessionToken)}` : '';
+  void recordCost('MAPS_DETAILS', 1, 'address-details');
   const r = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}${qs}`, {
     headers: { 'X-Goog-Api-Key': googleKey(), 'X-Goog-FieldMask': 'addressComponents' },
     signal: AbortSignal.timeout(6000),

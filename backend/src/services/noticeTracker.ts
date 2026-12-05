@@ -11,6 +11,7 @@
  *  - closes itself once payments on the account since the notice cover what
  *    it demands, or a reinstatement notice arrives, or the owner marks it.
  */
+import { withAiContext } from '../ai/meter';
 import { db } from '../config/db';
 import type { ExtractedBillData } from './pdfImportService';
 import { emailConfigured, smsConfigured, sendAlertEmail, sendAlertSMS } from './notificationService';
@@ -148,14 +149,17 @@ async function alertOwner(noticeId: string, reason: 'new' | 'reminder') {
   const wants = (channel: 'EMAIL' | 'SMS') => prefs.find(p => p.channel === channel)?.isEnabled ?? true;
   const subject = `${n.kind === 'DISCONNECTION' ? '⚠ Disconnection' : n.kind === 'CANCELLATION' ? '⚠ Cancellation' : '⚠ Past due'}: ${who}, ${where}`;
   const body = `Sollux: ${headline}${n.amountDemanded != null ? ` — pay ${money(Number(n.amountDemanded))}` : ''}.`;
-  for (const person of people) {
-    if (person.email && wants('EMAIL') && emailConfigured()) {
-      await sendAlertEmail({ to: person.email, subject, headline, lines, path }).catch(e => console.warn('[Notices] email failed:', e?.message ?? e));
+  // Sent under the owner's account, so what the texts and emails cost is filed there (services/costs.ts).
+  await withAiContext({ userId: n.userId }, async () => {
+    for (const person of people) {
+      if (person.email && wants('EMAIL') && emailConfigured()) {
+        await sendAlertEmail({ to: person.email, subject, headline, lines, path }).catch(e => console.warn('[Notices] email failed:', e?.message ?? e));
+      }
+      if (person.phone && wants('SMS') && smsConfigured()) {
+        await sendAlertSMS({ to: person.phone, body: body.slice(0, 300) }).catch(e => console.warn('[Notices] SMS failed:', e?.message ?? e));
+      }
     }
-    if (person.phone && wants('SMS') && smsConfigured()) {
-      await sendAlertSMS({ to: person.phone, body: body.slice(0, 300) }).catch(e => console.warn('[Notices] SMS failed:', e?.message ?? e));
-    }
-  }
+  });
   await db.serviceNotice.update({ where: { id: n.id }, data: reason === 'new' ? { alertedAt: new Date() } : { lastRemindedAt: new Date() } });
 }
 

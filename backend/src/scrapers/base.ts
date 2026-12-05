@@ -1,3 +1,4 @@
+import { meterBrowser } from '../services/browserMeter';
 import { Browser, BrowserContext, Page, chromium } from 'playwright';
 import { USER_AGENT, portalProxy } from './browser';
 import * as fs from 'fs';
@@ -104,6 +105,7 @@ export abstract class BaseScraperProvider {
         channel: 'chromium',
         proxy: portalProxy(),
       }).catch(() => chromium.launchPersistentContext(profileDir, { headless: true, args: launchArgs, ...contextOptions, proxy: portalProxy() }));
+      meterBrowser(this.context, 'legacy-scraper', !!portalProxy());
     } else {
       // Ephemeral context — used when no accountId is available (e.g. CLI test runs)
       this.browser = await chromium.launch({ headless: true, args: launchArgs });

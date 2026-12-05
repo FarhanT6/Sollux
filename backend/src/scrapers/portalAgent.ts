@@ -808,7 +808,7 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
       }
     }
     if (!c) {
-      c = await launchPortalContext(profileDir, { http1 });
+      c = await launchPortalContext(profileDir, { http1, meter: isCard ? 'card-fetch' : 'portal-fetch' });
       if (!connector) where = "Sollux's browser (your computer isn't connected)";
     }
     // A fresh bot score every run: none from the profile on disk, none from the database.

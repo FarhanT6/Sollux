@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Readable } from 'stream';
 
@@ -104,4 +104,23 @@ export function buildStatementKey(
   const year = statementDate.getFullYear();
   const month = String(statementDate.getMonth() + 1).padStart(2, '0');
   return `${userId}/${propertyId}/${utilityAccountId}/${year}-${month}/${filename}`;
+}
+
+/**
+ * Bytes stored under each key's first segment — the account the file belongs to (keys start with the
+ * owner's id) — across the whole bucket, for what storage costs (services/storageUsage.ts).
+ */
+export async function bytesByTopFolder(): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  let token: string | undefined;
+  for (let page = 0; page < 2000; page++) {
+    const r = await s3.send(new ListObjectsV2Command({ Bucket: BUCKET, ContinuationToken: token, MaxKeys: 1000 }));
+    for (const o of r.Contents ?? []) {
+      const top = (o.Key ?? '').split('/')[0];
+      if (top) out.set(top, (out.get(top) ?? 0) + Number(o.Size ?? 0));
+    }
+    if (!r.IsTruncated || !r.NextContinuationToken) break;
+    token = r.NextContinuationToken;
+  }
+  return out;
 }

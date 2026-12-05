@@ -1,3 +1,4 @@
+import { recordCost } from '../services/costs';
 import { Router } from 'express';
 import { syncAllWatchedAccounts, syncTransactionsForItem } from '../services/transactionMatchService';
 import type { Request, Response } from 'express';
@@ -96,6 +97,8 @@ router.post('/exchange-token', async (req: Request, res: Response, next) => {
     // Exchange for access token
     const exchange = await plaidClient.itemPublicTokenExchange({ public_token });
     const { access_token, item_id } = exchange.data;
+    // Auth is billed once a bank is linked (services/costs.ts).
+    void recordCost('PLAID_AUTH', 1, 'plaid-link', req.dbUserId!);
 
     // Soft-reactivate if this item was previously disconnected
     const existingItem = await db.plaidItem.findUnique({ where: { plaidItemId: item_id } });
@@ -232,6 +235,9 @@ router.post('/sync', async (req: Request, res: Response, next) => {
 
 export async function syncBalancesForItem(plaidItemId: string, accessToken: string) {
   const resp = await plaidClient.accountsBalanceGet({ access_token: accessToken });
+  // Each balance refresh is billed by Plaid: filed under the bank's account.
+  void db.plaidItem.findUnique({ where: { id: plaidItemId }, select: { userId: true } })
+    .then(it => recordCost('PLAID_BALANCE', 1, 'plaid-balance', it?.userId ?? null)).catch(() => {});
 
   // Midnight UTC = canonical date key for dedup
   const today = new Date();

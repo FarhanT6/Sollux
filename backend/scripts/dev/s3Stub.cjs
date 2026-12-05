@@ -29,6 +29,7 @@ class PutObjectCommand { constructor(input) { this.input = input; } }
 class GetObjectCommand { constructor(input) { this.input = input; } }
 class DeleteObjectCommand { constructor(input) { this.input = input; } }
 class HeadObjectCommand { constructor(input) { this.input = input; } }
+class ListObjectsV2Command { constructor(input) { this.input = input; } }
 
 function missing(key) {
   const e = new Error(`NoSuchKey: ${key}`);
@@ -40,6 +41,13 @@ function missing(key) {
 class S3Client {
   constructor() {}
   async send(cmd) {
+    // Every file under the dev folder, as one page (the storage report sums them by account).
+    if (cmd instanceof ListObjectsV2Command) {
+      const out = [];
+      const walk = (dir, rel) => { for (const e of fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : []) { const r = rel ? `${rel}/${e.name}` : e.name; if (e.isDirectory()) walk(path.join(dir, e.name), r); else out.push({ Key: r, Size: fs.statSync(path.join(dir, e.name)).size }); } };
+      walk(ROOT, '');
+      return { Contents: out, IsTruncated: false };
+    }
     const key = cmd.input && cmd.input.Key;
     const file = fileOf(key);
     if (cmd instanceof PutObjectCommand) {
@@ -94,4 +102,4 @@ async function getSignedUrl(_client, cmd, opts = {}) {
 }
 
 serve();
-module.exports = { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, HeadObjectCommand, getSignedUrl, DEV_FILES_ROOT: ROOT };
+module.exports = { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, HeadObjectCommand, ListObjectsV2Command, getSignedUrl, DEV_FILES_ROOT: ROOT };

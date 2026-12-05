@@ -417,7 +417,7 @@ async function browse(userId: string, start: string, system: string, finishTool:
     say(`in Sollux's browser — ${cloudBecause}`);
     const dir = BaseScraperProvider.profileDir(`taxlookup-${userId}`);
     await fs.promises.mkdir(dir, { recursive: true });
-    ctx = await launchPortalContext(dir);
+    ctx = await launchPortalContext(dir, { meter: 'tax-lookup' });
     await ctx.route('**/*', r => (['image', 'media', 'font'].includes(r.request().resourceType()) ? r.abort() : r.continue())).catch(() => {});
   }
   let page: Page = remote ? await ctx.newPage() : ctx.pages()[0] ?? await ctx.newPage();

@@ -15,6 +15,7 @@
  *   traffic through a residential proxy: some portals refuse every request
  *   from a data centre like Render's, whatever the browser looks like.
  */
+import { meterBrowser } from '../services/browserMeter';
 import { chromium, type BrowserContext, type LaunchOptions } from 'playwright';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -56,7 +57,14 @@ export const isHttp2Reset = (err: unknown) => /ERR_HTTP2_PROTOCOL_ERROR/.test(er
  * between runs on the same disk). Full Chromium where it is installed, the
  * headless shell otherwise, so a build without it still works.
  */
-export async function launchPortalContext(profileDir: string, o: { http1?: boolean; viewport?: { width: number; height: number } } = {}): Promise<BrowserContext> {
+export async function launchPortalContext(profileDir: string, o: { http1?: boolean; viewport?: { width: number; height: number }; meter?: string } = {}): Promise<BrowserContext> {
+  const ctx = await openPortalContext(profileDir, o);
+  // What the run costs: its minutes, and its data through the proxy (services/browserMeter.ts).
+  meterBrowser(ctx, o.meter ?? 'browser', !!portalProxy());
+  return ctx;
+}
+
+async function openPortalContext(profileDir: string, o: { http1?: boolean; viewport?: { width: number; height: number } }): Promise<BrowserContext> {
   const options = {
     headless: true,
     args: o.http1 ? [...ARGS, '--disable-http2'] : ARGS,

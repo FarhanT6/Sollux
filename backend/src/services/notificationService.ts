@@ -1,15 +1,25 @@
 import sgMail from '@sendgrid/mail';
 import twilio from 'twilio';
+import { recordCost, smsSegments } from './costs';
 
 if (process.env.SENDGRID_API_KEY) sgMail.setApiKey(process.env.SENDGRID_API_KEY);
+/** Send one email and file its cost (services/costs.ts) under the account it is for. */
+const sendMail = async (msg: Parameters<typeof sgMail.send>[0]) => {
+  const r = await sgMail.send(msg);
+  void recordCost('EMAIL', 1, 'email');
+  return r;
+};
 // Created on first use: twilio() throws without credentials, and loading this
 // module must not take the worker down where SMS is not set up.
 let twilioInstance: ReturnType<typeof twilio> | null = null;
 const twilioClient = {
   messages: {
-    create: (opts: Parameters<ReturnType<typeof twilio>['messages']['create']>[0]) => {
+    create: async (opts: Parameters<ReturnType<typeof twilio>['messages']['create']>[0]) => {
       twilioInstance ??= twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
-      return twilioInstance.messages.create(opts);
+      const sent = await twilioInstance.messages.create(opts);
+      // Billed by the segment (services/costs.ts), under the account the alert is for.
+      void recordCost('SMS', smsSegments(String(opts.body ?? '')), 'sms');
+      return sent;
     },
   },
 };
@@ -21,7 +31,7 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 /** An urgent alert: a headline, a few lines, and a link into Sollux. */
 export async function sendAlertEmail(opts: { to: string; subject: string; headline: string; lines: string[]; path: string }) {
-  await sgMail.send({
+  await sendMail({
     to: opts.to,
     from: { email: process.env.SENDGRID_FROM_EMAIL!, name: process.env.SENDGRID_FROM_NAME || 'Sollux' },
     subject: opts.subject,
@@ -52,7 +62,7 @@ export async function sendBillDueEmail(opts: {
 }) {
   const { to, providerName, propertyAddress, amountDue, dueDate, daysUntilDue } = opts;
 
-  await sgMail.send({
+  await sendMail({
     to,
     from: { email: process.env.SENDGRID_FROM_EMAIL!, name: process.env.SENDGRID_FROM_NAME || 'Sollux' },
     subject: `${providerName} bill due in ${daysUntilDue} day${daysUntilDue === 1 ? '' : 's'} — $${amountDue.toFixed(2)}`,
@@ -88,7 +98,7 @@ export async function sendAnomalyEmail(opts: {
 }) {
   const { to, providerName, propertyAddress, currentAmount, avgAmount, deviationPct } = opts;
 
-  await sgMail.send({
+  await sendMail({
     to,
     from: { email: process.env.SENDGRID_FROM_EMAIL!, name: 'Sollux' },
     subject: `⚠ ${providerName} bill is ${deviationPct}% above average`,
