@@ -34,11 +34,13 @@ import { decrypt, encrypt } from '../crypto/encrypt';
 import { PRIMARY_MODEL, paramsFor, meteredCreate } from '../ai/models';
 import { costOf, withAiContext } from '../ai/meter';
 import { findEmailedCode, findEmailedLink, mailMiss, type MailReport } from '../services/emailCode';
-import { loadRecipe, saveRecipe, recipeWorked, replay, targetOf, refLocator, setRefFrames, type RecipeStep, typeLikeAPerson, clickLikeAPerson, findLoginBoxes, putInBox } from './portalRecipe';
-import { intakeBill, type ReviewItem } from '../services/documentIntake';
+import { loadRecipe, saveRecipe, recipeWorked, replay, targetOf, refLocator, setRefFrames, findTarget, type RecipeStep, type Target, typeLikeAPerson, clickLikeAPerson, findLoginBoxes, putInBox } from './portalRecipe';
+import { intakeBill, type ReviewItem, type IntakeResult } from '../services/documentIntake';
 import { BaseScraperProvider } from './base';
 import { cardIssuerSite, cardStartUrl } from '../lib/cardIssuerSites';
-import { SESSION_ENDED_TEXT, SESSION_ENDED_URL, AUTH_STEP_URL } from '../lib/signInPages';
+import { SESSION_ENDED_TEXT, SESSION_ENDED_URL, AUTH_STEP_URL, SITE_ERROR_TEXT } from '../lib/signInPages';
+import { withoutDetours, cycleDaysOf, routeGotTheBill } from '../lib/fetchRoute';
+import { endingsOf, whichAccount, accountLine } from '../lib/siteAccount';
 
 // A run that needs more than this is lost, not nearly done; each step resends
 // the conversation (cached), so the last steps cost the most.
@@ -456,6 +458,22 @@ async function pdfFromPage(page: Page, url: string): Promise<Buffer | null> {
   return b && b.subarray(0, 1024).includes('%PDF-') ? b : null;
 }
 
+/** What a statement the agent brought in turned out to be, in words it can act on (the date tells it whether to go on). */
+export function filedWords(r: IntakeResult): string {
+  if (r.outcome === 'filed') {
+    const bits = [r.amount != null ? `$${Number(r.amount).toFixed(2)}` : null, r.was === 'on-file' ? 'already on file' : r.was === 'updated' ? 'on file before, now updated' : r.was === 'new' ? 'new' : null].filter(Boolean);
+    return `${r.statementDate ? `the ${r.statementDate} statement` : 'a statement'}${bits.length ? ` (${bits.join(', ')})` : ''}`;
+  }
+  if (r.outcome === 'review') return 'a statement Sollux could not match to the account (left for the owner to look at)';
+  if (r.outcome === 'notice') return 'a notice (kept as a notice, not a bill)';
+  if (r.outcome === 'policy') return 'a policy document';
+  if (r.outcome === 'not_a_bill') return 'a document that is not a bill';
+  if (r.outcome === 'card') return `a card statement (${r.cardName})`;
+  if (r.outcome === 'skipped') return `a file Sollux skipped (${r.reason})`;
+  if (r.outcome === 'expense') return 'an expense receipt';
+  return `a file Sollux could not save (${r.error.slice(0, 120)})`;
+}
+
 export async function capturePdf(ctx: BrowserContext, page: Page, action: () => Promise<void>, remoteFiles?: () => Promise<Buffer[]>, late?: (pdfs: Buffer[]) => Promise<void>): Promise<Buffer | null> {
   let got: Buffer | null = null;
   const onDownload = async (d: Download) => {
@@ -690,8 +708,15 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
     select: { id: true, accountNumber: true, property: { select: { address: true } }, statements: { where: { pdfS3Key: { not: null } }, orderBy: { statementDate: 'desc' }, take: 1, select: { statementDate: true } } },
   }) : [];
   // The accounts this run fetches for: what it brings back is filed to them (intakeBill).
-  const last4 = (n: string | null | undefined) => String(n ?? '').replace(/\D/g, '').slice(-4);
-  const forAccounts = [{ id: account.id, last4: last4(fullNumber || account.accountNumber) }, ...others.map(o => ({ id: o.id, last4: last4(o.accountNumber) }))];
+  // With the ending a site may show instead (SDG&E's picker drops the bill number's last digit) and the address (lib/siteAccount.ts).
+  const forAccounts = [{ id: account.id, ...endingsOf(fullNumber || account.accountNumber), address: account.property?.address ?? '' }, ...others.map(o => ({ id: o.id, ...endingsOf(o.accountNumber), address: o.property.address }))];
+  // What the agent said of each account, keyed by the account's own last 4 digits — however it named the account
+  // (the site's number, "54 3", the address).
+  const reportedResults = (list: unknown): [string, string][] => (Array.isArray(list) ? list : []).flatMap((a: { account?: unknown; result?: unknown }): [string, string][] => {
+    const hit = whichAccount(a?.account, forAccounts);
+    const key = hit?.last4 ?? String(a?.account ?? '').replace(/\D/g, '').slice(-4);
+    return key ? [[key, String(a?.result ?? '')]] : [];
+  });
   const othersFrom = await Promise.all(others.map(async o => ({ ...o, from: await fetchFrom(o.id, o.statements[0]?.statementDate) })));
   const n = 1 + others.length;
   const maxDownloads = Math.min(MAX_DOWNLOADS * n, 24);
@@ -734,12 +759,17 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   let connectorProblem = '';
   // The browser's memory from the last good run, put back. In a login's own window, only one saved
   // from such a window: an older one can be the whole of the owner's Chrome, the other login's sign-in in it.
+  // Whether an old sign-in was put back in this browser: a sign-in the site then answers with its generic error is
+  // tried once more with this site's cookies cleared (SDG&E's "unable to process your request").
+  let restoredCookies = false;
   const restoreSaved = async (c: BrowserContext) => {
     if (!saved) return;
     try {
       const state = JSON.parse(decrypt(saved.stateEnc)) as { cookies?: Parameters<BrowserContext['addCookies']>[0]; own?: boolean };
       if (ownWindow && !state.own) return;
-      await c.addCookies((state.cookies ?? []).filter(k => !BOT_COOKIE.test(k.name)));
+      const cookies = (state.cookies ?? []).filter(k => !BOT_COOKIE.test(k.name));
+      await c.addCookies(cookies);
+      if (cookies.length) restoredCookies = true;
     } catch (err) { console.warn('[PortalAgent] saved session not restored:', err instanceof Error ? err.message.split('\n')[0] : err); }
   };
   // This login's own window in the owner's Chrome: its own cookies, signed in as it was when it last ran
@@ -795,10 +825,20 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   ctx.on('close', () => { ctxClosed = true; });
   // On the owner's computer: a tab of its own, closed afterwards; the window stays.
   let page = remote ? await ctx.newPage() : ctx.pages()[0] ?? await ctx.newPage();
+  // A PDF a page downloaded by itself in Sollux's own browser (an embedded bill viewer), outside any download the
+  // agent asked for: kept, and filed like one that finished late (cameDown). On the owner's computer the connector
+  // hands such files over (remoteFiles). `capturing`: a download the agent asked for is capturePdf's.
+  const strays: Buffer[] = [];
+  let capturing = false;
+  const onStray = (d: Download) => {
+    if (capturing || remote) return;
+    void d.path().then(p => (p ? fs.promises.readFile(p) : null)).then(b => { if (b && b.subarray(0, 1024).includes('%PDF-')) strays.push(b); }).catch(() => {});
+  };
+  page.on('download', onStray);
   // Every tab this run opened or the site opened for it, oldest first.
   const runPages: Page[] = [page];
   let tabsAtAction = 1;
-  const onNewTab = (p: Page) => { runPages.push(p); };
+  const onNewTab = (p: Page) => { runPages.push(p); p.on('download', onStray); };
   ctx.on('page', onNewTab);
   // A site that moves the sign-in to a new tab and closes the old one (Blue
   // Shield's 2-step page): carry on in the newest tab still open, instead of
@@ -903,6 +943,8 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   let toldToExplore = false;
   // Where in the recorded steps the first real statement PDF came down; whether a page was saved.
   let pdfStepAt: number | null = null;
+  // The click that gave that first PDF: kept as the saved route's last step, so the next run downloads with it (lib/fetchRoute.ts).
+  let pdfTarget: Target | null = null;
   let savedPage = false;
   const reviewedFor = new Set<string>();
   // The PDFs downloaded this run, by content, with the date each was taken for.
@@ -910,21 +952,46 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   let repeats = 0;
   // Statements that finished downloading on the owner's computer after the
   // click that asked for them had stopped waiting: filed, not dropped.
+  // What each PDF this run saved turned out to be, by its content, and which came down by themselves: a click
+  // that brings the same file again is told what it was. Rincon del Diablo's View bill page downloads its PDF
+  // as it opens (the connector's Chrome downloads PDFs rather than showing them); the agent's Download click
+  // then brought the same file and was told "the same PDF as one already downloaded — try a different row",
+  // and it went looking through Account detail and Transactions for the statement it already had.
+  const savedAs = new Map<string, string>();
+  const lateHashes = new Set<string>();
+  // The statements filed this run, in order, for the saved route's own check (routeGotTheBill).
+  const filedResults: IntakeResult[] = [];
   let lateNote = '';
   const fileLate = async (pdfs: Buffer[]): Promise<void> => {
-    let n = 0;
+    const said: string[] = [];
     for (const pdf of pdfs) {
       const hash = crypto.createHash('sha256').update(pdf).digest('hex');
       if (pdfsSeen.has(hash) || run.downloads >= maxDownloads) continue;
       pdfsSeen.set(hash, `late download ${pdfsSeen.size + 1}`);
-      run.downloads++; n++;
-      const r = await fileOne(pdf, `${account.providerName.replace(/[^\w]+/g, '_')}_statement_${run.downloads}.pdf`).catch(err => ({ outcome: 'error' as const, error: String(err) }));
-      if (r.outcome === 'filed') { run.filed++; run.filedFor![r.utilityAccountId] = (run.filedFor![r.utilityAccountId] ?? 0) + 1; (run.filedList ??= []).push({ accountId: r.utilityAccountId, statementDate: r.statementDate, amount: r.amount, was: r.was }); }
+      lateHashes.add(hash);
+      run.downloads++;
+      const r: IntakeResult = await fileOne(pdf, `${account.providerName.replace(/[^\w]+/g, '_')}_statement_${run.downloads}.pdf`, forAccounts.length === 1 ? forAccounts[0].id : undefined).catch(err => ({ outcome: 'error' as const, error: String(err) }));
+      if (r.outcome === 'filed') { run.filed++; run.filedFor![r.utilityAccountId] = (run.filedFor![r.utilityAccountId] ?? 0) + 1; (run.filedList ??= []).push({ accountId: r.utilityAccountId, statementDate: r.statementDate, amount: r.amount, was: r.was }); if (r.statementDate) pdfsSeen.set(hash, r.statementDate); }
       else if (r.outcome === 'card') { run.filed++; run.filedFor![r.cardId] = (run.filedFor![r.cardId] ?? 0) + 1; }
       else if (r.outcome === 'review') { run.review++; review.push(r.reviewItem); }
       else if (r.outcome !== 'error') run.applied++;
+      filedResults.push(r);
+      const words = filedWords(r);
+      savedAs.set(hash, words);
+      said.push(words);
     }
-    if (n) lateNote = `Also saved ${n} statement${n === 1 ? '' : 's'} that finished downloading after an earlier click — do not download ${n === 1 ? 'it' : 'them'} again.`;
+    if (!said.length) return;
+    // A PDF that came down with a page is the statement reached: the way to that page is the route to it.
+    if (pdfStepAt == null) pdfStepAt = steps.length;
+    navDone = true;
+    const one = said.length === 1;
+    lateNote = `${one ? 'A statement PDF' : `${said.length} statement PDFs`} came down by ${one ? 'itself' : 'themselves'} (the page opened ${one ? 'it' : 'them'}, or an earlier click finished) and ${one ? 'was' : 'were'} saved: ${said.join('; ')}. Do not download ${one ? 'it' : 'them'} again.`;
+  };
+  /** PDFs that came down without a download click since the last check: filed, and lateNote says what they were. */
+  const cameDown = async (): Promise<void> => {
+    const got = strays.splice(0);
+    if (remote) got.push(...(await remoteFiles().catch(() => [] as Buffer[])).filter(b => b.subarray(0, 1024).includes('%PDF-')));
+    if (got.length) await fileLate(got);
   };
   let reconnected = false;
   /**
@@ -1015,6 +1082,9 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
     await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
     await page.waitForTimeout(800);
     lastPage = await describe(page, secrets);
+    // A statement PDF the page downloaded by itself (an embedded bill viewer): filed now, and said.
+    await cameDown().catch(() => {});
+    if (lateNote) { what = `${what} ${lateNote}`; lateNote = ''; }
     if (!signedIn && await looksSignedIn(page, lastPage)) signedIn = true;
     if (signedIn && !AUTH_STEP_URL.test(page.url())) {
       resumeUrl = page.url();
@@ -1038,22 +1108,45 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   const cardLast4 = account.accountNumber ? String(account.accountNumber).slice(-4) : '';
   const system = `${isCard
     ? `You operate a web browser for a property owner to collect their credit card statements from ${account.providerName}'s website. The card is ${account.cardName ?? 'their card'}${cardLast4 ? ` ending ${cardLast4}` : ''}.`
-    : `You operate a web browser for a property owner to collect their statements from ${account.providerName}'s customer portal — any bill they track: utilities, phone and internet, insurance, loans and mortgages, HOA dues. Account ${account.accountNumber ? `ending ${String(account.accountNumber).slice(-4)}` : ''} at ${account.property.address}.`}
+    : `You operate a web browser for a property owner to collect their statements from ${account.providerName}'s customer portal — any bill they track: utilities, phone and internet, insurance, loans and mortgages, HOA dues. The ${accountLine(forAccounts[0])}.`}
 This is the owner's own account, signed in with the owner's own login at the owner's request. Notices shown to everyone before signing in — a government "authorized use only" warning (student-loan servicers), a cookie banner, an "I understand / Accept / Continue" on such a notice — are addressed to the account holder, who is the owner: acknowledge them and carry on. That is not agreeing to anything new on the account.
 ${others.length ? `This login holds several of the owner's accounts. Fetch every one of them in this one visit — sign in once, then for each account open it (account picker, "switch account", or a list of accounts) and its billing / statement history, and download each statement PDF dated after its date, newest first:
-- ${account.accountNumber ? `account ending ${String(account.accountNumber).slice(-4)}` : 'this account'} at ${account.property.address}: after ${since ?? 'the last 12 months'}
-${othersFrom.map(o => `- ${o.accountNumber ? `account ending ${String(o.accountNumber).slice(-4)}` : 'an account'} at ${o.property.address}: after ${o.from ?? 'the last 12 months'}`).join('\n')}
-Give download_statement and save_page_as_statement the account's last 4 (account) for each one, so it is filed to that account. At most ${maxDownloads} downloads in all. An account the portal does not list is not an error: say so and carry on. Finish with outcome done when every listed account is checked, and fill in accounts with each one's result (downloaded, nothing_new, not_listed, or not_checked if you did not get to it) — an account is only nothing_new if you opened its own statement history.` : lookup ? `Goal: this account's bills are found on the biller's lookup page you start on, by account number and the name on the bill — never by signing in. Do not open a sign-in or register page, even if one is offered. Sollux fills in the lookup fields and presses Search for you where it can; otherwise fill them with fill_account_number (part 'customer' for a Customer ID field, 'name' for a name field), then open the invoices / bill history and download each statement PDF dated after ${since ?? 'the last 12 months'} — newest first, at most ${MAX_DOWNLOADS}. If the lookup shows the bills but offers no statement PDF (Tyler Munis self service shows each bill as a page, not a document), open each bill dated after ${since ?? 'the last 12 months'} — its bill or charges detail, showing the amount, due date and charges — and call save_page_as_statement on it with that bill's date; if there is only an account summary with the current bill, save that. A "ZIP Code" / "Mailing ZIP Code" field takes fill_account_number part 'zip'; a policy number field takes the full number, spaces and all. If an "I'm not a robot" box is there, call tick_captcha, then press Next / Search. A make-a-payment page (an insurer's, the California FAIR Plan's) shows what is due once the policy is found: save that page with save_page_as_statement, giving the due date it shows as statementDate (today's date if it shows none) — and go no further: never choose a payment amount or method, or enter any payment details. If the lookup says the account was not found, finish with blocked and quote what it said. If there is nothing newer, finish with outcome done.` : isCard ? `Goal: log in, open this card's statements ("Statements", "Statements & documents", "Documents", "View statements"), and ${since ? `download each monthly statement PDF with a closing date after ${since} — newest first, at most ${MAX_DOWNLOADS}` : 'download the newest monthly statement PDF only — older ones are brought in separately'}; give download_statement the statement's closing date. ${cardLast4 ? `If the login holds several cards, open the one ending ${cardLast4} and download only its statements.` : ''} If there is nothing newer, finish with outcome done.` : NO_PDF_PORTALS.test(start.hostname) ? `Goal: log in and open the bills (Utility Billing → Manage / View & Pay Bills, with Show Past Bills). This site shows each bill as a page, not a PDF: for each bill dated after ${since ?? 'the last 12 months'} — every one, the newest too, even if it was issued today — open its Bill Details and call save_page_as_statement with that bill's date (its Bill Date). At most ${MAX_DOWNLOADS}. If there is nothing newer, finish with outcome done.` : `Goal: log in, open the billing / statement history, and download each statement PDF dated after ${since ?? 'the last 12 months'} — newest first, at most ${MAX_DOWNLOADS}. If there is nothing newer, finish with outcome done.`}
+- ${accountLine(forAccounts[0])}: after ${since ?? 'the last 12 months'}
+${othersFrom.map(o => `- ${accountLine(forAccounts.find(f => f.id === o.id)!)}: after ${o.from ?? 'the last 12 months'}`).join('\n')}
+The site may number the accounts differently from the owner's bills (SDG&E's account picker shows the bill's number without its last digit): find each by its number first, else by its service address. Give download_statement and save_page_as_statement the account's ending as listed here (account) for each one, so it is filed to that account. At most ${maxDownloads} downloads in all. An account the portal does not list is not an error: say so and carry on. Finish with outcome done when every listed account is checked, and fill in accounts with each one's result (downloaded, nothing_new, not_listed, or not_checked if you did not get to it) — an account is only nothing_new if you opened its own statement history.` : lookup ? `Goal: this account's bills are found on the biller's lookup page you start on, by account number and the name on the bill — never by signing in. Do not open a sign-in or register page, even if one is offered. Sollux fills in the lookup fields and presses Search for you where it can; otherwise fill them with fill_account_number (part 'customer' for a Customer ID field, 'name' for a name field), then open the invoices / bill history and download each statement PDF dated after ${since ?? 'the last 12 months'} — newest first, at most ${MAX_DOWNLOADS}. If the lookup shows the bills but offers no statement PDF (Tyler Munis self service shows each bill as a page, not a document), open each bill dated after ${since ?? 'the last 12 months'} — its bill or charges detail, showing the amount, due date and charges — and call save_page_as_statement on it with that bill's date; if there is only an account summary with the current bill, save that. A "ZIP Code" / "Mailing ZIP Code" field takes fill_account_number part 'zip'; a policy number field takes the full number, spaces and all. If an "I'm not a robot" box is there, call tick_captcha, then press Next / Search. A make-a-payment page (an insurer's, the California FAIR Plan's) shows what is due once the policy is found: save that page with save_page_as_statement, giving the due date it shows as statementDate (today's date if it shows none) — and go no further: never choose a payment amount or method, or enter any payment details. If the lookup says the account was not found, finish with blocked and quote what it said. If there is nothing newer, finish with outcome done.` : isCard ? `Goal: log in, open this card's statements ("Statements", "Statements & documents", "Documents", "View statements"), and ${since ? `download each monthly statement PDF with a closing date after ${since} — newest first, at most ${MAX_DOWNLOADS}` : 'download the newest monthly statement PDF only — older ones are brought in separately'}; give download_statement the statement's closing date. ${cardLast4 ? `If the login holds several cards, open the one ending ${cardLast4} and download only its statements.` : ''} If there is nothing newer, finish with outcome done.` : NO_PDF_PORTALS.test(start.hostname) ? `Goal: log in and open the bills (Utility Billing → Manage / View & Pay Bills, with Show Past Bills). This site shows each bill as a page, not a PDF: for each bill dated after ${since ?? 'the last 12 months'} — every one, the newest too, even if it was issued today — open its Bill Details and call save_page_as_statement with that bill's date (its Bill Date). At most ${MAX_DOWNLOADS}. If there is nothing newer, finish with outcome done.` : `Goal: log in, open the billing / statement history, and download each statement PDF dated after ${since ?? 'the last 12 months'} — newest first, at most ${MAX_DOWNLOADS}. If there is nothing newer, finish with outcome done.`}
 ${routeFor(start.hostname) ? `On this site (${routeFor(start.hostname)!.name}): ${routeFor(start.hostname)!.route}\n` : ''}Rules: use fill_login for credentials (you never see them). If the portal offers where to send a verification code, choose email over text or a phone call. If it emails a sign-in link instead of a code, call open_emailed_link (the owner is never asked for it); if none arrives, finish with no_code. When a code has been sent, call ask_owner_for_code (it reads the code from the owner's email, or asks the owner), then type_code. Pass any "Remember this device", "Trust this browser", "Keep me signed in" or "Don't ask again" checkbox as rememberRef so the next visit is not asked again. Never pay, enroll, change settings, accept offers or send messages. If a "Verify you are human" / "I'm not a robot" checkbox is on the page, call tick_captcha before submitting. If the page you start on asks for an account number (a bill lookup), use fill_account_number there rather than going to the sign-in. If the sign-in stays blocked by such a check, look for a way in without signing in — "Pay as guest", "Quick pay", "View bill", "Find my account" — and use fill_account_number (with the property's ZIP code if asked); statements found that way count the same. If a captcha still blocks you (a picture puzzle, or the check keeps failing), finish with captcha (on the owner's own computer they may solve it, and you are then shown the page to carry on). If the login you submit is rejected, finish with bad_login. An "incorrect username or password" message already on the page before you have submitted anything is left over from an earlier visit: sign in anyway, once. If a code you entered is rejected, ask_owner_for_code once more for a fresh one; after a second rejection finish with no_code — never start the login over.
 Once you are signed in (you see the account, a greeting, a Log out button), an error after that — a bill viewer that fails, "unable to process your request" on one page — is not the site refusing the browser: go back and try another way to the statements ("View bill", "Billing history", "Documents", "View policy documents", "Statements"), and finish with blocked, saying which page failed, only when none works. Before signing in: if the site refuses the browser itself (Access Denied, "invalid request", "unable to process your request" right after submitting the sign-in, a bot check), finish with turned_away at once: never submit the login a second time — each retry makes the site more suspicious and can lock the owner's account.
 If the portal says a statement's PDF is not available yet ("not available at this time", "try again later") for a bill from the last ten days, save that bill's page with save_page_as_statement (its own bill date) so the bill is on file — Sollux comes back for the PDF and it replaces the page — then carry on with the other bills. Every bill dated after the one on file is wanted: do not stop at the first.
 If the portal has no statement documents at all (premium financing, some lenders), use save_page_as_statement on each account's payment schedule / history page, and on its main summary page when that shows an amount due or fees due (late fee, NSF fee) — so new fees are caught on every fetch.
-Always end with the finish tool, never with a message. If the page seems gone or closed, call look: the browser follows the site to its newest tab. Each action returns the page as it is afterwards: do not call look after it. Fill and submit in one step (submitRef). A typical visit is: look, fill_login (with submit), code if asked, open billing/statements, download, finish — aim for about 10 steps. When several accounts are listed, choose the one matching the account number, else the address. The account number is what identifies the account: the address a portal shows is often the owner's mailing address, not the property's, so an account whose number matches is the right one whatever address it shows.`;
+Always end with the finish tool, never with a message. If the page seems gone or closed, call look: the browser follows the site to its newest tab. Each action returns the page as it is afterwards, and the first message shows the page you start on: do not call look after them. Fill and submit in one step (submitRef). A typical visit is: fill_login (with submit), code if asked, open billing/statements, download, finish — aim for under 10 steps. Go straight for the bill: View bill, Billing history, Statements, Documents. Account-management pages (Add or remove accounts, Profile, Contact preferences, Payment methods, Member services, Paperless settings) never hold statements: do not open them to check anything. Each statement saved is reported with its date, amount and whether it was new — once every bill dated after the one on file is saved (or the newest is already on file), finish. When several accounts are listed, choose the one matching the account number, else the address. The account number is what identifies the account: the address a portal shows is often the owner's mailing address, not the property's, so an account whose number matches is the right one whatever address it shows.`;
   // Every step that changed the page, in order: replayed ones and Claude's.
   // The ones before the first download become the recipe for next time.
   const steps: RecipeStep[] = [];
+  // The page's address after each of those steps ('' for a replayed one): detours are taken out by it (withoutDetours).
+  const stepUrls: string[] = [];
   let navDone = false;
   const recipe = lookup ? null : await loadRecipe(account.id, host, { ownOnly: ownWindow });
+  // The way in and to the statement, and the click that gave its PDF last time (the route's last step).
+  const navSteps = recipe ? recipe.steps.filter(st => st.tool !== 'download') : [];
+  const routeEnd = recipe?.steps.find((st): st is Extract<RecipeStep, { tool: 'download' }> => st.tool === 'download') ?? null;
+  // Tried once a run: the site's generic error right after a sign-in, with an old saved sign-in put back in the browser.
+  let clearedStale = false;
+  const clearAndReopen = async (): Promise<void> => {
+    clearedStale = true;
+    say('The site answered the sign-in with an error — clearing its old saved sign-in and opening the login again');
+    for (const root of allowed) {
+      const domain = new RegExp(`(^|\\.)${root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+      await ctx.clearCookies({ domain }).catch(() => {});
+    }
+    await page.goto(loginUrl, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+    await page.waitForTimeout(1200);
+    lastPage = await describe(page, secrets).catch(() => '');
+  };
+  const staleSignIn = async (): Promise<boolean> => !clearedStale && restoredCookies && SITE_ERROR_TEXT.test(lastPage.slice(0, 3000)) && !(await looksSignedIn(page, lastPage));
+  // Where the agent took over, for taking detours out of what it did (the steps before are the replayed route).
+  let aiFrom = 0, aiBaseUrl = '';
+  // The saved route brought in the bill that was due: no AI step at all.
+  let fastDone = false;
 
   try {
     // Say which browser this is, so a run that was turned away shows why.
@@ -1079,19 +1172,73 @@ Always end with the finish tool, never with a message. If the page seems gone or
         + `Carry on to the invoices from here.\n\n${lastPage = await describe(page, secrets)}`;
     }
     if (recipe) {
-      say(`Replaying the saved route (${recipe.steps.length} steps, no AI)`);
-      const done = await replay(page, recipe.steps, { username, password }, h => allowed.has(rootOf(h)));
+      say(`Replaying the saved route (${navSteps.length} steps, no AI)`);
+      let done = await replay(page, navSteps, { username, password }, h => allowed.has(rootOf(h)));
+      await follow();
+      lastPage = await describe(page, secrets).catch(() => '');
+      // SDG&E answered the replayed sign-in with "unable to process your request": the old sign-in put back in
+      // the browser, not the password. Its cookies cleared, the route is replayed once more on a clean slate.
+      if (done < navSteps.length && await staleSignIn()) {
+        await clearAndReopen();
+        say(`Replaying the saved route again (${navSteps.length} steps, no AI)`);
+        done = await replay(page, navSteps, { username, password }, h => allowed.has(rootOf(h)));
+        await follow();
+        lastPage = await describe(page, secrets).catch(() => '');
+      }
       run.replayed = done;
-      steps.push(...recipe.steps.slice(0, done));
+      steps.push(...navSteps.slice(0, done));
+      stepUrls.push(...navSteps.slice(0, done).map(() => ''));
       try { const h = new URL(page.url()).hostname; if (h) allowed.add(rootOf(h)); } catch { /* about:blank */ }
-      if (done === recipe.steps.length) {
+      if (done === navSteps.length) {
+        // The route's last click may have opened the bill in a tab of its own.
+        if (await toNewTab()) lastPage = await describe(page, secrets).catch(() => '');
         // A replay that ran to the end has not necessarily signed in (the site
         // may have answered Access Denied): only a page showing the account says so.
-        signedIn = await looksSignedIn(page, await describe(page, secrets).catch(() => ''));
-        opening = "Start. A previous run's steps were replayed: the browser should be signed in and on the page with the statement history. Look, then download what is new — or finish if nothing is.";
+        signedIn = await looksSignedIn(page, lastPage);
+        opening = "Start. A previous run's steps were replayed: the browser should be signed in and on the page with the statement history (below). Download what is new — or finish if nothing is.";
+        // The bill the route leads to, brought in without the AI: a PDF the page downloads as it opens, else the
+        // click that gave the PDF last time. Done when it is the bill that was due and nothing is missing before it.
+        if (!others.length && !isCard) {
+          await page.waitForTimeout((remote as Browser | null) ? 2500 : 1000);
+          await cameDown();
+          if (!filedResults.length && routeEnd) {
+            const el = await findTarget(page, routeEnd.target, 6000);
+            if (el) {
+              say(`Downloading the statement the saved route leads to ("${routeEnd.target.label.slice(0, 40)}", no AI)`);
+              let pdf: Buffer | null = null;
+              capturing = true;
+              try { pdf = await capturePdf(ctx, page, () => el.click({ timeout: 10000 }), (remote as Browser | null) ? remoteFiles : undefined, fileLate); } catch { /* the agent takes over */ } finally { capturing = false; }
+              const hash = pdf ? crypto.createHash('sha256').update(pdf).digest('hex') : '';
+              if (pdf && !pdfsSeen.has(hash)) {
+                pdfsSeen.set(hash, `statement ${pdfsSeen.size + 1}`);
+                run.downloads++;
+                const r: IntakeResult = await fileOne(pdf, `${account.providerName.replace(/[^\w]+/g, '_')}_statement_${run.downloads}.pdf`, account.id).catch(err => ({ outcome: 'error' as const, error: String(err) }));
+                if (r.outcome === 'filed') { run.filed++; run.filedFor![r.utilityAccountId] = (run.filedFor![r.utilityAccountId] ?? 0) + 1; (run.filedList ??= []).push({ accountId: r.utilityAccountId, statementDate: r.statementDate, amount: r.amount, was: r.was }); if (r.statementDate) pdfsSeen.set(hash, r.statementDate); }
+                else if (r.outcome === 'review') { run.review++; review.push(r.reviewItem); reviewedFor.add(account.id); }
+                else if (r.outcome !== 'error') run.applied++;
+                filedResults.push(r);
+                savedAs.set(hash, filedWords(r));
+              }
+              if (pdf) { navDone = true; if (pdfStepAt == null) { pdfStepAt = steps.length; pdfTarget = routeEnd.target; } }
+            }
+          }
+          lateNote = '';
+          if (filedResults.length) {
+            const mine = filedResults.filter((r): r is Extract<IntakeResult, { outcome: 'filed' }> => r.outcome === 'filed' && r.utilityAccountId === account.id)
+              .sort((a, b) => String(b.statementDate ?? '').localeCompare(String(a.statementDate ?? '')))[0];
+            const dates = (await db.statement.findMany({ where: { utilityAccountId: account.id, isScheduled: false, statementDate: { lte: new Date() } }, orderBy: { statementDate: 'desc' }, take: 6, select: { statementDate: true } }).catch(() => [])).map(r => r.statementDate);
+            if (mine && routeGotTheBill({ since, got: mine.statementDate, was: mine.was, cycleDays: cycleDaysOf(dates) })) {
+              fastDone = true;
+              run.summary = `Replayed the saved route and brought in ${filedWords(mine)} — the bill that was due, with no AI steps.`;
+              if (forAccounts[0].last4) run.accountResults = { [forAccounts[0].last4]: 'downloaded' };
+            } else {
+              opening = `${opening} Before you were asked, Sollux replayed the saved route and this came down and was saved: ${filedResults.map(filedWords).join('; ')}. Get any other bill dated after ${since ?? 'the last 12 months'} that is not on file yet, or finish if there is none — do not download that one again.`;
+            }
+          }
+        }
       } else {
         await recipeWorked(recipe.key, false);
-        opening = `Start. A previous run's steps were replayed but the site has changed at step ${done + 1} of ${recipe.steps.length}; the browser is wherever that left it (possibly the login page). Look, and carry on to the statements.`;
+        opening = `Start. A previous run's steps were replayed but the site has changed at step ${done + 1} of ${navSteps.length}; the browser is wherever that left it (possibly the login page; below). Carry on to the statements.`;
       }
     }
     // The software behind the page the browser landed on (a portal's own footer: "Powered by Paymentus"),
@@ -1102,11 +1249,27 @@ Always end with the finish tool, never with a message. If the page seems gone or
     } catch { /* about:blank */ }
     const learned = lookup ? null : playbookNote(playbook);
     if (learned) opening = `${opening}\n\n${learned}`;
+    // The page itself goes with the first message: every run used to spend its first step on "look".
+    if (!lookup && !fastDone) {
+      if (!lastPage) { await toNewTab(); lastPage = await describe(page, secrets).catch(() => ''); }
+      // Opened on a page saying an earlier sign-in ended (Nelnet's unfinished two-factor): back to the login first.
+      if (!signedIn && !backFromEnded && (SESSION_ENDED_URL.test(page.url()) || SESSION_ENDED_TEXT.test(lastPage.slice(0, 2500)))) {
+        backFromEnded = true;
+        say('The site ended an earlier sign-in — opening the login again');
+        await page.goto(loginUrl, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+        await page.waitForTimeout(1200);
+        lastPage = await describe(page, secrets).catch(() => '');
+        opening = `${opening}\n\nThe site first showed that an earlier sign-in had ended or was not finished, so Sollux opened the login page again: sign in from here.`;
+      }
+      opening = `${opening}\n\n${lastPage}${await tabsNote()}`;
+    }
     const messages: Anthropic.MessageParam[] = [{ role: 'user', content: opening }];
-    const stepLimit = (recipe && run.replayed === recipe.steps.length ? MAX_STEPS : MAX_STEPS_FIRST) + (n - 1) * 10;
+    aiFrom = steps.length;
+    aiBaseUrl = page.url();
+    const stepLimit = (recipe && run.replayed === navSteps.length ? MAX_STEPS : MAX_STEPS_FIRST) + (n - 1) * 10;
     // Room after a late sign-in: at least STEPS_AFTER_SIGN_IN from it, never past the absolute limit.
     const limit = () => Math.min(MAX_STEPS_ABSOLUTE, Math.max(stepLimit, signedInStep != null ? signedInStep + STEPS_AFTER_SIGN_IN : 0));
-    for (let step = 0; step < limit() && Date.now() < deadline && !cancelled; step++) {
+    for (let step = 0; !fastDone && step < limit() && Date.now() < deadline && !cancelled; step++) {
       stepNow = step;
       if ((run.costUsd ?? 0) >= costCap) { run.error = `Stopped after spending $${(run.costUsd ?? 0).toFixed(2)} without finishing — the portal needs a look.`; break; }
       // Cached: each step resends the run so far, and reads it back at a tenth of the price.
@@ -1243,6 +1406,11 @@ Always end with the finish tool, never with a message. If the page seems gone or
               if (i.submitRef != null && fields.pass) submittedLogin = true;
               content = await after(i.submitRef != null ? 'Signed in details entered and submitted.' : 'Entered.');
               if (i.passwordRef != null && i.submitRef != null && await looksSignedIn(page, lastPage)) signedIn = true;
+              // The site's generic error straight after the sign-in, with an old sign-in put back in this browser.
+              if (i.submitRef != null && fields.pass && await staleSignIn()) {
+                await clearAndReopen();
+                content = `Signed in details entered and submitted, but the site answered with its generic error ("unable to process your request"). That comes from the old sign-in Sollux had kept for this login, not from the password: Sollux cleared this site's saved cookies and opened the login page again. Sign in once more with fill_login. If the same error comes back, finish with turned_away.\n\n${lastPage}${await tabsNote()}`;
+              }
               break;
             }
             case 'press': await page.keyboard.press(String(i.key)); content = await after(`Pressed ${i.key}.`); break;
@@ -1295,8 +1463,7 @@ Always end with the finish tool, never with a message. If the page seems gone or
               // Only the account this statement is for: on a login with several, another
               // account's bill a day apart is not this one (one IID account's statement
               // passed for the other's, dated a day later, which was never downloaded).
-              const forWhom = String(i.account ?? '').replace(/\D/g, '').slice(-4);
-              const whose = forWhom ? forAccounts.find(a => a.last4 === forWhom)?.id : forAccounts.length === 1 ? forAccounts[0].id : undefined;
+              const whose = forAccounts.length === 1 ? forAccounts[0].id : whichAccount(i.account, forAccounts)?.id;
               const onFile = day && !isCard ? await db.statement.findMany({ where: { utilityAccountId: { in: whose ? [whose] : forAccounts.map(a => a.id) }, isScheduled: false, statementDate: { gte: new Date(day.getTime() - 36e5 * 36), lte: new Date(day.getTime() + 36e5 * 36) } }, select: { utilityAccountId: true, pdfS3Key: true, statementDate: true, rawDataJson: true } }) : [];
               // On file with its PDF, or an older month on file without one (only the newest may still need its PDF).
               // The portal's page saved in its place is not the PDF: the PDF is still wanted.
@@ -1316,14 +1483,28 @@ Always end with the finish tool, never with a message. If the page seems gone or
                 content = `The ${i.statementDate} statement is already on file — not downloaded. Downloaded this run: ${got}. Move to an older or newer one, or finish.`;
                 break;
               }
-              const pdf = u.name === 'save_page_as_statement' ? await pageAsPdf(page)
-                : await capturePdf(ctx, page, () => el(i.ref).click({ timeout: 10000 }), (remote as Browser | null) ? remoteFiles : undefined, fileLate);
-              if (lateNote) { content = lateNote; lateNote = ''; }
-              if (!pdf) { content = 'No PDF came back from that click. Try the link that opens or downloads the statement itself.'; break; }
+              // What is clicked, read before the click changes the page: the route's last step if it gives the first PDF.
+              const clicked = u.name === 'download_statement' ? await targetOf(page, i.ref).catch(() => null) : null;
+              let pdf: Buffer | null;
+              if (u.name === 'save_page_as_statement') pdf = await pageAsPdf(page);
+              else {
+                capturing = true;
+                try { pdf = await capturePdf(ctx, page, () => el(i.ref).click({ timeout: 10000 }), (remote as Browser | null) ? remoteFiles : undefined, fileLate); }
+                finally { capturing = false; }
+              }
+              const late = lateNote ? `${lateNote} ` : '';
+              lateNote = '';
+              if (!pdf) { content = `${late}No PDF came back from that click. Try the link that opens or downloads the statement itself.`; break; }
               // The same file again (Blue Shield's past bills gave one PDF over
               // and over; the run read it ten times and ran out of steps):
               // not read again, and the agent is told so.
               const hash = crypto.createHash('sha256').update(pdf).digest('hex');
+              if (pdfsSeen.has(hash) && lateHashes.has(hash)) {
+                // It came down by itself when the page opened, and was saved then: this click is the way to it.
+                if (clicked && pdfTarget == null && pdfStepAt === steps.length) pdfTarget = clicked;
+                content = `That statement had already come down by itself when the page opened, and was saved: ${savedAs.get(hash)}. Nothing more to do with this link — go on to any other bill that is new, or finish.`;
+                break;
+              }
               if (pdfsSeen.has(hash)) {
                 repeats++;
                 if (repeats >= 3) {
@@ -1336,13 +1517,13 @@ Always end with the finish tool, never with a message. If the page seems gone or
                   content = 'Stopped: the same PDF three times.';
                   break;
                 }
-                content = `That is the same PDF as one already downloaded this run (${pdfsSeen.get(hash)}) — not saved again. Downloaded this run: ${got}. This link does not give a different statement: try a different row, or finish.`;
+                content = `${late}That is the same PDF as one already downloaded this run (${savedAs.get(hash) ?? pdfsSeen.get(hash)}) — not saved again. Downloaded this run: ${got}. This link does not give a different statement: try a different row, or finish.`;
                 break;
               }
               pdfsSeen.set(hash, String(i.statementDate ?? `statement ${pdfsSeen.size + 1}`));
               run.downloads++;
               // The way to the first real PDF is what the playbook keeps (this click is the next recorded step).
-              if (u.name === 'download_statement' && pdfStepAt == null) pdfStepAt = steps.length;
+              if (u.name === 'download_statement' && pdfStepAt == null) { pdfStepAt = steps.length; pdfTarget = clicked; }
               if (u.name === 'save_page_as_statement') savedPage = true;
               const name = `${account.providerName.replace(/[^\w]+/g, '_')}_${String(i.statementDate ?? run.downloads).replace(/[^\w-]+/g, '_')}.pdf`;
               // The account the agent had open: a document that prints no number Sollux can
@@ -1354,7 +1535,11 @@ Always end with the finish tool, never with a message. If the page seems gone or
               else if (r.outcome === 'review') { run.review++; review.push(r.reviewItem); if (designated) reviewedFor.add(designated); }
               else if (r.outcome === 'error') content = `Saved, but: ${r.error}`;
               else run.applied++;
-              if (content === 'ok' || content.startsWith('Also saved')) content = `${content === 'ok' ? '' : `${content} `}Statement saved (${r.outcome}). Downloaded this run: ${[...pdfsSeen.values()].join(', ')}.`;
+              filedResults.push(r);
+              savedAs.set(hash, filedWords(r));
+              if (r.outcome === 'filed' && r.statementDate) pdfsSeen.set(hash, r.statementDate);
+              // What it was, with its date: the agent can tell from it whether anything newer is left to get.
+              if (content === 'ok') content = `${late}Saved: ${filedWords(r)}. Downloaded this run: ${[...pdfsSeen.values()].join(', ')}.`;
               break;
             }
             case 'ask_owner_for_code': {
@@ -1571,25 +1756,25 @@ Always end with the finish tool, never with a message. If the page seems gone or
               // done — Eternal Hills' run saved one contract and stopped without
               // switching to the second. Told once which ones are left.
               if (i.outcome === 'done' && others.length && !toldAccounts) {
-                const said = new Map<string, string>((Array.isArray(i.accounts) ? i.accounts : []).map((a: { account?: unknown; result?: unknown }): [string, string] => [String(a.account ?? '').replace(/\D/g, '').slice(-4), String(a.result ?? '')]));
-                const left = [{ id: account.id, last4: forAccounts[0].last4, address: account.property?.address ?? '' }, ...others.map(o => ({ id: o.id, last4: last4(o.accountNumber), address: o.property.address }))]
+                const said = new Map<string, string>(reportedResults(i.accounts));
+                const left = forAccounts
                   .filter(a => !run.filedFor![a.id] && !reviewedFor.has(a.id) && !['nothing_new', 'not_listed'].includes(said.get(a.last4) ?? ''));
                 if (left.length) {
                   toldAccounts = true;
-                  content = `Not finished: ${left.map(a => `account ending ${a.last4 || '?'}${a.address ? ` (${a.address})` : ''}`).join(', ')} ${left.length === 1 ? 'has' : 'have'} not been opened in this run. Switch to ${left.length === 1 ? 'it' : 'each'} (account picker, "switch account", a list of accounts or contracts), open its statements or payment history, and download or save it with account set to its last 4. If ${left.length === 1 ? 'it is' : 'one is'} not on this login, finish with that account reported as not_listed; if there is nothing new, as nothing_new.`;
+                  content = `Not finished: ${left.map(a => accountLine(a)).join('; ')} — ${left.length === 1 ? 'has' : 'have'} not been opened in this run. Switch to ${left.length === 1 ? 'it' : 'each'} (account picker, "switch account", a list of accounts or contracts — by its number, else its service address), open its statements or payment history, and download or save it with account set to its ending as listed. If ${left.length === 1 ? 'it is' : 'one is'} not on this login, finish with that account reported as not_listed; if there is nothing new, as nothing_new.`;
                   break;
                 }
               }
               finished = true;
               run.ok = i.outcome === 'done';
               run.summary = String(i.summary ?? '').slice(0, 500);
-              if (Array.isArray(i.accounts)) run.accountResults = Object.fromEntries(i.accounts.map((a: { account?: unknown; result?: unknown }) => [String(a.account ?? '').replace(/\D/g, '').slice(-4), String(a.result ?? '')]));
+              if (Array.isArray(i.accounts)) run.accountResults = Object.fromEntries(reportedResults(i.accounts));
               if (!run.ok) run.error = { bad_login: 'The portal rejected the username or password.', captcha: 'The portal showed a captcha the agent cannot solve — sync this one by email or upload.', no_code: `The portal asked for a verification code or sign-in link and none was found. ${mailNote || 'It may go to your phone.'}${opts.interactive ? '' : ' Press Fetch now to type it yourself.'}`, turned_away: 'turned_away', blocked: 'The agent could not get to the statements.' }[String(i.outcome)] + (run.summary ? ` ${run.summary}` : '');
               break;
             default: content = 'Unknown tool.';
           }
-          if (rec) steps.push(rec);
-          if (recAfter) steps.push(recAfter);
+          if (rec) { steps.push(rec); stepUrls.push(page.url()); }
+          if (recAfter) { steps.push(recAfter); stepUrls.push(page.url()); }
         } catch (err) {
           const why = err instanceof Error ? err.message.split('\n')[0] : String(err);
           content = `Failed: ${why}`;
@@ -1621,13 +1806,20 @@ Always end with the finish tool, never with a message. If the page seems gone or
       run.error = `The agent ran out of steps before finishing (last on ${at ? `"${at.slice(0, 80)}" — ` : ''}${page.url().slice(0, 120)}).`;
     }
     if (!run.error) run.ok = true;
-    // Reached the statements: keep the way there for next time.
+    // Reached the statements: keep the way there for next time — the steps the agent added after a replayed
+    // route too (a route replayed to the end used to be kept as it was, so the agent's way on from it was found
+    // again on every run), without the detours, and with the click that gave the PDF at its end.
     if (run.ok && navDone && !lookup) {
-      if (recipe && run.replayed === recipe.steps.length) await recipeWorked(recipe.key, true);
+      const replayedAll = !!recipe && run.replayed === navSteps.length;
+      // Several accounts on the login: a switch to another account can look like a detour (back on the same page), so kept.
+      const nav = others.length ? steps : withoutDetours(steps, stepUrls, aiFrom, aiBaseUrl);
+      const end = pdfTarget ?? (replayedAll && steps.length === navSteps.length ? routeEnd?.target ?? null : null);
+      const route: RecipeStep[] = end ? [...nav, { tool: 'download', target: end }] : nav;
+      if (replayedAll && JSON.stringify(route) === JSON.stringify(recipe!.steps)) await recipeWorked(recipe!.key, true);
       else {
-        await saveRecipe(account.id, host, steps, { ownOnly: ownWindow });
+        await saveRecipe(account.id, host, route, { ownOnly: ownWindow });
         // A second login's route is its own: kept for each account it holds, whichever leads the next run.
-        if (ownWindow) for (const o of others) await saveRecipe(o.id, host, steps, { ownOnly: true });
+        if (ownWindow) for (const o of others) await saveRecipe(o.id, host, route, { ownOnly: true });
       }
     }
   } catch (err) {
@@ -1691,7 +1883,7 @@ Always end with the finish tool, never with a message. If the page seems gone or
   run.vendor = vendor;
   try { run.host = new URL(page.url()).hostname || start.hostname; } catch { run.host = start.hostname; }
   run.via = where.startsWith('On ') ? 'COMPUTER' : 'CLOUD';
-  run.route = { toPdf: pdfStepAt != null ? clicks(signedInAt, pdfStepAt + 1) : null, clicked: clicks(signedInAt, steps.length) };
+  run.route = { toPdf: pdfStepAt != null ? [...clicks(signedInAt, pdfStepAt), ...(pdfTarget ? [pdfTarget.label] : [])] : null, clicked: clicks(signedInAt, steps.length) };
   run.gotPdf = pdfStepAt != null;
   run.savedPage = savedPage;
   return run;

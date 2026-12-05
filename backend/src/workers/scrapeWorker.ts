@@ -16,6 +16,7 @@ import { cardFetchSkip } from '../lib/cardFetchSchedule';
 import { uploadDocument, buildStatementKey } from '../services/s3Service';
 import { guardWorker } from './redisGuard';
 import { insightQueue, scrapeQueue, createWorkerConnection, workerTuning } from './queues';
+import { notReachedOf } from '../lib/fetchRoute';
 import { websiteFor, isLookupPage, isLookupAccount } from '../lib/providerDirectory';
 
 interface ScrapeJobData {
@@ -32,6 +33,10 @@ interface ScrapeJobData {
   syncJobId?: string;
   /** Use the portal agent even though a built-in scraper exists (that scraper just failed). */
   forceAgent?: boolean;
+  /** A run for the accounts an earlier sign-in did not reach; never followed up again. */
+  followUp?: boolean;
+  /** The same login's accounts this run is for (the rest were checked already): all of them when unset. */
+  only?: string[];
 }
 
 // Normalise account number for matching (strip dashes/spaces/case)
@@ -189,7 +194,7 @@ export async function agentJob(job: Job<ScrapeJobData>, account: { id: string; p
     // email" left "clicking Log in" on screen for the two minutes it took).
     // The same login's other accounts ride along: their rows show this run, and
     // a Fetch already queued for one of them is answered by it.
-    const also = await sameLogin(utilityAccountId);
+    const also = (await sameLogin(utilityAccountId)).filter(o => !job.data.only || job.data.only.includes(o.id));
     const me = await db.utilityAccount.findUnique({ where: { id: utilityAccountId }, select: { accountNumber: true } });
     const myLabel = me?.accountNumber ? `··${String(me.accountNumber).slice(-4)}` : account.providerName;
     const alsoJobs: string[] = [];
@@ -236,7 +241,21 @@ export async function agentJob(job: Job<ScrapeJobData>, account: { id: string; p
     // Only what the agent says it did for each account counts: SDG&E ··70 3
     // was marked "nothing new" though its Oct 2 bill was on the portal — the
     // run had never opened that account.
+    // The ones the sign-in never got to (SDG&E's run checked four of six accounts and finished): fetched in a run
+    // of their own a little later, once — they used to wait for the owner to press Fetch now on each.
+    const notReached = notReachedOf(r, also);
+    const followUp = notReached.length > 0 && !job.data.followUp;
+    if (followUp) {
+      const [lead, ...rest] = notReached;
+      const waiting = `Not reached in the same sign-in as ${myLabel} — Sollux fetches it in a sign-in of its own next`;
+      await db.utilityAccount.updateMany({ where: { id: { in: notReached.map(o => o.id) } }, data: { lastSyncStatus: 'PENDING' } }).catch(() => {});
+      await db.syncJob.updateMany({ where: { id: { in: alsoJobs }, utilityAccountId: { in: notReached.map(o => o.id) } }, data: { progress: waiting } }).catch(() => {});
+      const leadJob = await db.syncJob.findFirst({ where: { id: { in: alsoJobs }, utilityAccountId: lead.id, status: 'PENDING' }, select: { id: true } }).catch(() => null);
+      await scrapeQueue.add('scrape', { utilityAccountId: lead.id, manual: !!job.data.manual, forceAgent: true, followUp: true, only: rest.map(o => o.id), ...(leadJob ? { syncJobId: leadJob.id } : {}) },
+        { jobId: `not-reached-${lead.id}-${Date.now()}`, delay: 30_000, removeOnComplete: { count: 100 }, removeOnFail: { count: 50 } }).catch(err => console.warn('[ScrapeWorker] follow-up not queued:', err instanceof Error ? err.message : err));
+    }
     for (const o of also) {
+      if (followUp && notReached.some(x => x.id === o.id)) continue;
       const filed = r.filedFor?.[o.id] ?? 0;
       const said = o.last4 ? r.accountResults?.[o.last4] : undefined;
       const ok = r.ok && (filed > 0 || said === 'nothing_new' || said === 'downloaded');

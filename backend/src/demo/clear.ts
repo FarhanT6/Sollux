@@ -9,6 +9,9 @@ import { db } from '../config/db';
 export async function clearDemoAccount(userId: string): Promise<void> {
   const u = await db.user.findUnique({ where: { id: userId }, select: { isDemo: true } });
   if (!u?.isDemo) throw new Error('Only a demo account is cleared.');
+  // Saved routes to a statement are kept by account, not by user: the demo's own go with it.
+  const routes = (await db.utilityAccount.findMany({ where: { property: { userId } }, select: { id: true } })).map(a => `acct:${a.id}`);
+  if (routes.length) await db.portalRecipe.deleteMany({ where: { key: { in: routes } } });
   const cols = await db.$queryRawUnsafe<{ table_name: string; column_name: string }[]>(
     `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name IN ('userId', 'ownerUserId') AND NOT (table_name = 'users' AND column_name = 'userId')`);
   let left = cols.map(c => ({ table: c.table_name, column: c.column_name }));
