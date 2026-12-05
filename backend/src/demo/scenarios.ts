@@ -271,6 +271,29 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     }
   }
 
+  // ── 2i. A fetch the saved route finished with no AI steps ─────────────────────────────────────
+  // The route runs to the bill and the click that gave its PDF (lib/fetchRoute.ts); it is kept per account
+  // (acct:<id>), so the demo writes its own and clear.ts takes it away. Never a site-wide one (host:).
+  {
+    const gas = c.accounts.find(a => a.spec.provider === 'SoCalGas');
+    const newest = gas?.statements[gas.statements.length - 1];
+    if (gas && newest) {
+      const at = addDays(TODAY, -1);
+      await db.portalRecipe.upsert({ where: { key: `acct:${gas.id}` }, update: {}, create: { key: `acct:${gas.id}`, host: 'socalgas.com', successes: 3, steps: [
+        { tool: 'fill_login', user: { tag: 'input', label: 'Username', type: 'text' }, pass: { tag: 'input', label: 'Password', type: 'password' } },
+        { tool: 'click', target: { tag: 'button', label: 'Sign in' } },
+        { tool: 'click', target: { tag: 'a', label: 'Billing & payments', href: '/billing' } },
+        { tool: 'download', target: { tag: 'a', label: 'View bill (PDF)' } },
+      ] as unknown as Prisma.InputJsonValue } });
+      await db.syncJob.create({ data: { utilityAccountId: gas.id, status: 'SUCCESS', startedAt: at, completedAt: addDays(at, 0.001), statementsFound: 1, costUsd: 0,
+        progress: `Replayed the saved route and brought in the ${ymd(newest.statementDate)} statement ($${newest.amountDue.toFixed(2)}, new) — the bill that was due, with no AI steps.` } });
+      await db.utilityAccount.update({ where: { id: gas.id }, data: { lastAgentRunAt: at, lastSyncedAt: at, lastSyncStatus: 'SUCCESS' } });
+      scn('saved-route-no-ai', 'A monthly fetch that costs nothing: the saved route runs to the bill',
+        'Once a fetch has found its way to a bill, the way is kept — the sign-in, the clicks after it (without the detours the agent took on the way), and the link that gave the PDF. The next fetch replays all of it in the browser and downloads the bill without asking the AI anything; it finishes there when that is the bill that was due and none is missing before it. A bill PDF that downloads by itself as its page opens is filed and told to the agent, which goes on from there instead of looking for it again. Only a changed site or a missing month brings the AI in.',
+        'SoCalGas — Settings → AI usage → Statement fetching ("Recipe saved", the last run’s line and its $0.00)');
+    }
+  }
+
   // ── 3. An HOA's running ledger that reprints the months before it ───────────────────────────────
   {
     const hoa = acct(P.palmbay, 'Keystone HOA');

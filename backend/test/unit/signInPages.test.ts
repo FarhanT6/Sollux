@@ -26,3 +26,12 @@ test('a page still part of signing in is never kept as signed in; the account pa
     assert.ok(!AUTH_STEP_URL.test(u), u);
   }
 });
+
+test("the site's generic error after a sign-in is recognised; a normal page is not", async () => {
+  const { SITE_ERROR_TEXT } = await import('../../src/lib/signInPages');
+  assert.ok(SITE_ERROR_TEXT.test('Sorry. We are unable to process your request at this time. Please try again later.'));
+  assert.ok(SITE_ERROR_TEXT.test('Something went wrong. Please try again.'));
+  assert.ok(SITE_ERROR_TEXT.test('An unexpected error has occurred.'));
+  assert.ok(!SITE_ERROR_TEXT.test('Log into My Energy Center Username Password Save Username Log In Forgot Username or Password?'));
+  assert.ok(!SITE_ERROR_TEXT.test('Welcome back. Your current balance is $76.54, due 12/16/2026.'));
+});

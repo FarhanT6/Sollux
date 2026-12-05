@@ -25,7 +25,9 @@ export type RecipeStep =
   | { tool: 'select'; target: Target; label: string }
   | { tool: 'fill_login'; user?: Target; pass?: Target }
   | { tool: 'press'; key: string }
-  | { tool: 'goto'; url: string };
+  | { tool: 'goto'; url: string }
+  /** The click that gave the statement PDF, kept at the end of the route (lib/fetchRoute.ts): not replayed as a click — the agent downloads with it. */
+  | { tool: 'download'; target: Target };
 
 const INTERACTIVE = 'a,button,input,select,textarea,[role=button],[role=link],[role=tab],[role=menuitem],[onclick]';
 
@@ -50,6 +52,7 @@ export async function targetOf(page: Page, ref: number): Promise<Target | null> 
 }
 
 /** The element on the page now that matches a recorded target, waiting a little for it to render. */
+export async function findTarget(page: Page, t: Target, waitMs = 8000): Promise<Locator | null> { return find(page, t, waitMs); }
 async function find(page: Page, t: Target, waitMs = 8000): Promise<Locator | null> {
   const until = Date.now() + waitMs;
   while (Date.now() < until) {
@@ -202,6 +205,7 @@ export async function replay(page: Page, steps: RecipeStep[], login: { username:
   let done = 0;
   for (const s of steps) {
     try {
+      if (s.tool === 'download') break; // the end of the route: the agent downloads with it
       if (s.tool === 'goto') {
         const url = new URL(s.url);
         if (url.protocol !== 'https:' || !allowedHost(url.hostname)) break;
