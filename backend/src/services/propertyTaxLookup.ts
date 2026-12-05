@@ -20,11 +20,13 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import { Prisma } from '@prisma/client';
 import fs from 'fs';
 import { db } from '../config/db';
-import { describe, tickCaptcha, captchaPassed } from '../scrapers/portalAgent';
+import { describe, tickCaptcha, captchaPassed, capturePdf } from '../scrapers/portalAgent';
+import { createHash } from 'crypto';
+import { uploadDocument } from './s3Service';
 import { refLocator } from '../scrapers/portalRecipe';
 import { launchPortalContext } from '../scrapers/browser';
 import { BaseScraperProvider } from '../scrapers/base';
-import { connectorFor } from './connector';
+import { connectorFor, filesUrlFor } from './connector';
 import { meteredCreate, paramsFor, PRIMARY_MODEL } from '../ai/models';
 import { withAiContext, costOf, checkBudget } from '../ai/meter';
 import { startUrlFor, cleanReport, sameStreetAddress, sameTaxYear, type LookupReport } from '../lib/taxLookupReport';
@@ -41,6 +43,7 @@ const TOOLS: Anthropic.Tool[] = [
   { name: 'press', description: 'Press a key (Enter, Tab, Escape).', input_schema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] } },
   { name: 'goto', description: 'Open a URL (https only).', input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
   { name: 'back', description: 'Go back one page.', input_schema: { type: 'object', properties: {} } },
+  { name: 'download_bill', description: 'Click [ref], the link that opens or downloads a tax bill as a PDF (View Bill, Print Bill, Bill PDF, View/Print Tax Bill), and keep it in Sollux for that tax year. Never a payment, receipt or checkout link.', input_schema: { type: 'object', properties: { ref: { type: 'number' }, taxYear: { type: 'string', description: 'The bill\'s tax year as the site shows it, e.g. 2025-26' } }, required: ['ref', 'taxYear'] } },
   { name: 'tick_captcha', description: 'Tick a visible "I\'m not a robot" / "Verify you are human" checkbox on the page. On the owner\'s computer, if it asks for pictures, the owner is asked to finish it there and this waits for them.', input_schema: { type: 'object', properties: {} } },
   {
     name: 'report',
@@ -98,6 +101,10 @@ export interface LookupRun {
   saved?: { years: number; defaults: number; added: number };
   /** Why the run was in Sollux's own browser rather than the owner's Chrome, when it was. */
   cloudBecause?: string | null;
+  /** Tax bill PDFs the run downloaded, by tax year (put on those years by saveBillPdfs). */
+  bills?: { taxYear: string; pdf: Buffer }[];
+  /** How many of them were put on a year that had none. */
+  billPdfs?: number;
 }
 export interface ParcelCandidate { apn: string; situsAddress: string | null; owner: string | null; note: string | null }
 
@@ -184,6 +191,8 @@ export async function lookupPropertyTax(propertyId: string, onProgress?: (t: str
     const run = await readTaxes(p, t => onProgress?.(`Reading the tax bill · ${t}`), cancelled);
     run.steps += steps; run.costUsd += costUsd;
     if (run.report?.found) run.saved = await saveReport(p.id, { ...run.report, apn: run.report.apn ?? p.apn });
+    // The bills downloaded go on their years (once a year exists): never over a bill already there.
+    if (run.bills?.length) run.billPdfs = await saveBillPdfs(p.userId, p.id, run.bills);
     // Read, but nothing to keep: say so rather than "looked up" with nothing on file.
     if (run.ok && !run.saved?.years && !run.saved?.defaults) {
       return withHint({ ...run, ok: false, error: `The county site was read for parcel ${p.apn}, but it showed no tax amounts to save.${run.report?.notes ? ` ${run.report.notes}` : ''} Upload the tax bill instead (+ Year → upload), or try again later.` });
@@ -301,9 +310,9 @@ function startParcelUrl(p: Prop, street: boolean): string {
  * not opened or read again (each page costs a step); years on file but not paid
  * are only checked for payment; earlier years not on file are read.
  */
-export async function onFileForLookup(propertyId: string): Promise<{ complete: string[]; open: string[]; redeemed: string[]; openDefaults: string[] }> {
+export async function onFileForLookup(propertyId: string): Promise<{ complete: string[]; open: string[]; redeemed: string[]; openDefaults: string[]; noPdf: string[] }> {
   const [years, defaults] = await Promise.all([
-    db.taxAssessment.findMany({ where: { propertyId }, select: { taxYear: true, status: true, installment1Paid: true, installment2Paid: true, installment2Amount: true, annualTaxAmount: true } }),
+    db.taxAssessment.findMany({ where: { propertyId }, select: { taxYear: true, status: true, installment1Paid: true, installment2Paid: true, installment2Amount: true, annualTaxAmount: true, documentS3Key: true } }),
     db.taxDefault.findMany({ where: { propertyId }, select: { taxYear: true, status: true } }),
   ]);
   const paidInFull = (y: (typeof years)[number]) => y.status === 'PAID' || (!!y.installment1Paid && (!!y.installment2Paid || y.installment2Amount == null || Number(y.installment2Amount) === 0));
@@ -313,12 +322,14 @@ export async function onFileForLookup(propertyId: string): Promise<{ complete: s
     open: years.filter(y => !(paidInFull(y) && Number(y.annualTaxAmount) > 0)).map(y => y.taxYear).sort(byYear),
     redeemed: defaults.filter(d => d.status === 'REDEEMED').map(d => d.taxYear).sort(byYear),
     openDefaults: defaults.filter(d => d.status !== 'REDEEMED').map(d => d.taxYear).sort(byYear),
+    noPdf: years.filter(y => !y.documentS3Key).map(y => y.taxYear).sort(byYear),
   };
 }
 
 /** The lines of the agent's instructions that say what is on file already. */
-export function onFileLines(f: { complete: string[]; open: string[]; redeemed: string[]; openDefaults: string[] }): string {
+export function onFileLines(f: { complete: string[]; open: string[]; redeemed: string[]; openDefaults: string[]; noPdf?: string[] }): string {
   const lines: string[] = [];
+  if (f.noPdf?.length) lines.push(`In Sollux without the bill PDF — download_bill each when its View / Print Bill link is on a page you are on anyway (do not open pages only for an older year's PDF): ${f.noPdf.join(', ')}.`);
   if (f.complete.length) lines.push(`Already in Sollux and paid in full — do NOT open, read or report these years again: ${f.complete.join(', ')}.`);
   if (f.open.length) lines.push(`In Sollux but not paid in full — check only whether each has been paid since (installment paid dates, balance): ${f.open.join(', ')}.`);
   if (f.redeemed.length) lines.push(`Unpaid years already redeemed in Sollux — skip: ${f.redeemed.join(', ')}.`);
@@ -338,12 +349,13 @@ Goal: find the parcel on the county treasurer-tax collector's (or tax collector'
 3. every direct charge and special assessment on the bill (Mello-Roos / CFD, CDD, lighting, vector control …) with its amount and phone number if shown;
 4. every earlier year the site lists, back to the earliest it shows — open its prior years / tax history / previous bills view and read each one, paid or not — except the years already in Sollux as paid in full (below);
 5. anything left unpaid: on California sites the "defaulted" / "prior year" / "redemption" tab (default number like DEF230000268, default date, amount to redeem and the date it is good through, any five-year installment plan of redemption, the power-to-sell date if shown); on Florida sites the tax certificates (number, holder, interest rate, issue date, redemption amount, any tax deed application).
+Bill PDFs: Sollux keeps each year's tax bill. When the site offers a bill as a PDF (View Bill, Print Bill, Bill PDF), call download_bill on that link with its tax year — the current year's, each unpaid year's, and each year you read that Sollux has no PDF for (below). Never a payment, receipt or checkout link.
 Work in this order and report early rather than late: the current bill first, then defaulted / prior years, then values. Rules: read only. Never pay, never start a payment or checkout, never enroll, never sign in, never enter anything but the parcel number. Prefer official county pages and the vendors they link to; ignore paid aggregators and ads. Human checks: a "protected by reCAPTCHA" badge or a check you cannot see is not a block — fill in the search and press it (Begin Search / Search). Only a visible "I'm not a robot" / "Verify you are human" checkbox is: call tick_captcha, then press the search. Never report a captcha before you have pressed the search; if the search is still refused after that, try the county's other official search once, then report found false and say why.
 When done, call report once with the parcel number and everything the pages showed — never estimate a figure the page did not show.
 What Sollux already has for this parcel:
 ${onFile}`;
   const out = await browse(p.userId, startUrlFor(p.state, p.county, p.apn ?? '', p.city), system, TOOLS.find(t => t.name === 'report')!, READ, say, cancelled);
-  run.steps = out.steps; run.costUsd = out.costUsd; run.cloudBecause = out.cloudBecause;
+  run.steps = out.steps; run.costUsd = out.costUsd; run.cloudBecause = out.cloudBecause; run.bills = out.bills;
   if (!out.input) { run.error = out.error ?? 'The tax search did not finish.'; return run; }
   run.report = cleanReport(out.input);
   if (!run.report.sourceUrl) run.report.sourceUrl = out.url ?? null;
@@ -358,7 +370,7 @@ ${onFile}`;
  * browser instead: county tax sites often turn that one away, so the owner is
  * told rather than left with a "not found".
  */
-async function attachOwnersChrome(userId: string, say: (t: string) => void): Promise<{ remote: Browser | null; cloudBecause: string | null }> {
+async function attachOwnersChrome(userId: string, say: (t: string) => void): Promise<{ remote: Browser | null; cloudBecause: string | null; wsUrl?: string }> {
   let why = '';
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt) await new Promise(r => setTimeout(r, 5000));
@@ -367,7 +379,7 @@ async function attachOwnersChrome(userId: string, say: (t: string) => void): Pro
     try {
       const remote = await chromium.connectOverCDP(connector.wsUrl, { timeout: 30_000 });
       say(`on ${connector.name}`);
-      return { remote, cloudBecause: null };
+      return { remote, cloudBecause: null, wsUrl: connector.wsUrl };
     } catch (err) {
       why = err instanceof Error ? err.message.split('\n')[0].slice(0, 160) : String(err);
       console.warn(`[TaxLookup] could not open Chrome on ${connector.name} (try ${attempt + 1}): ${why}`);
@@ -383,13 +395,22 @@ async function attachOwnersChrome(userId: string, say: (t: string) => void): Pro
  * cost limit it is made to finish with what it has found, rather than the
  * run failing with nothing.
  */
+/** At most this many tax bill PDFs a run. */
+const MAX_BILL_PDFS = 8;
 /** How long a lookup on the owner's computer waits for them to finish a human check in the window. */
 const OWNER_CHECK_MS = 3 * 60_000;
 
-async function browse(userId: string, start: string, system: string, finishTool: Anthropic.Tool, limits: { ms: number; steps: number; usd: number }, say: (t: string) => void, cancelled: () => Promise<boolean> = async () => false): Promise<{ input: unknown | null; error?: string; steps: number; costUsd: number; url?: string; cloudBecause: string | null }> {
+async function browse(userId: string, start: string, system: string, finishTool: Anthropic.Tool, limits: { ms: number; steps: number; usd: number }, say: (t: string) => void, cancelled: () => Promise<boolean> = async () => false): Promise<{ input: unknown | null; error?: string; steps: number; costUsd: number; url?: string; cloudBecause: string | null; bills: { taxYear: string; pdf: Buffer }[] }> {
   let steps = 0, costUsd = 0;
-  const { remote, cloudBecause } = await attachOwnersChrome(userId, say);
-  const result = <T extends object>(r: T) => ({ ...r, cloudBecause });
+  const { remote, cloudBecause, wsUrl } = await attachOwnersChrome(userId, say);
+  // Tax bill PDFs downloaded this run, by year; the same file twice is kept once.
+  const bills: { taxYear: string; pdf: Buffer; hash: string }[] = [];
+  const result = <T extends object>(r: T) => ({ ...r, cloudBecause, bills: bills.map(b => ({ taxYear: b.taxYear, pdf: b.pdf })) });
+  // A PDF the owner's Chrome downloads lands on their computer: the connector hands it over (services/connector.ts).
+  const remoteFiles = wsUrl ? async (): Promise<Buffer[]> => {
+    const r = await fetch(filesUrlFor(wsUrl)).then(x => x.json() as Promise<{ files?: { data: string }[] }>);
+    return (r.files ?? []).map(f => Buffer.from(f.data, 'base64'));
+  } : undefined;
   let ctx: BrowserContext;
   if (remote) ctx = remote.contexts()[0] ?? await remote.newContext({ viewport: { width: 1366, height: 900 } });
   else {
@@ -461,6 +482,20 @@ async function browse(userId: string, start: string, system: string, finishTool:
             case 'select': await refLocator(page, Number(i.ref)).selectOption({ label: String(i.label) }); content = await after('Selected.'); break;
             case 'press': await page.keyboard.press(String(i.key)); content = await after(`Pressed ${i.key}.`); break;
             case 'back': await page.goBack({ waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {}); content = await after('Back.'); break;
+            case 'download_bill': {
+              const year = String(i.taxYear ?? '').trim().slice(0, 20);
+              if (!year) { content = 'Give the bill\'s tax year.'; break; }
+              if (bills.length >= MAX_BILL_PDFS) { content = `${MAX_BILL_PDFS} bill PDFs kept already — carry on reading and report.`; break; }
+              say(`downloading the ${year} tax bill`);
+              const pdf = await capturePdf(ctx, page, () => refLocator(page, Number(i.ref)).click({ timeout: 10000 }), remoteFiles);
+              if (!pdf) { content = await after('No PDF came back from that click. If the bill opened as a page instead, carry on reading it; try a "Print Bill" or "PDF" link if there is one.'); break; }
+              const hash = createHash('sha256').update(pdf).digest('hex');
+              const same = bills.find(b => b.hash === hash);
+              if (same) { content = await after(`That is the same PDF as the ${same.taxYear} bill already kept — not kept again.`); break; }
+              bills.push({ taxYear: year, pdf, hash });
+              content = await after(`Kept the ${year} tax bill PDF (${Math.round(pdf.length / 1024)} KB). Carry on.`);
+              break;
+            }
             case 'tick_captcha': {
               if (!(await tickCaptcha(page))) { content = await after('There is no visible checkbox on this page: press the search.'); break; }
               if (await captchaPassed(page)) { content = await after('Ticked: it passed. Press the search now.'); break; }
@@ -505,6 +540,27 @@ const at = (d: string | null | undefined) => (d ? new Date(`${d}T12:00:00Z`) : u
 /** Only what the county showed: a null leaves the field as it was. */
 function present<T extends Record<string, unknown>>(o: T): Partial<T> {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined)) as Partial<T>;
+}
+
+/**
+ * Put each downloaded tax bill PDF on its tax year (the year's "bill" in Sollux, read through a signed URL)
+ * — only on a year on file that has none, so a bill the owner uploaded is never replaced. How many were put.
+ */
+export async function saveBillPdfs(userId: string, propertyId: string, bills: { taxYear: string; pdf: Buffer }[]): Promise<number> {
+  const years = await db.taxAssessment.findMany({ where: { propertyId }, select: { id: true, taxYear: true, documentS3Key: true } });
+  let put = 0;
+  for (const b of bills) {
+    const y = years.find(x => sameTaxYear(x.taxYear, b.taxYear));
+    if (!y || y.documentS3Key) continue;
+    const key = `${userId}/taxes/${propertyId}/${Date.now()}_county-bill-${b.taxYear.replace(/[^0-9A-Za-z-]/g, '_')}.pdf`;
+    try {
+      await uploadDocument(key, b.pdf, 'application/pdf');
+      await db.taxAssessment.update({ where: { id: y.id }, data: { documentS3Key: key } });
+      y.documentS3Key = key;
+      put++;
+    } catch (err) { console.warn('[TaxLookup] bill PDF not stored:', err instanceof Error ? err.message : err); }
+  }
+  return put;
 }
 
 export async function saveReport(propertyId: string, r: LookupReport): Promise<{ years: number; defaults: number; added: number }> {

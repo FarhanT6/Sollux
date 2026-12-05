@@ -86,9 +86,12 @@ test('years on file are passed on: paid ones skipped, unpaid ones only checked',
   await db.taxDefault.create({ data: { propertyId: ids.withApn, taxYear: '2019-20', status: 'REDEEMED' } as any });
   const { onFileForLookup, onFileLines } = await import('../../src/services/propertyTaxLookup');
   const f = await onFileForLookup(ids.withApn);
-  assert.deepEqual(f, { complete: ['2024-25'], open: ['2025-26'], redeemed: ['2019-20'], openDefaults: [] });
+  // Neither year has its bill PDF in Sollux yet.
+  assert.deepEqual(f, { complete: ['2024-25'], open: ['2025-26'], redeemed: ['2019-20'], openDefaults: [], noPdf: ['2025-26', '2024-25'] });
   const lines = onFileLines(f);
   assert.match(lines, /do NOT open, read or report these years again: 2024-25/);
   assert.match(lines, /check only whether each has been paid since .*: 2025-26/);
   assert.match(onFileLines({ complete: [], open: [], redeemed: [], openDefaults: [] }), /read every year/);
+  // Years on file without their bill PDF are named, so the lookup downloads them when it passes their link.
+  assert.match(onFileLines({ complete: ['2024-25'], open: [], redeemed: [], openDefaults: [], noPdf: ['2024-25'] }), /without the bill PDF — download_bill[^\n]*2024-25/);
 });
