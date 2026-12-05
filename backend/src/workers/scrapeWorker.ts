@@ -384,7 +384,9 @@ const worker = new Worker<ScrapeJobData>(
       console.log(`[ScrapeWorker] Sync disabled for ${utilityAccountId}, skipping`);
       // Pressed by hand: say why nothing happened instead of leaving it pending.
       if (job.data.manual) {
-        const why = 'Syncing is turned off for this account (it is marked inactive). Turn it back on from the account to fetch statements.';
+        const why = account.isActive === false
+          ? 'This account is marked inactive, so it is not fetched. Reactivate it (More → Reactivate account) to fetch its statements.'
+          : 'Fetching is turned off for this account. Turn it on at the top of the account page (Fetching is off → Turn on).';
         if (job.data.syncJobId) await db.syncJob.update({ where: { id: job.data.syncJobId }, data: { status: 'FAILED', completedAt: new Date(), error: why, progress: null } }).catch(() => {});
         await db.utilityAccount.update({ where: { id: utilityAccountId }, data: { lastSyncStatus: 'FAILED', lastSyncError: why } });
       }

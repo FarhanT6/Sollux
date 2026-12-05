@@ -945,6 +945,18 @@ export default function UtilityDetailPage() {
     }
   }
 
+  // Fetching was left off on an active account (it goes off with deactivating): turned back on here.
+  async function turnFetchingOn() {
+    if (!accountId) return;
+    setTogglingActive(true);
+    try {
+      const updated = await updateUtility(accountId, { syncEnabled: true });
+      setAccount((prev: any) => prev ? { ...prev, syncEnabled: updated.syncEnabled, lastSyncStatus: null, lastSyncError: null, fetchLadder: null } : prev);
+    } finally {
+      setTogglingActive(false);
+    }
+  }
+
   async function handleBulkDelete() {
     if (selectedIds.size === 0) return;
     if (!confirm(
@@ -1682,7 +1694,13 @@ export default function UtilityDetailPage() {
       {account.mfaPrompt && (
         <PortalCodeBanner accountId={account.id} prompt={account.mfaPrompt} requestedAt={account.mfaRequestedAt} providerName={account.providerName} />
       )}
-      {account.fetchLadder?.action && !syncing && (
+      {account.isActive !== false && account.syncEnabled === false && (
+        <p className="mx-6 mt-3 text-xs text-amber-400 flex items-center gap-2 flex-wrap">
+          Fetching is off for this account — Sollux does not fetch its bills.
+          <button className="btn text-xs" disabled={togglingActive} onClick={turnFetchingOn}>Turn on</button>
+        </p>
+      )}
+      {account.fetchLadder?.action && !syncing && account.syncEnabled !== false && (
         <p className="mx-6 mt-3 text-xs text-amber-400">{account.fetchLadder.action.text}</p>
       )}
       {account.lastSyncStatus === 'FAILED' && account.lastSyncError && !syncing && (

@@ -219,6 +219,8 @@ const UtilitySchema = z.object({
     'INTERNET', 'PHONE', 'INSURANCE', 'HOA', 'TAXES', 'LOAN', 'CREDIT_CARD', 'OTHER']),
   notes: z.string().optional(),
   isActive: z.boolean().optional(),
+  // Fetching turned back on for an active account (it is turned off with the account when it is deactivated).
+  syncEnabled: z.boolean().optional(),
   // Which unit this meter serves. Empty string clears the link — a plain
   // `undefined` can't, and a meter does get reassigned.
   unitId: z.string().nullable().optional().transform(v => v === '' ? null : v),

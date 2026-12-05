@@ -107,7 +107,8 @@ setTimeout(() => void (async () => {
   // an HOA ledger's eCheck read as a late fee on every bill; settling again takes those off.
   // v3: ledgers saved before their payments were kept are known by their transaction table, and
   // loan statements are left out.
-  const KEY = 'carried-fees:history-v3';
+  // v4: a difference over half the bill and over $50 is no longer a fee (the floor was $150), so those come off.
+  const KEY = 'carried-fees:history-v4';
   if (await db.appSetting.findUnique({ where: { key: KEY } }).catch(() => null)) return;
   const r = await (await import('../services/carriedFees')).settleAllCarriedFees();
   await db.appSetting.upsert({ where: { key: KEY }, create: { key: KEY, value: JSON.stringify({ ...r, at: new Date().toISOString() }) }, update: { value: JSON.stringify({ ...r, at: new Date().toISOString() }) } });

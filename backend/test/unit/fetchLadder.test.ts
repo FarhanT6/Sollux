@@ -55,3 +55,10 @@ test('a code only the owner can give: never fetched at night; put to the owner o
   // A rejected password still comes first.
   assert.equal(ladderFor({ ...base, ownerCode: true, overdueDays: 3, outcomes: [o('SIGN_IN')] }).action?.kind, 'password');
 });
+
+test('a login saved with fetching off says so, not "no website login"', () => {
+  const l = ladderFor({ ...base, fetchable: false, fetchOff: true, overdueDays: 32 });
+  assert.equal(l.action?.kind, 'turn-on');
+  assert.match(l.why, /login is saved, but fetching is turned off/);
+  assert.doesNotMatch(l.action!.text, /No website login/);
+});

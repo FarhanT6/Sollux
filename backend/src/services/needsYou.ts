@@ -105,7 +105,7 @@ export async function needsYou(userId: string): Promise<{ total: number; section
   // Bills Sollux cannot get by itself any more, and the one thing that would bring them (services/fetchLadder.ts):
   // paperless, the inbox, an upload. A rejected login or a blocking site are listed above already.
   const ladders = await laddersFor(userId).catch(() => new Map());
-  const stuck = [...ladders.entries()].filter(([, l]) => l.action && ['paperless', 'connect-email', 'upload'].includes(l.action.kind));
+  const stuck = [...ladders.entries()].filter(([, l]) => l.action && ['paperless', 'connect-email', 'upload', 'turn-on'].includes(l.action.kind));
   // Bills due on a website that asks for a code only the owner can give: Fetch now while they are there.
   const codes = [...ladders.entries()].filter(([, l]) => l.action?.kind === 'code');
   if (codes.length) {

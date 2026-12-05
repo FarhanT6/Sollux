@@ -518,6 +518,18 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       `Overview → Needs you; ${P.seaview.nickname} → SDG&E; Settings → Setup`);
   }
 
+  // ── 12b. A login saved, but fetching left off on an active account ────────────────────────────
+  // Older code could leave fetching off after an account was reactivated; it read "No website login".
+  {
+    const trash = c.accounts.find(a => a.spec.provider === 'Republic Services');
+    if (trash) {
+      await db.utilityAccount.update({ where: { id: trash.id }, data: { syncEnabled: false, isActive: true } });
+      scn('fetching-off', 'A login saved, but fetching turned off',
+        'The account has its website login, yet Sollux does not fetch it: fetching is off. The account page says so — “Fetching is off for this account” with Turn on — and its fallback list reads “Its website login is saved, but fetching is turned off”, not “No website login”. It is also in Needs you under the bills Sollux can’t get by itself.',
+        'Republic Services — the account page, under its name');
+    }
+  }
+
   // ── 13–15. Loan payments: to check, from a servicer's receipt, scheduled, sent by Zelle ────────
   {
     const note = loanOf('Seller note — H. Abernathy'), valley = loanOf('Valley Mortgage Co.'), sunshine = loanOf('Sunshine Coast Mortgage');
