@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { startHeartbeat } from './heartbeat';
 import { runAutopay } from '../services/rentCollection';
 import '../config/playwrightPath';
-import { handOffActiveJobs } from './scrapeWorker';
+import { handOffActiveJobs, sameLogin } from './scrapeWorker';
 import './insightWorker';
 // The Gmail and Drive-import workers run inside the API (index.ts). Here they
 // only doubled up and cost ~50MB of the worker's 512MB, which Chrome needs.
@@ -420,6 +420,9 @@ setTimeout(async () => {
   try {
     const live = await scrapeQueue.getJobs(['active', 'waiting', 'prioritized', 'delayed', 'paused'], 0, 500);
     const busy = new Set(live.map(j => j.data?.utilityAccountId).filter(Boolean) as string[]);
+    // The accounts riding along in a running sign-in are being fetched too: a deploy at midnight marked three
+    // Waste Management accounts "Interrupted — press Fetch now" while the run that held them was still going.
+    for (const id of [...busy]) for (const o of await sameLogin(id).catch(() => [])) busy.add(o.id);
     const cutoff = new Date(Date.now() - 60_000);
     const stuck = await db.syncJob.findMany({ where: { status: 'PENDING', completedAt: null, startedAt: { not: null, lt: cutoff } }, select: { id: true, utilityAccountId: true } });
     const dead = stuck.filter(j => !busy.has(j.utilityAccountId));

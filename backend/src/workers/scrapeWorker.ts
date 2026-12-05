@@ -16,7 +16,7 @@ import { cardFetchSkip } from '../lib/cardFetchSchedule';
 import { uploadDocument, buildStatementKey } from '../services/s3Service';
 import { guardWorker } from './redisGuard';
 import { insightQueue, scrapeQueue, createWorkerConnection, workerTuning } from './queues';
-import { notReachedOf } from '../lib/fetchRoute';
+import { notReachedOf, agentSaid } from '../lib/fetchRoute';
 import { websiteFor, isLookupPage, isLookupAccount } from '../lib/providerDirectory';
 
 interface ScrapeJobData {
@@ -110,7 +110,7 @@ export async function loginClash(accountId: string): Promise<string> {
  * address), the same username and the same password, syncing on. One
  * sign-in fetches them all.
  */
-async function sameLogin(accountId: string): Promise<{ id: string; label: string; last4: string }[]> {
+export async function sameLogin(accountId: string): Promise<{ id: string; label: string; last4: string }[]> {
   const site = { providerName: true, providerSlug: true, loginUrl: true } as const;
   const me = await db.utilityAccount.findUnique({ where: { id: accountId }, select: { ...site, usernameEnc: true, passwordEnc: true, property: { select: { userId: true } } } });
   // A lookup page finds one account at a time, by its own number: nothing to share.
@@ -136,11 +136,11 @@ const REJECTED = /rejected the username or password|login failed|invalid (email|
  * its own bills, then the others' (Blue Shield Dental read "Downloaded 5
  * statements" — two were its own, three were Primary's).
  */
-function groupSummary(r: { downloads: number; filed: number; review: number; filedFor?: Record<string, number>; filedList?: Filed[]; accountResults?: Record<string, string> }, mine: string, myLast4: string, also: { id: string; label: string }[]): string {
+function groupSummary(r: { downloads: number; filed: number; review: number; filedFor?: Record<string, number>; filedList?: Filed[]; accountResults?: Record<string, string>; resultsById?: Record<string, string> }, mine: string, myLast4: string, also: { id: string; label: string }[]): string {
   // Which statement went where, and for this account what the run said when it brought none
   // ("Downloaded 1 in one sign-in: 0 statements filed here, 1 for ··1234" told nothing of either).
   const ownWords = filedWords(r.filedList, mine) || (r.filedFor?.[mine] ? `${r.filedFor[mine]} statement(s)` : '');
-  const said = myLast4 ? r.accountResults?.[myLast4] : undefined;
+  const said = agentSaid(r, { id: mine, last4: myLast4 });
   const own = ownWords ? `here: ${ownWords}`
     : `nothing for this account${said === 'nothing_new' ? ' (nothing new on the website)' : said === 'not_listed' ? ' (not listed under this login)' : said ? '' : ' (the run did not report opening it — press Fetch now)'}`;
   const theirs = also.map(o => { const w = filedWords(r.filedList, o.id) || (r.filedFor?.[o.id] ? `${r.filedFor[o.id]} statement(s)` : ''); return w ? `${o.label}: ${w}` : null; }).filter(Boolean);
@@ -257,7 +257,7 @@ export async function agentJob(job: Job<ScrapeJobData>, account: { id: string; p
     for (const o of also) {
       if (followUp && notReached.some(x => x.id === o.id)) continue;
       const filed = r.filedFor?.[o.id] ?? 0;
-      const said = o.last4 ? r.accountResults?.[o.last4] : undefined;
+      const said = agentSaid(r, o);
       const ok = r.ok && (filed > 0 || said === 'nothing_new' || said === 'downloaded');
       const note = !r.ok ? `Fetched with ${myLabel} (same login): ${failure}`
         : filed ? `Filed ${filedWords(r.filedList, o.id) || `${filed} statement${filed === 1 ? '' : 's'}`} (signed in once with ${myLabel})`

@@ -6,6 +6,7 @@
  * auditor's report, routes/audit.ts), and the account shows where its bills stand (services/fetchLadder.ts).
  * The run also teaches the portal's playbook (services/portalPlaybooks.ts).
  */
+import { agentSaid } from '../lib/fetchRoute';
 import { db } from '../config/db';
 import { classifyOutcome, DEFECT_CODES, type FetchCode } from '../lib/fetchOutcome';
 import { nextBillExpected } from './nextFetch';
@@ -51,7 +52,7 @@ export async function recordRunOutcomes(input: {
     });
     const newest = newestRow ? { statementDate: newestRow.statementDate, pageSaved: !!rawOf(newestRow.rawDataJson).pageSaved, pdfToCome: rawOf(newestRow.rawDataJson).pdfToCome === true } : null;
     const { code, detail } = classifyOutcome({
-      runOk: r.ok, error: r.error ?? null, agentSaid: a.last4 ? r.accountResults?.[a.last4] ?? null : null,
+      runOk: r.ok, error: r.error ?? null, agentSaid: agentSaid(r, a) ?? null,
       filed, newest, expectedOn: input.expected.get(a.id) ?? null, now,
     });
     await db.fetchOutcome.create({ data: { userId: acct.property.userId, utilityAccountId: a.id, code, detail: detail.slice(0, 500), host: r.host ?? null, vendor: r.vendor?.key ?? null, via: r.via ?? null } }).catch(() => {});
