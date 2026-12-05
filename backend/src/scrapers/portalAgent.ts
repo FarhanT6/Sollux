@@ -249,6 +249,15 @@ const rootOf = (host: string) => host.split('.').slice(-2).join('.');
  * to it. False when the page has none. Used by the portal agent and the tax lookup.
  */
 /**
+ * What a run learned about who gives a login's verification code: EMAIL (Sollux found it in the inbox) or
+ * OWNER (only the owner could: texted to them, or sent to an inbox Sollux cannot read — typed in the box,
+ * or not found while nobody was there). Not over the owner's own setting (codeFromSetBy 'owner').
+ */
+export async function learnCodeFrom(accountIds: string[], from: 'EMAIL' | 'OWNER'): Promise<void> {
+  await db.utilityAccount.updateMany({ where: { id: { in: accountIds }, NOT: { codeFromSetBy: 'owner' } }, data: { codeFrom: from, codeFromSetBy: 'learned' } }).catch(() => {});
+}
+
+/**
  * The human checks on the page a person would actually see and tick. Google's invisible reCAPTCHA (its
  * frame says size=invisible; a "protected by reCAPTCHA" badge at most) and frames that are hidden or tiny
  * are left out: they ask nothing of anyone. Counting them told the tax lookup that San Diego's tax search
@@ -691,7 +700,8 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   // the worker's disk is wiped on every deploy, so it is kept in the database.
   // A card's is kept under its own key (portal_sessions is keyed by account id).
   const sessionKey = isCard ? `card:${account.id}` : account.id;
-  const saved = await db.portalSession.findUnique({ where: { utilityAccountId: sessionKey } }).catch(() => null);
+  // Let, not const: a sign-in kept partway through (keepSignIn) is what a reconnect puts back.
+  let saved = await db.portalSession.findUnique({ where: { utilityAccountId: sessionKey } }).catch(() => null);
   // The owner's answer to a code or a step the agent waits on, on the account or the card's login.
   const askOwner = (prompt: string | null) => (isCard
     ? db.cardLogin.update({ where: { cardId: account.id }, data: { mfaPrompt: prompt, mfaRequestedAt: prompt ? new Date() : null, mfaCodeEnc: null } })
@@ -850,6 +860,28 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   // that fails — not the site turning the browser away. Nationwide's run signed
   // in, reached the accounts page and was then reported as "bot protection".
   let signedIn = false;
+  /**
+   * Keep the browser's sign-in (its cookies, the trusted-device one with them) for this login's accounts:
+   * at the end of a good run, and as soon as the run is signed in — a login's own window in the owner's
+   * Chrome goes with the connection when it drops (a deploy restarts Sollux), and a reconnect then put back
+   * the sign-in from before the run and had to sign in and ask for another code.
+   */
+  const keepSignIn = async (): Promise<void> => {
+    try {
+      const state = await ctx.storageState();
+      const cookies = state.cookies.filter(k => !BOT_COOKIE.test(k.name));
+      // A login's own window holds this login's sign-in alone: marked, so only that is put back there.
+      const stateEnc = encrypt(JSON.stringify(ownWindow ? { cookies, own: true } : { cookies }));
+      // The same login's other accounts share the sign-in (and its trusted device).
+      for (const id of [sessionKey, ...others.map(o => o.id)]) {
+        const row = await db.portalSession.upsert({ where: { utilityAccountId: id }, create: { utilityAccountId: id, stateEnc }, update: { stateEnc } });
+        if (id === sessionKey) saved = row;
+      }
+    } catch (err) { console.warn('[PortalAgent] session not saved:', err instanceof Error ? err.message.split('\n')[0] : err); }
+  };
+  // Where the run was once signed in (a reconnect goes back there), and whether the sign-in was kept yet.
+  let resumeUrl: string | null = null;
+  let keptEarly = false;
   // Whether this run has itself submitted the password: only then can a rejection be this run's.
   let submittedLogin = false;
   // Told once to sign in past a leftover error; a second bad_login is taken as given.
@@ -931,7 +963,8 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
         ctx.on('page', onNewTab);
         page = await ctx.newPage();
         runPages.push(page); tabsAtAction = runPages.length;
-        await page.goto(loginUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        // Signed in before it dropped: the sign-in was kept (keepSignIn), so back to the page it was on.
+        await page.goto(signedIn && resumeUrl ? resumeUrl : loginUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
         lastPage = await describe(page, secrets);
         return true;
       } catch { return gone; }
@@ -972,6 +1005,11 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
     await page.waitForTimeout(800);
     lastPage = await describe(page, secrets);
     if (!signedIn && await looksSignedIn(page, lastPage)) signedIn = true;
+    if (signedIn) {
+      resumeUrl = page.url();
+      // Signed in (after a code, often): kept at once, so a dropped connection does not cost another code.
+      if (!keptEarly) { keptEarly = true; void keepSignIn(); }
+    }
     return `${what}\n\n${lastPage}${await tabsNote()}`;
   };
 
@@ -1305,8 +1343,8 @@ Always end with the finish tool, never with a message. If the page seems gone or
               // nobody waits on an email search that cannot find it.
               if (opts.interactive) await askOwner(String(i.prompt).slice(0, 300));
               say(opts.interactive ? 'Looking for the code in your email — or type it in the box' : 'Looking for the verification code in your email');
-              let stop = false;
-              const fromEmail = findEmailedCode(userId, { since, host: mailHost, providerName: account.providerName, timeoutMs: 120_000, exclude: [...triedCodes], report, stop: () => stop || cancelled }).catch(() => null)
+              let stop = false, keepLooking = false;
+              const fromEmail = findEmailedCode(userId, { since, host: mailHost, providerName: account.providerName, timeoutMs: 120_000, exclude: [...triedCodes], report, stop: () => (stop && !keepLooking) || cancelled }).catch(() => null)
                 .then(v => { if (!v && !stop && opts.interactive) say(`${mailMiss(report, mailHost, since)} Waiting for you to type the code.`); return v ? { code: v, by: 'email' } : null; });
               const fromOwner = (async () => {
                 if (!opts.interactive) return null;
@@ -1323,8 +1361,20 @@ Always end with the finish tool, never with a message. If the page seems gone or
                 const settle = (v: { code: string; by: string } | null) => { if (v) resolve(v); else if (--left === 0) resolve(null); };
                 void fromEmail.then(settle); void fromOwner.then(settle);
               });
+              // Set before stop, so the inbox search never sees one without the other.
+              keepLooking = !isCard && got?.by === 'owner';
               stop = true;
               if (opts.interactive) await askOwner(null);
+              // Who gives this login's code: Sollux from the inbox, or only the owner (texted, or sent to an inbox
+              // Sollux cannot read). An account whose code only the owner can give is not fetched unattended
+              // (services/fetchScheduler.ts): it waits in Needs you for a Fetch now while they are there.
+              // Typed by the owner before the inbox search finished: the search carries on quietly, and only a
+              // code that never shows up in the inbox makes it the owner's to give.
+              if (!isCard) {
+                const ids = [account.id, ...others.map(o => o.id)];
+                if (keepLooking) void fromEmail.then(v => learnCodeFrom(ids, v ? 'EMAIL' : 'OWNER'));
+                else void learnCodeFrom(ids, got ? 'EMAIL' : 'OWNER');
+              }
               if (got) {
                 code = got.code.trim(); secrets.push(code); usedCode = true;
                 content = got.by === 'email' ? 'The code arrived by email. Use type_code.' : 'The owner gave the code. Use type_code.';
@@ -1520,7 +1570,9 @@ Always end with the finish tool, never with a message. If the page seems gone or
           content = `Failed: ${why}`;
           if (!cancelled && /has been closed|Target closed|browser has disconnected|Connection closed/i.test(why)) {
             const back = await reopen();
-            if (back === true) content = `The browser closed partway through and was opened again on the sign-in page. Start over from here — the earlier steps did not finish.\n\n${lastPage}`;
+            if (back === true) content = signedIn && resumeUrl
+              ? `The connection to the browser dropped partway through and came back. The sign-in was kept, and the browser is open again on the page you were on: carry on from here. Sign in again only if this page asks for it (and if it asks for a new code, ask_owner_for_code).\n\n${lastPage}`
+              : `The browser closed partway through and was opened again on the sign-in page. Start over from here — the earlier steps did not finish.\n\n${lastPage}`;
             else if (back) { run.error = back; finished = true; }
           }
         }
@@ -1577,18 +1629,7 @@ Always end with the finish tool, never with a message. If the page seems gone or
     }
     if (cancelled) { run.ok = false; run.error = 'Cancelled by you.'; }
     // Keep the cookies after a good run, or once a code got us in (the trusted-device cookie).
-    if (run.ok || usedCode) {
-      try {
-        const state = await ctx.storageState();
-        const cookies = state.cookies.filter(k => !BOT_COOKIE.test(k.name));
-        // A login's own window holds this login's sign-in alone: marked, so only that is put back there.
-        const stateEnc = encrypt(JSON.stringify(ownWindow ? { cookies, own: true } : { cookies }));
-        // The same login's other accounts share the sign-in (and its trusted device).
-        for (const id of [sessionKey, ...others.map(o => o.id)]) {
-          await db.portalSession.upsert({ where: { utilityAccountId: id }, create: { utilityAccountId: id, stateEnc }, update: { stateEnc } });
-        }
-      } catch (err) { console.warn('[PortalAgent] session not saved:', err instanceof Error ? err.message.split('\n')[0] : err); }
-    }
+    if (run.ok || usedCode) await keepSignIn();
     await shutdown();
     if (isCard) await db.cardLogin.update({ where: { cardId: account.id }, data: { lastRunAt: new Date(), mfaPrompt: null, mfaRequestedAt: null, mfaCodeEnc: null } }).catch(() => {});
     else await db.utilityAccount.update({ where: { id: account.id }, data: { lastAgentRunAt: new Date(), mfaPrompt: null, mfaRequestedAt: null, mfaCodeEnc: null } }).catch(() => {});

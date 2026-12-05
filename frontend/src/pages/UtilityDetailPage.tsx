@@ -1,4 +1,5 @@
 import UrgentNotices from '../components/UrgentNotices';
+import CodeFromSelect from '../components/utility/CodeFromSelect';
 import InsurerRecordsDialog from '../components/InsurerRecordsDialog';
 import AutopayDialog from '../components/utility/AutopayDialog';
 import { FEE_LINE, FEE_KIND_IDS, FEE_KIND_LABELS, billOwnFees, paymentFees, feeKindPhrase, feesPaidParts, type FeeKind } from '../lib/feeKinds';
@@ -1633,6 +1634,11 @@ export default function UtilityDetailPage() {
                 title={`${account.fetchLadder.why}${account.lastOutcome ? ` Last fetch: ${FETCH_CODE_LABEL[account.lastOutcome.code as keyof typeof FETCH_CODE_LABEL] ?? account.lastOutcome.code}, ${fmtDate(account.lastOutcome.at, 'MMM d')}.` : ''}\n\n${(account.fetchLadder.steps as { rung: string; state: string }[]).map(st => `${RUNG_LABEL[st.rung] ?? st.rung}: ${STEP_LABEL[st.state] ?? st.state}`).join('\n')}`}>
                 Bills via {RUNG_LABEL[account.fetchLadder.rung] ?? account.fetchLadder.rung}
               </span>
+            )}
+            {/* Who gives the website's sign-in code: learned, or set here (backend portalAgent learnCodeFrom). */}
+            {(account as any).hasCredentials && (
+              <CodeFromSelect accountId={account.id} codeFrom={(account as any).codeFrom} setBy={(account as any).codeFromSetBy}
+                onChanged={() => { void getUtility(account.id).then(setAccount); }} />
             )}
           </div>
         </div>

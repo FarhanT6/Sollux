@@ -258,6 +258,19 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       `${P.seaview.nickname} → City of Oceanside and Waste Management ("Bills via …" beside the website)`);
   }
 
+  // ── 2h. A website that texts its sign-in code: only the owner can give it ──────────────────────
+  // Learned from a run that asked (portalAgent learnCodeFrom): not fetched at night, put to the owner in
+  // Needs you when its bill is due (services/fetchScheduler.ts, lib/fetchLadder.ts 'code').
+  {
+    const texted = c.accounts.find(a => a.spec.provider === 'City of Brawley');
+    if (texted) {
+      await db.utilityAccount.update({ where: { id: texted.id }, data: { codeFrom: 'OWNER', codeFromSetBy: 'learned' } });
+      scn('code-from-owner', 'A website that texts its sign-in code',
+        'City of Brawley’s portal texts a code to the owner’s phone at every sign-in, which Sollux cannot read. Learned from the last fetch, the account reads “Code: you type it (learned)”: it is not fetched at night (the run would stop at the code), and when its bill is due it is listed in Needs you under “Bills due that need your code” — Fetch now and type it. The owner can change it from the same menu.',
+        'City of Brawley (water) — beside “Bills via …”; Settings → AI usage → Statement fetching');
+    }
+  }
+
   // ── 3. An HOA's running ledger that reprints the months before it ───────────────────────────────
   {
     const hoa = acct(P.palmbay, 'Keystone HOA');

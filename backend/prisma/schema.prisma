@@ -299,6 +299,13 @@ model UtilityAccount {
   autopayDaysBefore    Int          @default(0)
   // Bills due on or after this day are paid by autopay; earlier ones are as they were.
   autopaySince         DateTime?
+  /// Who gives the website's verification code: EMAIL (Sollux reads it from the connected inbox) or OWNER
+  /// (texted, or sent to an inbox Sollux cannot read — the owner types it). Learned from each run that asked
+  /// (scrapers/portalAgent.ts learnCodeFrom) or set by the owner; an OWNER one is not fetched unattended
+  /// (services/fetchScheduler.ts) and waits in Needs you for a Fetch now when its bill is due.
+  codeFrom             String?
+  /// 'owner' when the owner set codeFrom (a run does not change it then), else 'learned'.
+  codeFromSetBy        String?
   syncEnabled      Boolean         @default(true)
   isActive         Boolean         @default(true)
   lastSyncedAt     DateTime?

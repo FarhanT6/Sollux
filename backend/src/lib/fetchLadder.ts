@@ -18,7 +18,7 @@ import type { FetchCode } from './fetchOutcome';
 
 export type Rung = 'COMPUTER' | 'CLOUD' | 'EMAIL' | 'UPLOAD';
 export type StepState = 'works' | 'failing' | 'not-set-up' | 'not-tried';
-export type OwnerAction = 'password' | 'computer' | 'paperless' | 'connect-email' | 'upload';
+export type OwnerAction = 'password' | 'computer' | 'paperless' | 'connect-email' | 'upload' | 'code';
 
 export const RUNG_LABEL: Record<Rung, string> = { COMPUTER: 'Your computer', CLOUD: 'Sollux’s browser', EMAIL: 'Bill email', UPLOAD: 'You upload it' };
 
@@ -33,6 +33,8 @@ export interface LadderInput {
   uploads: number;
   /** The bill due and not on file for this long, in days (0 when nothing is overdue). */
   overdueDays: number;
+  /** Its website asks for a code only the owner can give (utility_accounts.codeFrom OWNER): not fetched at night. */
+  ownerCode?: boolean;
 }
 export interface Ladder {
   rung: Rung;
@@ -68,6 +70,13 @@ export function ladderFor(i: LadderInput): Ladder {
     if (emailWorks) return { rung: 'EMAIL', healthy: true, why: 'Its bills come by email.', action: null, steps };
     if (i.overdueDays > 10) return { rung: 'UPLOAD', healthy: false, why: 'No website login and no bill emails: the bill that is due has not come in.', action: upload(`No website login and no bill emails, and the bill due ${i.overdueDays} days ago has not come in.`), steps };
     return { rung: i.uploads ? 'UPLOAD' : 'EMAIL', healthy: true, why: i.uploads ? 'Its bills are added by hand.' : 'No website login: its bills come by email or upload.', action: null, steps };
+  }
+  // A code only the owner can give: fetched when they press Fetch now, never at night; put to them once the
+  // bill is due. A rejected password still comes first.
+  if (i.ownerCode && latest?.code !== 'SIGN_IN') {
+    const rung: Rung = i.connector.setUp ? 'COMPUTER' : 'CLOUD';
+    if (i.overdueDays > 0) return { rung, healthy: false, why: 'Its website asks for a code only you can give, so it is not fetched at night — and its bill is due.', action: { kind: 'code', text: `${i.provider}'s bill is due, and its website asks for a code only you can give: press Fetch now and type the code when asked.` }, steps };
+    return { rung, healthy: true, why: 'Its website asks for a code only you can give: fetched when you press Fetch now, not at night.', action: null, steps };
   }
   if (!latest) return { rung: i.connector.online ? 'COMPUTER' : 'CLOUD', healthy: true, why: 'Not fetched yet.', action: null, steps };
   if (OK.includes(latest.code)) {

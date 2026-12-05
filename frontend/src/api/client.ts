@@ -1697,7 +1697,7 @@ export interface PortalTestAccount {
   /** What stands between it and a fetch: a portal login, the name on the bill (lookup page), or nothing to fetch (paid from escrow). */
   needs: 'login' | 'name' | 'escrow' | null;
   recipe: { successes: number; failures: number; updatedAt: string } | null;
-  syncEnabled: boolean; mfaPrompt: string | null; mfaRequestedAt: string | null; run: PortalRunStatus | null;
+  syncEnabled: boolean; mfaPrompt: string | null; mfaRequestedAt: string | null; codeFrom?: CodeFrom | null; codeFromSetBy?: string | null; run: PortalRunStatus | null;
 }
 export const getAiSpend = () => api.get<AiSpend>('/ai-spend').then(r => r.data);
 export const setAiBudget = (monthly: number | null) => api.put<{ budget: number | null }>('/ai-spend/budget', { monthly }).then(r => r.data);
@@ -1780,6 +1780,10 @@ export const getPortalMe = () => api.get<PortalMe>('/portal/me').then(r => r.dat
 export const getPortalFees = (amount: number) => api.get<{ card: Fees; bank: Fees }>('/portal/fees', { params: { amount } }).then(r => r.data);
 export const getPortalPayments = () => api.get<PortalPayment[]>('/portal/payments').then(r => r.data);
 export const payRent = (body: { leaseId: string; amount: number; method: PayMethod }) => api.post<{ url: string }>('/portal/pay', body).then(r => r.data);
+/** Who gives a login's verification code: OWNER (you type it — not fetched at night), EMAIL (Sollux reads it), null to learn it. */
+export type CodeFrom = 'OWNER' | 'EMAIL';
+export const setCodeFrom = (accountId: string, codeFrom: CodeFrom | null) =>
+  api.put<{ codeFrom: CodeFrom | null; codeFromSetBy: string | null }>(`/utilities/${accountId}/code-from`, { codeFrom }).then(r => r.data);
 export const setupAutopay = (method: PayMethod) => api.post<{ url: string }>('/portal/autopay', { method }).then(r => r.data);
 export const stopAutopay = () => api.delete('/portal/autopay').then(r => r.data);
 export const getPortalLeaseDocument = (leaseId: string) => api.get<{ url: string }>(`/portal/leases/${leaseId}/document`).then(r => r.data);
