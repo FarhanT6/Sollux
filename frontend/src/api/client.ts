@@ -1135,6 +1135,18 @@ export interface FinanceOverview {
 export const getFinanceOverview = (year: number, propertyId?: string) =>
   api.get<FinanceOverview>('/finance/overview', { params: { year, propertyId } }).then(r => r.data);
 
+// Price changes: rent, each bill, insurance and property tax over time (services/priceChanges.ts).
+export type PriceKind = 'rent' | 'bill' | 'insurance' | 'tax';
+export interface PriceSeries {
+  id: string; kind: PriceKind; title: string; detail: string | null;
+  property: { id: string; name: string }; grain: 'month' | 'year';
+  points: { at: string; value: number }[];
+  change: { pct: number | null; from: number; to: number; basis: string } | null;
+  link: string;
+}
+export const getPriceChanges = (propertyId?: string) =>
+  api.get<{ series: PriceSeries[]; thisMonth: string }>('/price-changes', { params: { propertyId } }).then(r => r.data);
+
 // Utility payments
 export const getPayments = (params: { utilityAccountId?: string; propertyId?: string }) =>
   api.get<Payment[]>('/payments', { params }).then(r => r.data);

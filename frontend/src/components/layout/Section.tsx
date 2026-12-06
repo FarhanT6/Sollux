@@ -24,6 +24,7 @@ export const SECTIONS = {
     { to: '/finances', label: 'Finances' },
     { to: '/taxes', label: 'Taxes' },
     { to: '/insurance', label: 'Insurance' },
+    { to: '/price-changes', label: 'Price changes' },
   ],
   add: [
     { to: '/import', label: 'Import files' },

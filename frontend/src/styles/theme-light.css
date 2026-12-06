@@ -191,6 +191,9 @@ html[data-theme="light"] .recharts-default-tooltip {
   color: var(--ink) !important;
 }
 
+/* Price-change charts: the light theme's accent (terracotta) as the mark, on white cards. */
+html[data-theme="light"] .price-chart { --pc-mark: #b8674a; --pc-surface: #ffffff; }
+
 /* Scrollbars that match the paper. */
 html[data-theme="light"] ::-webkit-scrollbar-thumb { background: #d9d2cb; border-radius: 8px; }
 html[data-theme="light"] ::-webkit-scrollbar-track { background: transparent; }

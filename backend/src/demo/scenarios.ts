@@ -518,6 +518,13 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       `Overview → Needs you; ${P.seaview.nickname} → SDG&E; Settings → Setup`);
   }
 
+  // ── 12c. Price changes: rent, every bill, insurance and tax over time ──────────────────────────
+  // Nothing to stage: the portfolio's rent raises, bills that rise a little each year, insurance bills and tax
+  // years are what services/priceChanges.ts draws.
+  scn('price-changes', 'What everything costs, over time, as charts',
+    'Money → Price changes draws one small chart for each unit’s rent (with its raises), every account’s bill (its own charge — late fees and past due left out), and each property’s insurance and property tax by year, each with how much it moved: a bill’s last 12 months against the 12 before, rent now against a year ago, a yearly price against the year before. A cost going up reads as bad, rent going up as good. Pick a property or one kind at the top; Show figures gives every value as a table.',
+    'Money → Price changes');
+
   // ── 12b. A login saved, but fetching left off on an active account ────────────────────────────
   // Older code could leave fetching off after an account was reactivated; it read "No website login".
   {

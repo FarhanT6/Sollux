@@ -183,3 +183,8 @@
   overflow-wrap: anywhere;
   -webkit-line-clamp: unset !important;
 }
+
+/* Price-change charts (pages/PriceChangesPage.tsx): one series, the accent's chart step — a darker amber than the
+   UI accent so the mark sits in the dark cards' lightness band (#d28e05 passes; #F5A623 is too light), and the
+   card's own color for the ring around the end dot. */
+.price-chart { --pc-mark: #d28e05; --pc-surface: #2a2a2a; }
