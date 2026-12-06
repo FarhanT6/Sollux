@@ -76,6 +76,11 @@ test('a parcel found by address is ours only when the street number and name agr
   assert.equal(sameStreetAddress('1200 Elm Grove Ln', '1204 ELM GROVE LN'), false);
   assert.equal(sameStreetAddress('1200 Elm Grove Ln', '1200 OAK ST'), false);
   assert.equal(sameStreetAddress('1200 Elm Grove Ln', null), false);
+  // A building over a range of numbers agrees with any number in it, on the same street.
+  assert.equal(sameStreetAddress('1200-1202 Elm Grove Ln', '1202 ELM GROVE LN'), true);
+  assert.equal(sameStreetAddress('1200 Elm Grove Ln', '1198-1200 ELM GROVE LN'), true);
+  assert.equal(sameStreetAddress('1200-1202 Elm Grove Ln', '1204 ELM GROVE LN'), false);
+  assert.equal(sameStreetAddress('1200-1202 Elm Grove Ln', '1201 OAK ST'), false);
 });
 
 test('each year the lookup reads keeps where on the site it was read', async () => {

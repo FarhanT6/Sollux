@@ -30,7 +30,7 @@ import { connectorFor, filesUrlFor } from './connector';
 import { meteredCreate, paramsFor, PRIMARY_MODEL } from '../ai/models';
 import { withAiContext, costOf, checkBudget } from '../ai/meter';
 import { startUrlFor, cleanReport, sameStreetAddress, sameTaxYear, type LookupReport } from '../lib/taxLookupReport';
-import { SANDIEGO_ADDRAPN, inSanDiegoCounty, streetParts, pickFields, whereFor, candidatesFrom } from '../lib/sanGisParcels';
+import { SANDIEGO_ADDRAPN, inSanDiegoCounty, streetParts, pickFields, whereFor, candidatesFrom, addressLabel, nearbyWhere, nearbyCandidates } from '../lib/sanGisParcels';
 
 export { startUrlFor, cleanReport };
 
@@ -158,8 +158,12 @@ async function addressFromBills(propertyId: string): Promise<string | null> {
   return best ? best[0] : null;
 }
 
-/** A street address has a house number; "Titusville" or a lot's nickname does not. */
-const hasStreetNumber = (a: string) => /^\s*\d+[A-Za-z]?\s+\S/.test(a);
+/**
+ * A street address has a house number — or a range of them, a duplex's "1200-1202 Elm Grove Ln" (read as a name
+ * before, so the search went by one unit's number from the bills and the county had no point there); "Titusville"
+ * or a lot's nickname does not.
+ */
+const hasStreetNumber = (a: string) => /^\s*\d+[A-Za-z]?(?:\s*[-–&]\s*\d+)?\s+\S/.test(a);
 
 /**
  * Runs a lookup for one property (spend counted against its owner): first
@@ -227,13 +231,31 @@ export async function findParcel(prop: Prop, say: (t: string) => void, cancelled
   // A county's public address → parcel service first: one request, no browser, no AI.
   let countyWhy: string | null = null;
   if (street) {
-    const direct = await parcelFromCountyService(p, say).catch(err => ({ candidates: null, why: `the county's address records failed (${err instanceof Error ? err.message.slice(0, 80) : String(err)})` }));
+    const ask = (q: Prop) => parcelFromCountyService(q, say).catch((err): CountyAnswer => ({ candidates: null, nearby: null, why: `the county's address records failed (${err instanceof Error ? err.message.slice(0, 80) : String(err)})` }));
+    let direct = await ask(p);
+    // Nothing at the address on file: the one the property's bills print, when it is another (a unit's number, a spelling).
+    if (!direct.candidates?.length && direct.searched) {
+      const billed = p.address === prop.address ? await addressFromBills(p.id) : null;
+      if (billed && !sameStreetAddress(p.address, billed)) {
+        say(`trying ${billed} from the property's bills`);
+        const again = await ask({ ...p, address: billed });
+        if (again.candidates?.length) direct = again;
+        else if (again.searched) direct = { ...direct, nearby: direct.nearby?.length ? direct.nearby : again.nearby, why: `${direct.why}, nor at ${billed} (the address on its bills)` };
+      }
+    }
     const found = direct.candidates;
     if (found?.length === 1) {
       say(`found parcel ${found[0].apn} in the county's address records`);
       return { ...run, ok: true, report: { found: true, apn: found[0].apn, situsAddress: found[0].situsAddress, county: p.county } };
     }
     if (found && found.length > 1) { run.candidates = found; run.error = `Found ${found.length} possible parcels at this address — pick the right one on the property's Parcel panel.`; return run; }
+    // None at the number, but the street's nearest are there: the owner picks (no AI spent) rather than a browser
+    // search reading the same county records by the same number (one spent its AI that way and found nothing).
+    if (direct.nearby?.length) {
+      run.candidates = direct.nearby;
+      run.error = `${direct.why ? `${direct.why[0].toUpperCase()}${direct.why.slice(1)}` : 'The county has no address point at this address'}. These are the nearest addresses it has on that street — pick the property's parcel on its Parcel panel, or enter the parcel number from its tax bill if it is none of these.`;
+      return run;
+    }
     countyWhy = direct.why;
     if (countyWhy) say(`${countyWhy} — searching the county's sites instead`);
   }
@@ -276,51 +298,67 @@ Call report_parcel as soon as you have it.`;
  * when nothing came back, for the owner and for the browser search after it.
  */
 type Got = { status: number; text: string };
-async function parcelFromCountyService(p: Prop, say: (t: string) => void): Promise<{ candidates: ParcelCandidate[] | null; why: string | null }> {
-  if (!inSanDiegoCounty(p)) return { candidates: null, why: null };
+type Features = { attributes?: Record<string, unknown> }[];
+/**
+ * candidates: the parcels at the address; nearby: when there are none, the street's nearest (for the owner to pick);
+ * searched: the county's records answered (nothing found is an answer — a refused or failed request is not).
+ */
+type CountyAnswer = { candidates: ParcelCandidate[] | null; nearby: ParcelCandidate[] | null; why: string | null; searched?: boolean };
+async function parcelFromCountyService(p: Prop, say: (t: string) => void): Promise<CountyAnswer> {
+  if (!inSanDiegoCounty(p)) return { candidates: null, nearby: null, why: null };
   const parts = streetParts(p.address);
-  if (!parts) return { candidates: null, why: `"${p.address}" is not a house number and street the county's address records can be searched by` };
-  const what = `${parts.num} ${parts.name}`;
-  const attempt = async (get: (url: string) => Promise<Got>): Promise<{ candidates: ParcelCandidate[] | null; why: string | null; failed: boolean }> => {
+  if (!parts) return { candidates: null, nearby: null, why: `"${p.address}" is not a house number and street the county's address records can be searched by` };
+  const what = addressLabel(parts);
+  const attempt = async (get: (url: string) => Promise<Got>): Promise<CountyAnswer & { failed: boolean }> => {
     let fields = pickFields(null);
     try { const info = await get(`${SANDIEGO_ADDRAPN}?f=json`); if (info.status === 200) fields = pickFields((JSON.parse(info.text) as { fields?: { name: string; type?: string }[] }).fields); } catch { /* the documented names */ }
+    const query = async (where: string): Promise<Features | string | null> => {
+      const r = await get(`${SANDIEGO_ADDRAPN}/query?where=${encodeURIComponent(where)}&outFields=*&returnGeometry=false&f=json`);
+      if (r.status !== 200) return `the county's address records answered ${r.status || 'nothing'}`;
+      let j: { features?: Features; error?: unknown };
+      try { j = JSON.parse(r.text); } catch { return "the county's address records answered with a page, not data"; }
+      return j.error ? null : j.features ?? [];
+    };
     // The house number as the layer keeps it, then the other way: a text field compared to a number is an error.
     for (const asText of [fields.numIsText, !fields.numIsText]) {
-      const r = await get(`${SANDIEGO_ADDRAPN}/query?where=${encodeURIComponent(whereFor(parts, fields, asText))}&outFields=*&returnGeometry=false&f=json`);
-      if (r.status !== 200) return { candidates: null, why: `the county's address records answered ${r.status || 'nothing'}`, failed: true };
-      let j: { features?: { attributes?: Record<string, unknown> }[]; error?: unknown };
-      try { j = JSON.parse(r.text); } catch { return { candidates: null, why: "the county's address records answered with a page, not data", failed: true }; }
-      if (j.error) continue;
-      const found = candidatesFrom(j.features ?? [], fields, { zip: p.zip, city: p.city, suffix: parts.suffix });
-      if (found.length) return { candidates: found, why: null, failed: false };
-      return { candidates: null, why: j.features?.length ? `the county's address records have ${what} only in another city or ZIP` : `the county's address records have no address point at ${what}`, failed: false };
+      const got = await query(whereFor(parts, fields, asText));
+      if (typeof got === 'string') return { candidates: null, nearby: null, why: got, failed: true };
+      if (!got) continue;
+      const found = candidatesFrom(got, fields, { zip: p.zip, city: p.city, suffix: parts.suffix });
+      if (found.length) return { candidates: found, nearby: null, why: null, failed: false, searched: true };
+      if (got.length) return { candidates: null, nearby: null, why: `the county's address records have ${what} only in another city or ZIP`, failed: false, searched: true };
+      // None at the number: the street's nearest numbers, for the owner to pick from.
+      const near = await query(nearbyWhere(parts, fields, asText)).catch(() => null);
+      const nearby = Array.isArray(near) ? nearbyCandidates(near, fields, parts, { zip: p.zip, city: p.city }) : [];
+      return { candidates: null, nearby: nearby.length ? nearby : null, why: `the county's address records have no address point at ${what}`, failed: false, searched: true };
     }
-    return { candidates: null, why: "the county's address records refused the search", failed: true };
+    return { candidates: null, nearby: null, why: "the county's address records refused the search", failed: true };
   };
   const viaServer = async (url: string): Promise<Got> => { const r = await fetch(url, { signal: AbortSignal.timeout(20_000) }); return { status: r.status, text: await r.text() }; };
-  let r = await attempt(viaServer).catch(err => ({ candidates: null, why: `the county's address records could not be reached (${err instanceof Error ? err.message.split('\n')[0].slice(0, 80) : String(err)})`, failed: true }));
+  let r: CountyAnswer & { failed: boolean } = await attempt(viaServer).catch(err => ({ candidates: null, nearby: null, why: `the county's address records could not be reached (${err instanceof Error ? err.message.split('\n')[0].slice(0, 80) : String(err)})`, failed: true }));
   if (r.failed) {
     const connector = await connectorFor(p.userId).catch(() => null);
     const remote = connector ? await chromium.connectOverCDP(connector.wsUrl, { timeout: 30_000 }).catch(() => null) : null;
     if (remote) {
       say("asking the county's address records from your computer");
-      const ctx = remote.contexts()[0] ?? await remote.newContext();
-      const page = await ctx.newPage();
+      let page: Page | null = null;
       try {
+        const ctx = remote.contexts()[0] ?? await remote.newContext();
+        const tab = page = await ctx.newPage();
         // Chrome shows JSON as text (in a <pre>, beside its pretty-print switch).
         const viaChrome = async (url: string): Promise<Got> => {
-          const res = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-          return { status: res?.status() ?? 0, text: await page.evaluate(() => document.querySelector('pre')?.textContent ?? document.body?.innerText ?? '') };
+          const res = await tab.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+          return { status: res?.status() ?? 0, text: await tab.evaluate(() => document.querySelector('pre')?.textContent ?? document.body?.innerText ?? '') };
         };
         const again = await attempt(viaChrome).catch(() => null);
         if (again) r = again.failed ? { ...again, why: `${r.why}; from your computer too, ${again.why}` } : again;
-      } finally {
-        await page.close().catch(() => {});
+      } catch { /* the connection dropped: what the server said stands */ } finally {
+        await page?.close().catch(() => {});
         await remote.close().catch(() => {});
       }
     }
   }
-  return { candidates: r.candidates, why: r.why };
+  return { candidates: r.candidates, nearby: r.nearby, why: r.why, searched: !r.failed };
 }
 
 /** Where the parcel search starts: the county's assessor search when Sollux knows it, else a web search. */
@@ -391,27 +429,48 @@ ${onFile}`;
 }
 
 /**
- * The owner's own Chrome through the connector, tried twice (a computer just
- * waking needs a moment), or null with the reason the run goes to Sollux's
- * browser instead: county tax sites often turn that one away, so the owner is
- * told rather than left with a "not found".
+ * The owner's own Chrome through the connector. With no connector running, null and the reason the run goes to
+ * Sollux's browser (Look up asks the owner before it starts that way): county tax sites often turn that one away, so
+ * the owner is told rather than left with a "not found". With one running, tried three times over half a minute (a
+ * computer just waking needs a moment; Sollux restarting for an update takes the connection away for a while) and,
+ * if Chrome never answers, `stop`: the lookup ends before it begins, nothing spent. It used to go on in Sollux's
+ * browser instead, where a lookup meant for the owner's computer spent its AI and found nothing.
  */
-async function attachOwnersChrome(userId: string, say: (t: string) => void): Promise<{ remote: Browser | null; cloudBecause: string | null; wsUrl?: string }> {
+async function attachOwnersChrome(userId: string, say: (t: string) => void): Promise<{ remote: Browser | null; cloudBecause: string | null; stop?: string; wsUrl?: string }> {
   let why = '';
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (attempt) await new Promise(r => setTimeout(r, 5000));
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await new Promise(r => setTimeout(r, attempt === 1 ? 5000 : 20_000));
     const connector = await connectorFor(userId).catch(() => null);
-    if (!connector) return { remote: null, cloudBecause: attempt ? `your computer stopped answering (${why})` : 'the Sollux connector is not running on your computer (or the computer is asleep)' };
+    if (!connector) {
+      if (!attempt) return { remote: null, cloudBecause: 'the Sollux connector is not running on your computer (or the computer is asleep)' };
+      why ||= 'the computer stopped answering';
+      continue;
+    }
     try {
       const remote = await chromium.connectOverCDP(connector.wsUrl, { timeout: 30_000 });
       say(`on ${connector.name}`);
       return { remote, cloudBecause: null, wsUrl: connector.wsUrl };
     } catch (err) {
       why = err instanceof Error ? err.message.split('\n')[0].slice(0, 160) : String(err);
-      console.warn(`[TaxLookup] could not open Chrome on ${connector.name} (try ${attempt + 1}): ${why}`);
+      console.warn(`[TaxLookup] could not open Chrome on the owner's computer (try ${attempt + 1}): ${why}`);
     }
   }
-  return { remote: null, cloudBecause: `Chrome on your computer did not answer (${why})` };
+  return { remote: null, cloudBecause: null, stop: `Chrome on your computer did not answer (${why}), so the lookup stopped before it began — nothing was spent. Look up again in a minute; if it keeps happening, quit the Sollux connector on your computer and start it again.` };
+}
+
+/**
+ * The connection to the owner's Chrome dropped partway through a lookup: usually Sollux restarting for an update, and
+ * the computer is back on the new server within seconds. Waits up to 90 seconds for it (as the portal agent does).
+ */
+async function reattachOwnersChrome(userId: string, cancelled: () => Promise<boolean>): Promise<{ remote: Browser; wsUrl: string } | null> {
+  for (const until = Date.now() + 90_000; Date.now() < until && !(await cancelled());) {
+    await new Promise(r => setTimeout(r, 3000));
+    const c = await connectorFor(userId).catch(() => null);
+    if (!c) continue;
+    const remote = await chromium.connectOverCDP(c.wsUrl, { timeout: 15_000 }).catch(() => null);
+    if (remote) return { remote, wsUrl: c.wsUrl };
+  }
+  return null;
 }
 
 /**
@@ -428,7 +487,11 @@ const OWNER_CHECK_MS = 3 * 60_000;
 
 async function browse(userId: string, start: string, system: string, finishTool: Anthropic.Tool, limits: { ms: number; steps: number; usd: number }, say: (t: string) => void, cancelled: () => Promise<boolean> = async () => false): Promise<{ input: unknown | null; error?: string; steps: number; costUsd: number; url?: string; cloudBecause: string | null; bills: { taxYear: string; pdf: Buffer }[] }> {
   let steps = 0, costUsd = 0;
-  const { remote, cloudBecause, wsUrl } = await attachOwnersChrome(userId, say);
+  const attached = await attachOwnersChrome(userId, say);
+  // The owner's computer is connected but its Chrome never answered: stop here, nothing spent.
+  if (attached.stop) return { input: null, error: attached.stop, steps, costUsd, cloudBecause: null, bills: [] };
+  let { remote, wsUrl } = attached;
+  const { cloudBecause } = attached;
   // Tax bill PDFs downloaded this run, by year; the same file twice is kept once.
   const bills: { taxYear: string; pdf: Buffer; hash: string }[] = [];
   const result = <T extends object>(r: T) => ({ ...r, cloudBecause, bills: bills.map(b => ({ taxYear: b.taxYear, pdf: b.pdf })) });
@@ -447,30 +510,80 @@ async function browse(userId: string, start: string, system: string, finishTool:
   const cameLate = async (pdfs: Buffer[]): Promise<void> => {
     for (const pdf of pdfs) { const year = waiting.shift(); if (year) keep(pdf, year); }
   };
-  // A PDF the owner's Chrome downloads lands on their computer: the connector hands it over (services/connector.ts).
+  // A PDF the owner's Chrome downloads lands on their computer: the connector hands it over (services/connector.ts),
+  // by the session's own address (a new one after a reconnect).
   const remoteFiles = wsUrl ? async (): Promise<Buffer[]> => {
-    const r = await fetch(filesUrlFor(wsUrl)).then(x => x.json() as Promise<{ files?: { data: string }[] }>);
+    const r = await fetch(filesUrlFor(wsUrl!)).then(x => x.json() as Promise<{ files?: { data: string }[] }>);
     return (r.files ?? []).map(f => Buffer.from(f.data, 'base64'));
   } : undefined;
-  let ctx: BrowserContext;
-  if (remote) ctx = remote.contexts()[0] ?? await remote.newContext({ viewport: { width: 1366, height: 900 } });
-  else {
-    say(`in Sollux's browser — ${cloudBecause}`);
+  let ctx!: BrowserContext;
+  let ctxGone = false;
+  const openContext = async () => {
+    if (remote) { ctx = remote.contexts()[0] ?? await remote.newContext({ viewport: { width: 1366, height: 900 } }); return; }
     const dir = BaseScraperProvider.profileDir(`taxlookup-${userId}`);
     await fs.promises.mkdir(dir, { recursive: true });
     ctx = await launchPortalContext(dir);
+    ctxGone = false;
+    ctx.on('close', () => { ctxGone = true; });
     await ctx.route('**/*', r => (['image', 'media', 'font'].includes(r.request().resourceType()) ? r.abort() : r.continue())).catch(() => {});
-  }
-  let page: Page = remote ? await ctx.newPage() : ctx.pages()[0] ?? await ctx.newPage();
-  const opened: Page[] = [page];
+  };
+  let page!: Page;
+  const opened: Page[] = [];
   // Only the tabs this run opened (its page's pop-ups, and theirs): in the
   // owner's Chrome other tabs are not this run's to follow or close.
   const track = (pg: Page) => pg.on('popup', np => { opened.push(np); track(np); });
-  track(page);
+  const openPage = async () => {
+    page = remote ? await ctx.newPage() : ctx.pages()[0] ?? await ctx.newPage();
+    opened.push(page);
+    track(page);
+  };
   const close = async () => {
     if (remote) { for (const t of opened) await t.close().catch(() => {}); await remote.close().catch(() => {}); }
-    else await ctx.close().catch(() => {});
+    else await ctx?.close().catch(() => {});
   };
+  // The page the run was last on, to come back to if the browser goes.
+  let lastUrl = '';
+  const noteUrl = () => { try { if (!page.isClosed() && /^https?:/.test(page.url())) lastUrl = page.url(); } catch { /* gone */ } };
+  /** The browser went: the connection to the owner's computer dropped, Sollux's browser closed, or every tab of the run was closed. */
+  const lost = () => (remote ? !remote.isConnected() : ctxGone) || !opened.some(t => !t.isClosed());
+  let reopens = 0;
+  /**
+   * Opens the browser again on the page the run was on: a message for the agent, or null when it cannot (the run
+   * then stops — nothing more is spent). Before, every tool call after a drop failed with "Target page, context or
+   * browser has been closed" and the agent went on calling them until it gave up.
+   */
+  const reopen = async (): Promise<string | null> => {
+    if (reopens >= 2) return null;
+    reopens++;
+    try {
+      let why: string;
+      if (remote && !remote.isConnected()) {
+        say('the connection to your computer dropped — waiting for it to come back');
+        const again = await reattachOwnersChrome(userId, cancelled);
+        if (!again) return null;
+        remote = again.remote; wsUrl = again.wsUrl;
+        opened.length = 0;
+        await openContext();
+        why = 'the connection to the browser dropped';
+      } else if (!remote && ctxGone) {
+        say("Sollux's browser closed — opening it again");
+        opened.length = 0;
+        await openContext();
+        why = 'the browser closed';
+      } else why = 'the tab was closed';
+      const live = opened.filter(t => !t.isClosed()).pop();
+      if (live) page = live; else await openPage();
+      if (lastUrl) await page.goto(lastUrl, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+      say('carrying on');
+      return `The browser went partway through (${why}) and was opened again${lastUrl ? ' on the page you were on' : ''}. Anything typed into a form is gone — type it again if you need it.`;
+    } catch (err) {
+      console.warn('[TaxLookup] could not open the browser again:', err instanceof Error ? err.message.split('\n')[0] : err);
+      return null;
+    }
+  };
+  const droppedError = () => remote
+    ? 'The connection to Chrome on your computer dropped during the lookup and did not come back within 90 seconds (the computer went to sleep, the connector stopped, or that Chrome window was closed). Nothing more was spent — look up again once it is back.'
+    : "Sollux's browser closed during the lookup and could not be opened again. Nothing more was spent — look up again.";
   const after = async (what: string) => {
     await page.waitForTimeout(500);
     const newest = opened.filter(t => !t.isClosed()).pop();
@@ -483,8 +596,16 @@ async function browse(userId: string, start: string, system: string, finishTool:
   const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
   const deadline = Date.now() + limits.ms;
   try {
+    if (!remote) say(`in Sollux's browser — ${cloudBecause}`);
+    // The connection can drop between attaching and the first tab (a lookup failed there with "Target page, context
+    // or browser has been closed" during a deploy): open again before giving up.
+    try { await openContext(); await openPage(); } catch (err) {
+      console.warn('[TaxLookup] the browser closed as it opened:', err instanceof Error ? err.message.split('\n')[0] : err);
+      if (!(await reopen())) return result({ input: null, error: droppedError(), steps, costUsd });
+    }
     say(`opening ${new URL(start).hostname}`);
     await page.goto(start, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+    noteUrl();
     const messages: Anthropic.MessageParam[] = [{ role: 'user', content: `The browser is open.\n\n${await describe(page, [])}` }];
     for (;;) {
       // Cancelled by the owner: stop at once (the tabs close below).
@@ -506,16 +627,21 @@ async function browse(userId: string, start: string, system: string, finishTool:
         // Bills still coming down: a little longer for them before the window closes.
         for (const until = Date.now() + (waiting.length && remoteFiles ? 30_000 : 0); waiting.length && Date.now() < until;) {
           await cameLate((await remoteFiles!().catch(() => [] as Buffer[])).filter(b => b.subarray(0, 1024).includes('%PDF-')));
-          if (waiting.length) await page.waitForTimeout(2000);
+          // A plain wait: the page may be gone by now, and what the agent reported still stands.
+          if (waiting.length) await new Promise(r => setTimeout(r, 2000));
         }
-        return result({ input: fin.input, steps, costUsd, url: page.url() });
+        noteUrl();
+        return result({ input: fin.input, steps, costUsd, url: lastUrl || undefined });
       }
       if (last) return result({ input: null, error: 'The search ran out of time before it found anything.', steps, costUsd });
       if (!uses.length) return result({ input: null, error: 'The search stopped without reporting.', steps, costUsd });
       const results: Anthropic.ToolResultBlockParam[] = [];
+      // Opened again partway through this turn: the agent's later calls in it were aimed at the old page.
+      let reopenedNow = false;
       for (const u of uses) {
         const i = u.input as any;
         let content: Anthropic.ToolResultBlockParam['content'] = '';
+        if (reopenedNow) { results.push({ type: 'tool_result', tool_use_id: u.id, content: 'Not done: the browser was opened again — look at the page first.' }); continue; }
         try {
           switch (u.name) {
             case 'look': content = await describe(page, []); break;
@@ -580,11 +706,27 @@ async function browse(userId: string, start: string, system: string, finishTool:
             default: content = `Unknown tool ${u.name}`;
           }
         } catch (err) {
-          content = `That did not work: ${err instanceof Error ? err.message.split('\n')[0].slice(0, 200) : String(err)}\n\n${await describe(page, []).catch(() => '')}`;
+          // The run's tab closed but a tab it opened is still there (the site moved on to it): work there.
+          if (page.isClosed()) { const live = opened.filter(t => !t.isClosed()).pop(); if (live) page = live; }
+          if (lost()) {
+            // The browser went under the call: open it again where the run was, or stop before spending more.
+            const back = await reopen();
+            if (!back) return result({ input: null, error: droppedError(), steps, costUsd });
+            reopenedNow = true;
+            content = `${back}\n\n${await describe(page, []).catch(() => '')}`;
+          } else content = `That did not work: ${err instanceof Error ? err.message.split('\n')[0].slice(0, 200) : String(err)}\n\n${await describe(page, []).catch(() => '')}`;
         }
+        noteUrl();
         results.push({ type: 'tool_result', tool_use_id: u.id, content });
       }
-      messages.push({ role: 'user', content: results });
+      // Gone after the calls finished (no call failed on it): open it again now, not after the next answer is paid for.
+      const extra: Anthropic.TextBlockParam[] = [];
+      if (!reopenedNow && lost()) {
+        const back = await reopen();
+        if (!back) return result({ input: null, error: droppedError(), steps, costUsd });
+        extra.push({ type: 'text', text: `${back}\n\n${await describe(page, []).catch(() => '')}` });
+      }
+      messages.push({ role: 'user', content: [...results, ...extra] });
     }
   } catch (err) {
     return result({ input: null, error: err instanceof Error ? err.message.split('\n')[0] : String(err), steps, costUsd });

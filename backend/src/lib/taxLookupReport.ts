@@ -98,15 +98,26 @@ export function cleanReport(r: any): LookupReport {
 /**
  * A parcel found by address is the property's only when its situs address
  * carries the same street number and street name: "1200 Elm Grove Ln" and
- * "1200 ELM GROVE LANE" agree; "1204 Elm Grove Ln" does not.
+ * "1200 ELM GROVE LANE" agree; "1204 Elm Grove Ln" does not. A building over
+ * several numbers ("1200-1202 Elm Grove Ln") agrees with any number in it.
  */
 export function sameStreetAddress(ours: string, theirs: string | null | undefined): boolean {
   if (!theirs) return false;
   const norm = (a: string) => a.toUpperCase().replace(/[.,#]/g, ' ').replace(/\s+/g, ' ').trim();
   const a = norm(ours), b = norm(theirs);
+  // The first word of the street name after the number (or range).
+  const word = (x: string) => x.replace(/^\d+[A-Z]?(\s*[-–&]\s*\d+)?\s+/, '').replace(/^(N|S|E|W|NORTH|SOUTH|EAST|WEST)\s+/, '').split(' ')[0];
+  const ra = houseNumberRange(a), rb = houseNumberRange(b);
+  if (ra && rb && (ra.to > ra.from || rb.to > rb.from)) return ra.from <= rb.to && rb.from <= ra.to && word(a) === word(b);
   const numA = a.match(/^\d+[A-Z]?/)?.[0], numB = b.match(/^\d+[A-Z]?/)?.[0];
   if (!numA || numA !== numB) return false;
-  // The first word of the street name after the number.
-  const word = (x: string) => x.replace(/^\d+[A-Z]?\s+/, '').replace(/^(N|S|E|W|NORTH|SOUTH|EAST|WEST)\s+/, '').split(' ')[0];
   return word(a) === word(b);
+}
+
+/** An address's house number, or the range of numbers a building covers ("1200-1202 …"); a wide "range" is not one. */
+export function houseNumberRange(address: string): { from: number; to: number } | null {
+  const m = address.trim().match(/^(\d+)(?:\s*[-–&]\s*(\d+))?(?=[A-Za-z]?\s)/);
+  if (!m) return null;
+  const from = Number(m[1]), to = m[2] ? Number(m[2]) : from;
+  return { from, to: to > from && to - from <= 40 ? to : from };
 }
