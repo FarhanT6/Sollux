@@ -525,6 +525,17 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     'Money → Price changes draws one small chart for each unit’s rent (with its raises), every account’s bill (its own charge — late fees and past due left out), and each property’s insurance and property tax by year, each with how much it moved: a bill’s last 12 months against the 12 before, rent now against a year ago, a yearly price against the year before. A cost going up reads as bad, rent going up as good. Pick a property or one kind at the top; Show figures gives every value as a table.',
     'Money → Price changes');
 
+  // ── 12d. A tax year read from the county's site: where it came from, and its breakdown ─────────
+  {
+    const latest = await db.taxAssessment.findFirst({ where: { propertyId: P.seaview.id }, orderBy: { taxYear: 'desc' } });
+    if (latest) {
+      await db.taxAssessment.update({ where: { id: latest.id }, data: { lookedUpAt: addDays(TODAY, -3), sourceNote: 'current bill page', sourceUrl: 'https://www.sdttc.com/', billNumber: latest.billNumber ?? 'DEMO-0001' } });
+      scn('tax-year-breakdown', 'Where a tax year came from, and its breakdown',
+        'Click a tax year: above its fields, where its figures came from — read from the county’s tax site on a date and from which page (current bill page, a prior-years tab, the defaulted bill), with the page and the bill PDF when there is one, or “no bill PDF on file” — and the bill itself: each installment with its due date, when it turns late and when it was paid, penalties and balance owed, the total, the values on the roll and every special assessment.',
+        `Money → Taxes → ${P.seaview.nickname} → the latest year`);
+    }
+  }
+
   // ── 12b. A login saved, but fetching left off on an active account ────────────────────────────
   // Older code could leave fetching off after an account was reactivated; it read "No website login".
   {

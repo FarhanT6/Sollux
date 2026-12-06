@@ -77,3 +77,12 @@ test('a parcel found by address is ours only when the street number and name agr
   assert.equal(sameStreetAddress('1200 Elm Grove Ln', '1200 OAK ST'), false);
   assert.equal(sameStreetAddress('1200 Elm Grove Ln', null), false);
 });
+
+test('each year the lookup reads keeps where on the site it was read', async () => {
+  const { cleanReport } = await import('../../src/lib/taxLookupReport');
+  const r = cleanReport({ found: true, years: [
+    { taxYear: '2026-27', annualTaxAmount: 9000, readFrom: 'current bill page', pageUrl: 'https://county.example.gov/bill?apn=1234567800' },
+    { taxYear: '2024-25', annualTaxAmount: 8800, readFrom: 'defaulted bill', pageUrl: 'javascript:alert(1)' },
+  ] });
+  assert.deepEqual(r.years!.map(y => [y.readFrom, y.pageUrl]), [['current bill page', 'https://county.example.gov/bill?apn=1234567800'], ['defaulted bill', null]]);
+});

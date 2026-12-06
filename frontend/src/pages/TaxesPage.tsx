@@ -10,6 +10,7 @@ import type { Property, TaxAssessment, TaxDefault, TaxStatus, SpecialAssessment 
 import ParcelPanel from '../components/taxes/ParcelPanel';
 import BulkTaxUpload from '../components/taxes/BulkTaxUpload';
 import { PageHeader, EmptyState } from '../components/ui';
+import TaxYearBreakdown from '../components/taxes/TaxYearBreakdown';
 import { fmtDate, todayISO } from '../lib/date';
 import { fmtMoney } from '../lib/money';
 import { filesToPayload } from '../lib/files';
@@ -281,8 +282,10 @@ function PropertyTaxTab() {
   const removeRecord = async () => { if (form?.id && confirm('Delete this tax record?')) { await deleteTaxAssessment(form.id); setForm(null); await load(); } };
 
   // The record's fields and the bill reader; inline on a desktop, in a sheet on a phone.
+  const formYear = form?.id ? taxes.find(t => t.id === form.id) : undefined;
   const formBody = form && (
     <>
+      {formYear && <TaxYearBreakdown t={formYear} onOpenBill={() => void openBill(formYear)} />}
       <div className="rounded-lg p-3" style={{ background: 'rgba(255,255,255,0.03)', border: '1px dashed rgba(255,255,255,0.1)' }}>
         <p className="text-xs text-gray-400 mb-2">Add the tax bill — a PDF from the county site, or photos of the paper bill — and let Sollux fill the record in.</p>
         <div className="flex items-center gap-2 flex-wrap">
