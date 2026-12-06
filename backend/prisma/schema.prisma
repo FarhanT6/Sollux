@@ -1719,6 +1719,8 @@ model TaxAssessment {
   balanceOwed        Decimal?  @db.Decimal(12, 2)
   /// Where the figures came from (the county's page) and when they were read.
   sourceUrl          String?
+  /// Where on the county's site the lookup read this year ("current bill page", "defaulted bill").
+  sourceNote         String?
   lookedUpAt         DateTime?
 
   @@unique([propertyId, taxYear])

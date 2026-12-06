@@ -71,6 +71,8 @@ const TOOLS: Anthropic.Tool[] = [
               marketValue: { type: 'number' }, exemptionsValue: { type: 'number' }, exemptionsNote: { type: 'string' }, baseYear: { type: 'string' }, taxRate: { type: 'number', description: 'Percent.' },
               specialAssessments: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, amount: { type: 'number' }, phone: { type: 'string' }, cfd: { type: 'boolean' } }, required: ['name', 'amount'] } },
               penaltiesOwed: { type: 'number' }, balanceOwed: { type: 'number' },
+              readFrom: { type: 'string', description: 'Where on the site this year was read, in a few words: "current bill page", "prior years tab", "defaulted bill", "bill PDF".' },
+              pageUrl: { type: 'string', description: 'The address of the page this year was read from.' },
             },
             required: ['taxYear'],
           },
@@ -372,7 +374,8 @@ Goal: find the parcel on the county treasurer-tax collector's (or tax collector'
 3. every direct charge and special assessment on the bill (Mello-Roos / CFD, CDD, lighting, vector control …) with its amount and phone number if shown;
 4. every earlier year the site lists, back to the earliest it shows — open its prior years / tax history / previous bills view and read each one, paid or not — except the years already in Sollux as paid in full (below);
 5. anything left unpaid: on California sites the "defaulted" / "prior year" / "redemption" tab (default number like DEF230000268, default date, amount to redeem and the date it is good through, any five-year installment plan of redemption, the power-to-sell date if shown); on Florida sites the tax certificates (number, holder, interest rate, issue date, redemption amount, any tax deed application).
-Bill PDFs: Sollux keeps each year's tax bill. When the site offers a bill as a PDF (View Bill, Print Bill, Bill PDF), call download_bill on that link with its tax year — the current year's, each unpaid year's, and each year you read that Sollux has no PDF for (below). Never a payment, receipt or checkout link.
+Bill PDFs: Sollux keeps each year's tax bill. When the site offers a bill as a PDF (View Bill, Print Bill, Bill PDF), call download_bill on that link with its tax year — the current year's, each unpaid year's, and each year you read that Sollux has no PDF for (below). Never a payment, receipt or checkout link. Each bill's link once: a large bill can take a minute to come down, and one that arrives late is still kept — never click a View Bill again because it was slow.
+For each year you report, say in readFrom where on the site you read it (the current bill page, a prior-years tab, the defaulted bill…) and give that page's address in pageUrl.
 Work in this order and report early rather than late: the current bill first, then defaulted / prior years, then values. Rules: read only. Never pay, never start a payment or checkout, never enroll, never sign in, never enter anything but the parcel number. Prefer official county pages and the vendors they link to; ignore paid aggregators and ads. Human checks: a "protected by reCAPTCHA" badge or a check you cannot see is not a block — fill in the search and press it (Begin Search / Search). Only a visible "I'm not a robot" / "Verify you are human" checkbox is: call tick_captcha, then press the search. Never report a captcha before you have pressed the search; if the search is still refused after that, try the county's other official search once, then report found false and say why.
 When done, call report once with the parcel number and everything the pages showed — never estimate a figure the page did not show.
 What Sollux already has for this parcel:
@@ -429,6 +432,21 @@ async function browse(userId: string, start: string, system: string, finishTool:
   // Tax bill PDFs downloaded this run, by year; the same file twice is kept once.
   const bills: { taxYear: string; pdf: Buffer; hash: string }[] = [];
   const result = <T extends object>(r: T) => ({ ...r, cloudBecause, bills: bills.map(b => ({ taxYear: b.taxYear, pdf: b.pdf })) });
+  // Years whose bill was asked for and has not come down yet: a PDF that arrives later is theirs, oldest ask first.
+  const waiting: string[] = [];
+  /** Keeps a PDF for a year (the same file twice is kept once); the year it is kept under. */
+  const keep = (pdf: Buffer, year: string): string => {
+    const hash = createHash('sha256').update(pdf).digest('hex');
+    const same = bills.find(b => b.hash === hash);
+    if (same) return same.taxYear;
+    if (bills.length < MAX_BILL_PDFS) bills.push({ taxYear: year, pdf, hash });
+    return year;
+  };
+  // A bill that finished downloading after its click stopped waiting: kept for the year that asked, not dropped.
+  // Dropping them was why a San Diego lookup clicked View Bill six times and kept one bill.
+  const cameLate = async (pdfs: Buffer[]): Promise<void> => {
+    for (const pdf of pdfs) { const year = waiting.shift(); if (year) keep(pdf, year); }
+  };
   // A PDF the owner's Chrome downloads lands on their computer: the connector hands it over (services/connector.ts).
   const remoteFiles = wsUrl ? async (): Promise<Buffer[]> => {
     const r = await fetch(filesUrlFor(wsUrl)).then(x => x.json() as Promise<{ files?: { data: string }[] }>);
@@ -484,7 +502,14 @@ async function browse(userId: string, start: string, system: string, finishTool:
       messages.push({ role: 'assistant', content: res.content });
       const uses = res.content.filter((c): c is Anthropic.ToolUseBlock => c.type === 'tool_use');
       const fin = uses.find(u => u.name === finishTool.name);
-      if (fin) return result({ input: fin.input, steps, costUsd, url: page.url() });
+      if (fin) {
+        // Bills still coming down: a little longer for them before the window closes.
+        for (const until = Date.now() + (waiting.length && remoteFiles ? 30_000 : 0); waiting.length && Date.now() < until;) {
+          await cameLate((await remoteFiles!().catch(() => [] as Buffer[])).filter(b => b.subarray(0, 1024).includes('%PDF-')));
+          if (waiting.length) await page.waitForTimeout(2000);
+        }
+        return result({ input: fin.input, steps, costUsd, url: page.url() });
+      }
       if (last) return result({ input: null, error: 'The search ran out of time before it found anything.', steps, costUsd });
       if (!uses.length) return result({ input: null, error: 'The search stopped without reporting.', steps, costUsd });
       const results: Anthropic.ToolResultBlockParam[] = [];
@@ -509,14 +534,24 @@ async function browse(userId: string, start: string, system: string, finishTool:
               const year = String(i.taxYear ?? '').trim().slice(0, 20);
               if (!year) { content = 'Give the bill\'s tax year.'; break; }
               if (bills.length >= MAX_BILL_PDFS) { content = `${MAX_BILL_PDFS} bill PDFs kept already — carry on reading and report.`; break; }
+              if (waiting.includes(year) || bills.some(b => sameTaxYear(b.taxYear, year))) { content = await after(`The ${year} bill was asked for already${waiting.includes(year) ? ' and is still coming down — it is kept when it arrives' : ' and is kept'}: do not click it again. Carry on.`); break; }
               say(`downloading the ${year} tax bill`);
-              const pdf = await capturePdf(ctx, page, () => refLocator(page, Number(i.ref)).click({ timeout: 10000 }), remoteFiles);
-              if (!pdf) { content = await after('No PDF came back from that click. If the bill opened as a page instead, carry on reading it; try a "Print Bill" or "PDF" link if there is one.'); break; }
-              const hash = createHash('sha256').update(pdf).digest('hex');
-              const same = bills.find(b => b.hash === hash);
-              if (same) { content = await after(`That is the same PDF as the ${same.taxYear} bill already kept — not kept again.`); break; }
-              bills.push({ taxYear: year, pdf, hash });
-              content = await after(`Kept the ${year} tax bill PDF (${Math.round(pdf.length / 1024)} KB). Carry on.`);
+              let pdf = await capturePdf(ctx, page, () => refLocator(page, Number(i.ref)).click({ timeout: 10000 }), remoteFiles, cameLate);
+              // On the owner's computer a large bill (San Diego's run to 4 MB) can take longer than the click waits:
+              // wait for it here rather than have the agent click again (each click is another download).
+              for (const until = Date.now() + (remoteFiles ? 45_000 : 0); !pdf && Date.now() < until;) {
+                await page.waitForTimeout(2000);
+                pdf = (await remoteFiles!().catch(() => [] as Buffer[])).find(b => b.subarray(0, 1024).includes('%PDF-')) ?? null;
+              }
+              if (!pdf) {
+                if (remoteFiles) waiting.push(year);
+                content = await after(remoteFiles
+                  ? `The ${year} bill has not come down yet. It is kept if it arrives — do not click it again. If the bill opened as a page instead, read it there. Carry on.`
+                  : 'No PDF came back from that click. If the bill opened as a page instead, carry on reading it; try a "Print Bill" or "PDF" link if there is one.');
+                break;
+              }
+              const kept = keep(pdf, year);
+              content = await after(kept === year ? `Kept the ${year} tax bill PDF (${Math.round(pdf.length / 1024)} KB). Carry on.` : `That is the same PDF as the ${kept} bill already kept — not kept again.`);
               break;
             }
             case 'tick_captcha': {
@@ -609,7 +644,7 @@ export async function saveReport(propertyId: string, r: LookupReport): Promise<{
       exemptionsValue: y.exemptionsValue, exemptionsNote: y.exemptionsNote, baseYear: y.baseYear, taxRate: y.taxRate,
       specialAssessmentsJson: y.specialAssessments?.length ? (y.specialAssessments as unknown as Prisma.InputJsonValue) : undefined,
       penaltiesOwed: y.penaltiesOwed, balanceOwed: y.balanceOwed, apn: r.apn, taxingAuthority: r.taxingAuthority,
-      sourceUrl: r.sourceUrl, lookedUpAt: now,
+      sourceUrl: y.pageUrl ?? r.sourceUrl, sourceNote: y.readFrom, lookedUpAt: now,
     });
     const match = existing.find(e => sameYear(e.taxYear, y.taxYear));
     if (match) { await db.taxAssessment.update({ where: { id: match.id }, data: data as any }); years++; }

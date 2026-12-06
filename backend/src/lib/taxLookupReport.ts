@@ -44,6 +44,8 @@ export interface LookupYear {
   exemptionsValue?: number | null; exemptionsNote?: string | null; baseYear?: string | null; taxRate?: number | null;
   specialAssessments?: { name: string; amount: number; phone?: string | null; cfd?: boolean }[] | null;
   penaltiesOwed?: number | null; balanceOwed?: number | null;
+  /** Where on the county's site the year was read ("current bill page", "defaulted bill"), and that page's address. */
+  readFrom?: string | null; pageUrl?: string | null;
 }
 export interface LookupDefault {
   taxYear: string; status?: 'OPEN' | 'PLAN' | 'REDEEMED' | 'SOLD' | null; defaultNumber?: string | null; defaultDate?: string | null;
@@ -76,6 +78,7 @@ export function cleanReport(r: any): LookupReport {
         .map((a: any) => ({ name: str(a.name)!, amount: num(a.amount)!, phone: str(a.phone), cfd: !!a.cfd || /mello|\bcfd\b|community facilities|\bcdd\b/i.test(String(a.name)) }))
       : null,
     penaltiesOwed: num(y.penaltiesOwed), balanceOwed: num(y.balanceOwed),
+    readFrom: str(y.readFrom)?.slice(0, 160) ?? null, pageUrl: /^https:\/\//.test(String(y.pageUrl ?? '')) ? str(y.pageUrl) : null,
   }));
   const defaults: LookupDefault[] = (Array.isArray(r?.defaults) ? r.defaults : []).filter((d: any) => str(d?.taxYear)).slice(0, 20).map((d: any) => ({
     taxYear: str(d.taxYear)!, status: ['OPEN', 'PLAN', 'REDEEMED', 'SOLD'].includes(d.status) ? d.status : null,

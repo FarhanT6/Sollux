@@ -706,6 +706,8 @@ export interface TaxAssessment {
   penaltiesOwed?: number | string | null;
   balanceOwed?: number | string | null;
   sourceUrl?: string | null;
+  /** Where on the county's site a lookup read this year ("current bill page", "defaulted bill"). */
+  sourceNote?: string | null;
   lookedUpAt?: string | null;
   /** The state's rules applied to this year (server-computed). */
   computed?: {
