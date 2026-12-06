@@ -42,6 +42,7 @@ const ReimbursementInvoicePage = lazyPage(() => import('./pages/ReimbursementInv
 const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage'));
 const TaxesPage = lazyPage(() => import('./pages/TaxesPage'));
 const InsurancePage = lazyPage(() => import('./pages/InsurancePage'));
+const PriceChangesPage = lazyPage(() => import('./pages/PriceChangesPage'));
 const BillsPage = lazyPage(() => import('./pages/BillsPage'), { prefetch: true });
 const VaultPage = lazyPage(() => import('./pages/VaultPage'));
 const PersonalPage = lazyPage(() => import('./pages/PersonalPage'), { prefetch: true });
@@ -140,6 +141,7 @@ export default function App() {
           <Route path="finances" element={<Responsive phone={<FinancesScreen />} desktop={<Section group="money"><FinancesPage /></Section>} />} />
           <Route path="taxes" element={<Section group="money"><TaxesPage /></Section>} />
           <Route path="insurance" element={<Section group="money"><InsurancePage /></Section>} />
+          <Route path="price-changes" element={<Section group="money"><PriceChangesPage /></Section>} />
           {/* On a computer, part of Finances → Costs; a phone keeps the page (from More). */}
           <Route path="operating-expenses" element={<Responsive phone={<OperatingExpensesPage />} desktop={<Navigate to="/finances?tab=costs&view=property" replace />} />} />
           <Route path="bills" element={<BillsPage />} />
