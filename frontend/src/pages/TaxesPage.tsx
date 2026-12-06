@@ -244,18 +244,25 @@ function PropertyTaxTab() {
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busyIds.join(',')]);
-  const lookupLine = (id: string) => {
+  // Where a property's county lookup stands, in words and a tone — the same on the computer's table and the phone's list,
+  // which showed nothing: a lookup started on the phone looked as if it had not started.
+  const lookupState = (id: string): { text: string; tone: 'muted' | 'busy' | 'bad' | 'good' } | null => {
     const st = lookups[id];
     if (!st) return null;
-    if (stalled(st)) return <span className="block text-xs text-amber-400">Lookup stalled — start it again</span>;
-    if (st.status === 'queued') return <span className="block text-xs text-gray-500">Lookup queued — one property at a time</span>;
-    if (st.status === 'waiting') return <span className="block text-xs text-gray-500">Waits for the first lookup ({st.firstId ? propName(st.firstId) : 'another property'}) to work</span>;
-    if (st.status === 'running') return <span className="block text-xs text-amber-300">Looking up… {st.progress ?? ''}</span>;
-    if (st.status === 'cancelled') return <span className="block text-xs text-gray-500 whitespace-normal max-w-md">{st.note ?? 'Lookup cancelled'}</span>;
-    if (st.status === 'choose') return <span className="block text-xs text-amber-300">Several possible parcels — open Parcel to pick one</span>;
+    if (stalled(st)) return { text: 'Lookup stalled — start it again', tone: 'busy' };
+    if (st.status === 'queued') return { text: 'Lookup queued — one property at a time', tone: 'muted' };
+    if (st.status === 'waiting') return { text: `Waits for the first lookup (${st.firstId ? propName(st.firstId) : 'another property'}) to work`, tone: 'muted' };
+    if (st.status === 'running') return { text: `Looking up… ${st.progress ?? ''}`.trim(), tone: 'busy' };
+    if (st.status === 'cancelled') return { text: st.note ?? 'Lookup cancelled', tone: 'muted' };
+    if (st.status === 'choose') return { text: 'Several possible parcels — open Parcel to pick one', tone: 'busy' };
     const spent = st.costUsd != null ? ` · ${fmtMoney(st.costUsd)} of AI` : '';
-    if (st.status === 'failed') return <span className="block text-xs text-red-400 whitespace-normal max-w-md">Lookup failed: {st.note}{spent}</span>;
-    return <span className="block text-xs text-emerald-500">Looked up {fmtDate(st.at)}{st.added ? ` · ${st.added} new year${st.added === 1 ? '' : 's'}` : ''}{st.bills ? ` · ${st.bills} bill PDF${st.bills === 1 ? '' : 's'} saved` : ''}{spent}</span>;
+    if (st.status === 'failed') return { text: `Lookup failed: ${st.note ?? ''}${spent}`, tone: 'bad' };
+    return { text: `Looked up ${fmtDate(st.at)}${st.added ? ` · ${st.added} new year${st.added === 1 ? '' : 's'}` : ''}${st.bills ? ` · ${st.bills} bill PDF${st.bills === 1 ? '' : 's'} saved` : ''}${spent}`, tone: 'good' };
+  };
+  const TONE = { muted: 'text-gray-500', busy: 'text-amber-300', bad: 'text-red-400', good: 'text-emerald-500' } as const;
+  const lookupLine = (id: string) => {
+    const l = lookupState(id);
+    return l ? <span className={`block text-xs whitespace-normal max-w-md ${TONE[l.tone]}`}>{l.text}</span> : null;
   };
   async function lookupAll(anyway = false) {
     if (!anyway && !confirm(`Look up taxes for your properties on the county sites?\n\nOne property goes first (at most about ${fmtMoney(TAX_LOOKUP_MAX_USD)} of AI). The others start only if it works — at most about ${fmtMoney(TAX_LOOKUP_MAX_USD)} each — and skip the years already in Sollux.`)) return;
@@ -401,6 +408,10 @@ function PropertyTaxTab() {
       {!loading && properties.map(p => (
         <Section key={p.id} header={p.nickname || p.address} action={{ label: 'Add year', onClick: () => startNew(p.id) }}>
           <Row title="Parcel & unpaid years" subtitle={[p.apn ? `APN ${p.apn}` : 'No parcel number yet', openDefaults.some(d => d.propertyId === p.id) ? `${openDefaults.filter(d => d.propertyId === p.id).length} unpaid` : null].filter(Boolean).join(' · ')} onClick={() => setParcel(p.id)} />
+          {lookupState(p.id) && (
+            <Row title="County lookup" onClick={() => setParcel(p.id)}
+              subtitle={<span className={lookupState(p.id)!.tone === 'bad' ? 'ios-red' : lookupState(p.id)!.tone === 'good' ? 'ios-green' : lookupState(p.id)!.tone === 'busy' ? 'ios-tint' : ''}>{lookupState(p.id)!.text}</span>} />
+          )}
           {years.length === 0 && <Row title="Nothing on file" chevron={false} />}
           {years.map(y => {
             const t = byProp.get(p.id)?.get(y);
