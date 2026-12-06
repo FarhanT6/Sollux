@@ -30,6 +30,7 @@ import { connectorFor, filesUrlFor } from './connector';
 import { meteredCreate, paramsFor, PRIMARY_MODEL } from '../ai/models';
 import { withAiContext, costOf, checkBudget } from '../ai/meter';
 import { startUrlFor, cleanReport, sameStreetAddress, sameTaxYear, type LookupReport } from '../lib/taxLookupReport';
+import { SANDIEGO_ADDRAPN, inSanDiegoCounty, streetParts, pickFields, whereFor, candidatesFrom } from '../lib/sanGisParcels';
 
 export { startUrlFor, cleanReport };
 
@@ -221,14 +222,18 @@ export async function findParcel(prop: Prop, say: (t: string) => void, cancelled
     run.error = `"${prop.address}" is a name, not a street address, and the property's bills print none. Add its street address (edit the property), its parcel number (Parcel), or the owner name on the title (Owner entity) and Sollux will search by that.`;
     return run;
   }
-  // A county's public address → parcel service first: one request, no browser.
+  // A county's public address → parcel service first: one request, no browser, no AI.
+  let countyWhy: string | null = null;
   if (street) {
-    const direct = await parcelFromCountyService(p).catch(err => { console.warn('[TaxLookup] county parcel service:', err instanceof Error ? err.message : err); return null; });
-    if (direct?.length === 1) {
-      say(`found parcel ${direct[0].apn} in the county's address records`);
-      return { ...run, ok: true, report: { found: true, apn: direct[0].apn, situsAddress: direct[0].situsAddress, county: p.county } };
+    const direct = await parcelFromCountyService(p, say).catch(err => ({ candidates: null, why: `the county's address records failed (${err instanceof Error ? err.message.slice(0, 80) : String(err)})` }));
+    const found = direct.candidates;
+    if (found?.length === 1) {
+      say(`found parcel ${found[0].apn} in the county's address records`);
+      return { ...run, ok: true, report: { found: true, apn: found[0].apn, situsAddress: found[0].situsAddress, county: p.county } };
     }
-    if (direct && direct.length > 1) { run.candidates = direct; run.error = `Found ${direct.length} possible parcels at this address — pick the right one on the property's Parcel panel.`; return run; }
+    if (found && found.length > 1) { run.candidates = found; run.error = `Found ${found.length} possible parcels at this address — pick the right one on the property's Parcel panel.`; return run; }
+    countyWhy = direct.why;
+    if (countyWhy) say(`${countyWhy} — searching the county's sites instead`);
   }
   const by = street
     ? `the street address ${p.address}, ${p.city}, ${p.state} ${p.zip}`
@@ -236,6 +241,8 @@ export async function findParcel(prop: Prop, say: (t: string) => void, cancelled
   const system = `You operate a web browser to find ONE thing: the assessor's parcel number (APN / parcel ID / folio / account number) of a property, by ${by}.${p.county ? ` County: ${p.county}.` : ' The county is not on file: work it out from the city and ZIP, and report it.'}
 Use the county assessor's or property appraiser's parcel / address search, or the county's GIS parcel viewer (search a web search engine for "${p.county ? `${p.county} County` : p.city} ${p.state} assessor parcel search" when you do not know it). Do not look at taxes — that is a separate step.
 ${street ? 'Take the parcel whose situs address has the same house number and street as the property. If several do (units, condos, adjacent lots), list them all in candidates.' : 'List every parcel the owner holds in that area in candidates, with its situs address, acreage or legal description; mark the most likely one as apn only if exactly one fits (vacant land, the right city).'}
+Fill in every address field the search form has — the house number, the street name, and the city, state and ZIP when it asks for them. If that finds nothing, try once more with only the house number and the street name (no street type or direction); then try another official search.
+A permit system's property lookup (Accela Citizen Access — tabs such as PDS, DPW, DEH, Building or Planning; "Look Up Property Information") is not the assessor's search: it holds only the parcels where that agency issues permits (a county's: its unincorporated areas), so a city address finds nothing there. Do not spend steps on it.${countyWhy ? ` Sollux first asked the county's own address records, and ${countyWhy}.` : ''}
 Rules: read only; never sign in, pay or register; ignore paid property-record sites. Human checks: a "protected by reCAPTCHA" badge or a check you cannot see is not a block — fill in the search and press it (Begin Search / Search). Only a visible "I'm not a robot" / "Verify you are human" checkbox is: call tick_captcha, then press the search. Never report a captcha before you have pressed the search; if the search is still refused after that, try the county's other official search once, then report found false and say why.
 Call report_parcel as soon as you have it.`;
   const out = await browse(p.userId, startParcelUrl(p, street), system, PARCEL_TOOL, FIND, say, cancelled);
@@ -256,46 +263,62 @@ Call report_parcel as soon as you have it.`;
   run.candidates = candidates.length ? candidates : apn ? [{ apn, situsAddress: situs, owner: null, note: null }] : undefined;
   run.error = run.candidates?.length
     ? `Found ${run.candidates.length === 1 ? 'a parcel' : `${run.candidates.length} possible parcels`} — pick the right one on the property's Parcel panel.`
-    : (i.notes ? String(i.notes).slice(0, 300) : 'No parcel was found for this property.');
+    : `${i.notes ? String(i.notes).slice(0, 300) : 'No parcel was found for this property.'}${countyWhy ? ` (Before that, ${countyWhy}.)` : ''}`;
   return run;
 }
 
 /**
- * San Diego County's public address points (SanGIS ADDRAPN: every situs
- * address with its APN). Field names as the layer documents them —
- * ADDRNMBR (house number), ADDRNAME (street name), APN — read defensively;
- * any surprise returns null and the browser search takes over. Other
- * counties: null.
+ * San Diego County's address points (lib/sanGisParcels.ts): one query, no AI — from Sollux's server, and when that
+ * is refused or fails, from the owner's Chrome through the connector (their home internet, which a county server
+ * that turns cloud servers away lets in). Other counties: no candidates and no reason. `why` says what happened
+ * when nothing came back, for the owner and for the browser search after it.
  */
-const SANDIEGO_ADDRAPN = 'https://gis-public.sandiegocounty.gov/arcgis/rest/services/sdep_warehouse/ADDRAPN/MapServer/0/query';
-async function parcelFromCountyService(p: Prop): Promise<ParcelCandidate[] | null> {
-  const sdCities = /^(san diego|oceanside|escondido|carlsbad|vista|san marcos|chula vista|el cajon|la mesa|santee|poway|encinitas|national city|imperial beach|lemon grove|coronado|del mar|solana beach|fallbrook|ramona|valley center|alpine|lakeside|spring valley|bonita|jamul|julian|borrego springs)$/i;
-  const inSanDiego = String(p.state).toUpperCase() === 'CA' && (/^san diego$/i.test(String(p.county ?? '')) || sdCities.test(p.city.trim()));
-  if (!inSanDiego) return null;
-  const m = p.address.toUpperCase().match(/^\s*(\d+)\s+(?:(N|S|E|W)\.?\s+)?([A-Z0-9' ]+?)(?:\s+(ST|STREET|AVE|AVENUE|RD|ROAD|DR|DRIVE|LN|LANE|WAY|CT|COURT|PL|PLACE|BLVD|BOULEVARD|CIR|CIRCLE|TER|TERRACE|PKWY|HWY|TRL|PT|LOOP|ROW|GLN|SQ))?\.?(?:\s+(?:#|APT|UNIT|STE)\s*\S+)?\s*$/);
-  if (!m) return null;
-  const [, num, , name] = m;
-  const where = `ADDRNMBR=${Number(num)} AND UPPER(ADDRNAME) LIKE '${name.trim().replace(/'/g, "''")}%'`;
-  const url = `${SANDIEGO_ADDRAPN}?where=${encodeURIComponent(where)}&outFields=*&returnGeometry=false&f=json`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
-  if (!res.ok) return null;
-  const j = await res.json() as { features?: { attributes: Record<string, unknown> }[]; error?: unknown };
-  if (j.error || !Array.isArray(j.features)) return null;
-  const zip = p.zip.slice(0, 5);
-  const byApn = new Map<string, ParcelCandidate>();
-  for (const f of j.features) {
-    const a = f.attributes ?? {};
-    const apn = String(a.APN ?? a.apn ?? '').trim();
-    if (!/^\d{8,10}$/.test(apn)) continue;
-    // A ZIP on the point that is not the property's is another street of that name.
-    const z = String(a.ADDRZIP ?? a.ZIP ?? a.ZIPCODE ?? '').slice(0, 5);
-    if (z && zip && z !== zip) continue;
-    const situs = [a.ADDRNMBR, a.ADDRPDIR, a.ADDRNAME, a.ADDRSFX, a.COMMUNITY ?? a.ADDRCITY ?? ''].filter(Boolean).join(' ');
-    // Printed as the county does: 123-456-78-00.
-    const pretty = apn.length === 10 ? `${apn.slice(0, 3)}-${apn.slice(3, 6)}-${apn.slice(6, 8)}-${apn.slice(8)}` : apn;
-    if (!byApn.has(pretty)) byApn.set(pretty, { apn: pretty, situsAddress: situs || null, owner: null, note: null });
+type Got = { status: number; text: string };
+async function parcelFromCountyService(p: Prop, say: (t: string) => void): Promise<{ candidates: ParcelCandidate[] | null; why: string | null }> {
+  if (!inSanDiegoCounty(p)) return { candidates: null, why: null };
+  const parts = streetParts(p.address);
+  if (!parts) return { candidates: null, why: `"${p.address}" is not a house number and street the county's address records can be searched by` };
+  const what = `${parts.num} ${parts.name}`;
+  const attempt = async (get: (url: string) => Promise<Got>): Promise<{ candidates: ParcelCandidate[] | null; why: string | null; failed: boolean }> => {
+    let fields = pickFields(null);
+    try { const info = await get(`${SANDIEGO_ADDRAPN}?f=json`); if (info.status === 200) fields = pickFields((JSON.parse(info.text) as { fields?: { name: string; type?: string }[] }).fields); } catch { /* the documented names */ }
+    // The house number as the layer keeps it, then the other way: a text field compared to a number is an error.
+    for (const asText of [fields.numIsText, !fields.numIsText]) {
+      const r = await get(`${SANDIEGO_ADDRAPN}/query?where=${encodeURIComponent(whereFor(parts, fields, asText))}&outFields=*&returnGeometry=false&f=json`);
+      if (r.status !== 200) return { candidates: null, why: `the county's address records answered ${r.status || 'nothing'}`, failed: true };
+      let j: { features?: { attributes?: Record<string, unknown> }[]; error?: unknown };
+      try { j = JSON.parse(r.text); } catch { return { candidates: null, why: "the county's address records answered with a page, not data", failed: true }; }
+      if (j.error) continue;
+      const found = candidatesFrom(j.features ?? [], fields, { zip: p.zip, city: p.city, suffix: parts.suffix });
+      if (found.length) return { candidates: found, why: null, failed: false };
+      return { candidates: null, why: j.features?.length ? `the county's address records have ${what} only in another city or ZIP` : `the county's address records have no address point at ${what}`, failed: false };
+    }
+    return { candidates: null, why: "the county's address records refused the search", failed: true };
+  };
+  const viaServer = async (url: string): Promise<Got> => { const r = await fetch(url, { signal: AbortSignal.timeout(20_000) }); return { status: r.status, text: await r.text() }; };
+  let r = await attempt(viaServer).catch(err => ({ candidates: null, why: `the county's address records could not be reached (${err instanceof Error ? err.message.split('\n')[0].slice(0, 80) : String(err)})`, failed: true }));
+  if (r.failed) {
+    const connector = await connectorFor(p.userId).catch(() => null);
+    const remote = connector ? await chromium.connectOverCDP(connector.wsUrl, { timeout: 30_000 }).catch(() => null) : null;
+    if (remote) {
+      say("asking the county's address records from your computer");
+      const ctx = remote.contexts()[0] ?? await remote.newContext();
+      const page = await ctx.newPage();
+      try {
+        // Chrome shows JSON as text (in a <pre>, beside its pretty-print switch).
+        const viaChrome = async (url: string): Promise<Got> => {
+          const res = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+          return { status: res?.status() ?? 0, text: await page.evaluate(() => document.querySelector('pre')?.textContent ?? document.body?.innerText ?? '') };
+        };
+        const again = await attempt(viaChrome).catch(() => null);
+        if (again) r = again.failed ? { ...again, why: `${r.why}; from your computer too, ${again.why}` } : again;
+      } finally {
+        await page.close().catch(() => {});
+        await remote.close().catch(() => {});
+      }
+    }
   }
-  return byApn.size ? [...byApn.values()] : null;
+  return { candidates: r.candidates, why: r.why };
 }
 
 /** Where the parcel search starts: the county's assessor search when Sollux knows it, else a web search. */

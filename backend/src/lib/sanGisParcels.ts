@@ -1,0 +1,85 @@
+/**
+ * A San Diego County parcel number from a street address, by the county's public address points (SanGIS ADDRAPN:
+ * every situs address in the county — the 18 cities and the unincorporated areas — with its APN). The county
+ * assessor no longer searches by address online, and its permit site (Accela, "Look Up Property Information")
+ * only holds unincorporated parcels: a city address such as one in Oceanside finds nothing there, which is where
+ * the browser search ended up when this lookup came back empty. Pure parts here; the request is
+ * services/propertyTaxLookup.ts.
+ *
+ * The layer's own field list decides which fields to use (`pickFields`), rather than names assumed from its
+ * documentation; a house number kept as text is compared as text; a point whose ZIP differs is still the property's
+ * when its community is the property's city (a ZIP on file can be a mailing ZIP).
+ */
+
+export const SANDIEGO_ADDRAPN = 'https://gis-public.sandiegocounty.gov/arcgis/rest/services/sdep_warehouse/ADDRAPN/MapServer/0';
+
+const SD_PLACES = /^(san diego|oceanside|escondido|carlsbad|vista|san marcos|chula vista|el cajon|la mesa|santee|poway|encinitas|national city|imperial beach|lemon grove|coronado|del mar|solana beach|fallbrook|ramona|valley center|alpine|lakeside|spring valley|bonita|jamul|julian|borrego springs|la jolla|rancho bernardo|rancho santa fe|cardiff|leucadia|bonsall|pauma valley|pine valley|campo|descanso|potrero|dulzura|boulevard|jacumba|ranchita|warner springs|santa ysabel|rancho san diego)$/i;
+
+/** In San Diego County, by the county on file or the city. */
+export function inSanDiegoCounty(p: { state: string; county?: string | null; city: string }): boolean {
+  return String(p.state).toUpperCase() === 'CA' && (/^san diego$/i.test(String(p.county ?? '').replace(/\s+county$/i, '').trim()) || SD_PLACES.test(p.city.trim()));
+}
+
+const SUFFIX: Record<string, string> = { STREET: 'ST', AVENUE: 'AVE', ROAD: 'RD', DRIVE: 'DR', LANE: 'LN', COURT: 'CT', PLACE: 'PL', BOULEVARD: 'BLVD', CIRCLE: 'CIR', TERRACE: 'TER', PARKWAY: 'PKWY', HIGHWAY: 'HWY', TRAIL: 'TRL', POINT: 'PT', GLEN: 'GLN', SQUARE: 'SQ' };
+
+/** A street address's house number, direction, name and type ("1200 N Elm Grove Ln #4" → 1200, N, ELM GROVE, LN). */
+export function streetParts(address: string): { num: number; dir: string | null; name: string; suffix: string | null } | null {
+  const m = address.toUpperCase().replace(/,.*$/, '').match(/^\s*(\d+)\s+(?:(N|S|E|W|NORTH|SOUTH|EAST|WEST)\.?\s+)?([A-Z0-9' ]+?)(?:\s+(ST|STREET|AVE|AVENUE|RD|ROAD|DR|DRIVE|LN|LANE|WAY|CT|COURT|PL|PLACE|BLVD|BOULEVARD|CIR|CIRCLE|TER|TERRACE|PKWY|PARKWAY|HWY|HIGHWAY|TRL|TRAIL|PT|POINT|LOOP|ROW|GLN|GLEN|SQ|SQUARE))?\.?(?:\s+(?:#|APT|UNIT|STE|SUITE)\s*\S+)?\s*$/);
+  if (!m) return null;
+  const dir = m[2] ? m[2][0] : null;
+  const suffix = m[4] ? SUFFIX[m[4]] ?? m[4] : null;
+  return { num: Number(m[1]), dir, name: m[3].trim(), suffix };
+}
+
+export interface LayerFields { num: string; numIsText: boolean; name: string; suffix: string | null; apn: string; zip: string | null; community: string | null }
+
+/** The layer's fields for the house number, street name, type, APN, ZIP and community, from its own field list. */
+export function pickFields(fields: { name: string; type?: string }[] | null | undefined): LayerFields {
+  const list = Array.isArray(fields) ? fields : [];
+  const find = (exact: string, like: RegExp) => list.find(f => f.name.toUpperCase() === exact) ?? list.find(f => like.test(f.name));
+  const num = find('ADDRNMBR', /^(ADDR|ADD|HOUSE|STREET|ST)_?(NO|NUM|NMBR|NUMBER)$/i);
+  const name = find('ADDRNAME', /^(ADDR|STREET|ST)_?NAME$/i);
+  const suffix = find('ADDRSFX', /^(ADDR|STREET|ST)_?(SFX|SUFFIX|TYPE)$/i);
+  const apn = find('APN', /^APN|^PARCEL_?(NO|NUM|ID)?$/i);
+  const zip = find('ADDRZIP', /ZIP/i);
+  const community = find('COMMUNITY', /^(COMMUNITY|ADDRCITY|CITY|MUNICIPAL|JURIS)/i);
+  return {
+    num: num?.name ?? 'ADDRNMBR', numIsText: /string/i.test(num?.type ?? ''), name: name?.name ?? 'ADDRNAME',
+    suffix: suffix?.name ?? null, apn: apn?.name ?? 'APN', zip: zip?.name ?? null, community: community?.name ?? null,
+  };
+}
+
+/** The query's where clause: the house number and the street name's start. */
+export function whereFor(parts: { num: number; name: string }, f: LayerFields, numAsText = f.numIsText): string {
+  const num = numAsText ? `'${parts.num}'` : String(parts.num);
+  return `${f.num}=${num} AND UPPER(${f.name}) LIKE '${parts.name.replace(/'/g, "''")}%'`;
+}
+
+export interface ParcelPoint { apn: string; situsAddress: string | null; owner: null; note: string | null }
+
+/**
+ * The parcels the address points name, one per APN, printed as the county does (123-456-78-00). A point in another
+ * ZIP is another street of the same name unless its community is the property's city; where the layer gives the
+ * street type, a point of another type (Elm Ct beside Elm St) is left out when one of the right type is there.
+ */
+export function candidatesFrom(features: { attributes?: Record<string, unknown> }[], f: LayerFields, p: { zip: string; city: string; suffix: string | null }): ParcelPoint[] {
+  const zip = String(p.zip ?? '').slice(0, 5);
+  const city = p.city.trim().toUpperCase();
+  const rows = features.map(x => x.attributes ?? {}).filter(a => {
+    const z = f.zip ? String(a[f.zip] ?? '').slice(0, 5) : '';
+    if (!z || !zip || z === zip) return true;
+    const c = f.community ? String(a[f.community] ?? '').trim().toUpperCase() : '';
+    return !!c && !!city && (c === city || c.includes(city) || city.includes(c));
+  });
+  const ofType = p.suffix && f.suffix ? rows.filter(a => String(a[f.suffix!] ?? '').toUpperCase() === p.suffix) : [];
+  const use = ofType.length ? ofType : rows;
+  const out = new Map<string, ParcelPoint>();
+  for (const a of use) {
+    const apn = String(a[f.apn] ?? '').replace(/\D/g, '');
+    if (!/^\d{8,10}$/.test(apn)) continue;
+    const situs = [a[f.num], a.ADDRPDIR, a[f.name], f.suffix ? a[f.suffix] : null, f.community ? a[f.community] : null].filter(v => v != null && String(v).trim()).join(' ');
+    const pretty = apn.length === 10 ? `${apn.slice(0, 3)}-${apn.slice(3, 6)}-${apn.slice(6, 8)}-${apn.slice(8)}` : apn;
+    if (!out.has(pretty)) out.set(pretty, { apn: pretty, situsAddress: situs || null, owner: null, note: null });
+  }
+  return [...out.values()];
+}
