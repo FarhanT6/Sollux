@@ -1381,6 +1381,26 @@ export const incomingEmailSyncState = (jobId: string, since: string) =>
   api.get<{ done: boolean; failed: string | null; payments: { subject: string | null; detail: string | null; receivedAt: string }[] }>(`/transactions/sync/email/${jobId}`, { params: { since } }).then(r => r.data);
 export const matchIncomingTransaction = (id: string, leaseId: string | null) =>
   api.patch<IncomingTransaction>(`/transactions/${id}`, { leaseId }).then(r => r.data);
+/** One payment split across rent, a late fee, the security deposit and utilities (backend services/paymentSplit.ts). */
+export interface SplitParts {
+  rent?: { amount: number; month: string } | null;
+  lateFee?: { amount: number; month: string } | null;
+  deposit?: { amount: number } | null;
+  utilities?: { amount: number; invoiceId?: string | null } | null;
+}
+export interface SplitFacts {
+  month: string; rent: number; rentOwed: number; feeOwed: number; leaseFee: number | null;
+  deposit: number | null; depositOwed: number; arrears: number;
+  invoices: { id: string; label: string; outstanding: number; status: string }[];
+}
+export const getSplitFacts = (leaseId: string, month: string) =>
+  api.get<SplitFacts>(`/leases/${leaseId}/split-facts`, { params: { month } }).then(r => r.data);
+/** A transfer on Incoming payments split as the owner typed. */
+export const applyIncomingSplit = (id: string, parts: SplitParts) =>
+  api.post(`/transactions/${id}/apply`, { as: 'split', parts }).then(r => r.data);
+/** Log payment split as the owner typed. */
+export const logSplitPayment = (body: { leaseId: string; amount: number; paidDate: string; method: string; bankAccountId?: string | null; notes?: string | null; parts: SplitParts }) =>
+  api.post<{ note: string }>('/rent-payments/split', body).then(r => r.data);
 export const applyIncomingTransaction = (id: string, forMonth?: string, extraTo?: 'next' | 'arrears' | 'utilities', as?: 'rent' | 'utilities' | 'deposit', invoiceId?: string | null, depositAmount?: number) =>
   api.post<IncomingTransaction>(`/transactions/${id}/apply`, {
     ...(forMonth ? { forMonth } : {}), ...(extraTo ? { extraTo } : {}),

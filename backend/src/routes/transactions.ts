@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { Prisma } from '@prisma/client';
+import { logSplitPayment, SplitError, SplitPartsSchema } from '../services/paymentSplit';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
 import { syncAllWatchedAccounts, CHANNEL_TO_METHOD, matchLease, matchPayer, extractCounterpartyName } from '../services/transactionMatchService';
@@ -141,6 +143,19 @@ router.post('/:id/apply', async (req, res, next) => {
       const { note } = await logIncomingDeposit({ ...txInput(tx, lease.id), forMonth }, dep);
       await learnSender(lease.id, tx.name, tx.source);
       return res.json({ ...(await db.incomingTransaction.findUniqueOrThrow({ where: { id: tx.id } })), reviewNote: note });
+    }
+    // Split across rent, a late fee, the security deposit and utilities, as the owner typed (services/paymentSplit.ts).
+    if (req.body?.as === 'split') {
+      const logged = await findLoggedPayment(lease.id, Number(tx.amount), tx.date, { source: tx.source === 'email' ? 'email' : 'bank', reference: tx.confirmation ?? null });
+      if (logged) return res.status(409).json({ error: 'This transfer is already logged as rent. Delete that rent payment first.' });
+      const parts = SplitPartsSchema.parse(req.body.parts ?? {});
+      const t = txInput(tx, lease.id);
+      try {
+        const r = await logSplitPayment({ leaseId: lease.id, userId: req.dbUserId!, amount: Number(tx.amount), date: tx.date, method: t.method, bankAccountId: tx.bankAccountId, notes: t.notes, parts });
+        await db.incomingTransaction.update({ where: { id: tx.id }, data: { status: 'APPLIED', matchedLeaseId: lease.id, rentPaymentId: r.firstRentPaymentId, reviewNote: r.note, appliedRefsJson: r.refs as unknown as Prisma.InputJsonValue } });
+      } catch (e) { if (e instanceof SplitError) return res.status(400).json({ error: e.message }); throw e; }
+      await learnSender(lease.id, tx.name, tx.source);
+      return res.json(await db.incomingTransaction.findUniqueOrThrow({ where: { id: tx.id } }));
     }
     // Paid back utilities, not rent: recorded on the lease's open utility invoice.
     if (req.body?.as === 'utilities') {

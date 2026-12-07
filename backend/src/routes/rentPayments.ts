@@ -6,6 +6,7 @@ import { attachDbUser } from '../middleware/requireAuth';
 import { recordRentPayment, repriceRentPayment, deleteRentPayment } from '../services/rentPaymentService';
 import { learnSender, forgetSender } from '../services/payerNames';
 import { CREDIT_REASONS, CREDIT_REASON, type CreditReason } from '../lib/rentCredits';
+import { logSplitPayment, SplitError, SplitPartsSchema } from '../services/paymentSplit';
 
 const router = Router();
 router.use(attachDbUser);
@@ -63,6 +64,33 @@ router.get('/', async (req, res, next) => {
       orderBy: { paidDate: 'desc' },
     });
     res.json(payments);
+  } catch (err) { next(err); }
+});
+
+// POST /split — one payment split across rent, a late fee, the security deposit and utilities as the owner typed
+// (Log payment → Split; services/paymentSplit.ts). The parts must add up to the amount.
+router.post('/split', async (req, res, next) => {
+  try {
+    const body = z.object({
+      leaseId: z.string(), amount: z.number().positive(),
+      paidDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      method: RentPaymentSchema.shape.method,
+      bankAccountId: z.string().optional().nullable(),
+      notes: z.string().max(500).optional().nullable(),
+      parts: SplitPartsSchema,
+    }).parse(req.body);
+    if (body.bankAccountId && !(await db.bankAccount.findFirst({ where: { id: body.bankAccountId, userId: req.dbUserId! } }))) {
+      return res.status(404).json({ error: 'Bank account not found' });
+    }
+    try {
+      const r = await logSplitPayment({ ...body, userId: req.dbUserId!, date: new Date(`${body.paidDate}T00:00:00.000Z`) });
+      // A check deposited: its rent parts wait as pending money until the bank has them, as any rent check.
+      for (const id of r.refs.rent) {
+        const p = await db.rentPayment.findUnique({ where: { id } });
+        if (p) await pendingForRentCheck(req.dbUserId!, { id: p.id, method: p.method, bankAccountId: p.bankAccountId, paidDate: p.paidDate, depositedAt: p.depositedAt, amount: Number(p.amount) }).catch(() => null);
+      }
+      res.status(201).json({ note: r.note, refs: r.refs });
+    } catch (e) { if (e instanceof SplitError) return res.status(400).json({ error: e.message }); throw e; }
   } catch (err) { next(err); }
 });
 

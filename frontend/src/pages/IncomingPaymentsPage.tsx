@@ -3,14 +3,16 @@ import DepositRead from '../components/income/DepositRead';
 import { format } from 'date-fns';
 import {
   getIncomingTransactions, syncIncomingTransactions, incomingEmailSyncState, matchIncomingTransaction,
-  applyIncomingTransaction, ignoreIncomingTransaction, unignoreIncomingTransaction, undoIncomingTransaction, getLeases,
+  applyIncomingTransaction, applyIncomingSplit, ignoreIncomingTransaction, unignoreIncomingTransaction, undoIncomingTransaction, getLeases,
 } from '../api/client';
 import type { IncomingTransaction, IncomingTransactionStatus, Lease } from '../types';
-import { fmtDate } from '../lib/date';
+import { fmtDate, thisMonthISO } from '../lib/date';
+import PaymentSplit, { emptySplit, splitProblem, splitParts, type SplitDraft } from '../components/payments/PaymentSplit';
 import LeasePicker from '../components/ui/LeasePicker';
 import { useDataRefresh } from '../lib/dataChanged';
 
-const money = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
+// Amounts come from the API as text (decimals) as often as numbers.
+const money = (n: number | string) => Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 const CHANNEL_LABELS: Record<string, string> = {
   ZELLE: 'Zelle', VENMO: 'Venmo', PAYPAL: 'PayPal', CASH_APP: 'Cash App', APPLE_CASH: 'Apple Cash',
@@ -37,7 +39,8 @@ export default function IncomingPaymentsPage({ embedded }: { embedded?: boolean 
   const load = async () => {
     const [tx, l] = await Promise.all([
       getIncomingTransactions(filter === 'ALL' ? undefined : filter),
-      getLeases({ status: 'ACTIVE' }),
+      // Active and pending: a new tenant's move-in money comes before the lease starts.
+      getLeases().then(ls => ls.filter(l => l.status === 'ACTIVE' || l.status === 'PENDING')),
     ]);
     setTransactions(tx);
     setLeases(l);
@@ -89,12 +92,14 @@ export default function IncomingPaymentsPage({ embedded }: { embedded?: boolean 
   // An overpayment with back rent or utilities owed: the plan the API answered with, until the owner chooses.
   const [asking, setAsking] = useState<Record<string, { note: string; extra: number; arrears: number; utilitiesOwed: number; nextMonth: string }>>({});
   // Rent or utilities: starts at utilities when the memo says so or the amount is an open utility invoice's.
-  type Kind = 'rent' | 'utilities' | 'deposit';
+  // Split: one transfer that is several things (a move-in's rent and deposit, rent with utilities or the late fee).
+  type Kind = 'rent' | 'utilities' | 'split';
   const [kinds, setKinds] = useState<Record<string, Kind>>({});
-  const kindOf = (tx: IncomingTransaction): Kind => kinds[tx.id] ?? (tx.utilities?.suggested ? 'utilities' : tx.deposit?.suggested ? 'deposit' : 'rent');
-  // The deposit part of a transfer applied as rent + deposit: starts at what is over the month's rent.
-  const [deposits, setDeposits] = useState<Record<string, string>>({});
-  const depositOf = (tx: IncomingTransaction) => deposits[tx.id] ?? String(tx.deposit?.amount ?? tx.amount);
+  const kindOf = (tx: IncomingTransaction): Kind => kinds[tx.id] ?? (tx.utilities?.suggested ? 'utilities' : tx.deposit?.suggested ? 'split' : 'rent');
+  // Each split as typed, filled in from what the tenant owes (components/payments/PaymentSplit.tsx).
+  const [splits, setSplits] = useState<Record<string, SplitDraft>>({});
+  const splitOf = (tx: IncomingTransaction) => splits[tx.id] ?? emptySplit;
+  const monthOf = (tx: IncomingTransaction) => months[tx.id] ?? tx.forMonth ?? thisMonthISO();
   // The invoice a utility payment goes on: the open one it pays, unless the owner picks another (a paid one is replaced).
   const [invoicePick, setInvoicePick] = useState<Record<string, string>>({});
   const invoiceOf = (tx: IncomingTransaction) => invoicePick[tx.id] ?? tx.utilities?.invoiceId ?? '';
@@ -104,9 +109,14 @@ export default function IncomingPaymentsPage({ embedded }: { embedded?: boolean 
       // Only a month the owner changed is sent; the one Sollux read is what it records anyway.
       const inv = kindOf(tx) === 'utilities' ? tx.utilities?.invoices.find(i => i.id === invoiceOf(tx)) : undefined;
       if (inv?.status === 'PAID' && !confirm(`The ${inv.label} invoice is already paid. Use this payment in place of what is logged on it (${money(inv.paid)})? The earlier payment is removed.`)) return;
-      const dep = kindOf(tx) === 'deposit' ? parseFloat(depositOf(tx)) : undefined;
-      if (dep != null && !(dep > 0 && dep <= Number(tx.amount))) { alert(`Enter a deposit between $0 and ${money(Number(tx.amount))}.`); return; }
-      await applyIncomingTransaction(tx.id, chosen && chosen !== tx.forMonth ? chosen : undefined, extraTo, kindOf(tx), invoiceOf(tx) || null, dep);
+      const kind = kindOf(tx);
+      if (kind === 'split') {
+        const problem = splitProblem(splitOf(tx), Number(tx.amount));
+        if (problem) { alert(problem); return; }
+        await applyIncomingSplit(tx.id, splitParts(splitOf(tx), monthOf(tx)));
+      } else {
+        await applyIncomingTransaction(tx.id, chosen && chosen !== tx.forMonth ? chosen : undefined, extraTo, kind, invoiceOf(tx) || null);
+      }
       setAsking(a => { const n = { ...a }; delete n[tx.id]; return n; });
     } catch (e: any) {
       const plan = e?.response?.status === 409 ? e.response.data?.plan : null;
@@ -233,17 +243,9 @@ export default function IncomingPaymentsPage({ embedded }: { embedded?: boolean 
                     <select className="field-input text-xs w-auto flex-shrink-0" value={kindOf(tx)} title="Rent, or paying back utilities (recorded on the lease's open utility invoice)"
                       onChange={e => setKinds(k => ({ ...k, [tx.id]: e.target.value as Kind }))}>
                       <option value="rent">Rent</option>
-                      <option value="deposit">Rent + deposit</option>
+                      <option value="split">Split: rent, deposit, utilities, fee</option>
                       <option value="utilities">Utilities</option>
                     </select>
-                    {kindOf(tx) === 'deposit' && (
-                      <label className="flex items-center gap-1 text-xs text-gray-500 flex-shrink-0" title="The security deposit part; the rest is rent for the month shown">
-                        deposit $
-                        <input type="number" min={0} step="0.01" className="field-input text-xs w-24" value={depositOf(tx)}
-                          onChange={e => setDeposits(d => ({ ...d, [tx.id]: e.target.value }))} />
-                        <span className="text-gray-600">· rent {money(Math.max(0, Number(tx.amount) - (parseFloat(depositOf(tx)) || 0)))}</span>
-                      </label>
-                    )}
                     {kindOf(tx) === 'utilities' ? (
                       tx.utilities?.invoices.length ? (
                         <select className="field-input text-xs w-auto max-w-[16rem] flex-shrink-0" value={invoiceOf(tx)}
@@ -274,6 +276,12 @@ export default function IncomingPaymentsPage({ embedded }: { embedded?: boolean 
                   </>
                 )}
               </div>
+              {tx.status !== 'APPLIED' && tx.status !== 'IGNORED' && kindOf(tx) === 'split' && tx.matchedLeaseId && (
+                <div className="mt-2 max-w-md">
+                  <PaymentSplit leaseId={tx.matchedLeaseId} total={Number(tx.amount)} month={monthOf(tx)}
+                    value={splitOf(tx)} onChange={v => setSplits(m => ({ ...m, [tx.id]: v }))} />
+                </div>
+              )}
             </div>
           ))}
         </div>

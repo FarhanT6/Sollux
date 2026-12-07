@@ -10,6 +10,7 @@ import { uploadDocument, getSignedDocumentUrl } from '../services/s3Service';
 import { extractLeaseTerms } from '../services/leaseExtract';
 import { assessLateFees, waiveCharge } from '../services/rentCharges';
 import { rerollChangedMonths } from '../services/rentPaymentService';
+import { splitFacts } from '../services/paymentSplit';
 
 const router = Router();
 
@@ -257,6 +258,17 @@ async function pastDueHistoryOf(leaseId: string, userId: string) {
   });
   return { lease, r };
 }
+
+// GET /:id/split-facts?month=YYYY-MM — what the lease owes for each part of a split payment (rent, late fee, deposit,
+// utilities), to fill the parts in (services/paymentSplit.ts).
+router.get('/:id/split-facts', async (req, res, next) => {
+  try {
+    const lease = await db.lease.findFirst({ where: { id: req.params.id, unit: { property: { userId: req.dbUserId! } } }, select: { id: true } });
+    if (!lease) return res.status(404).json({ error: 'Lease not found' });
+    const month = typeof req.query.month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(req.query.month) ? req.query.month : homeToday().slice(0, 7);
+    res.json(await splitFacts(lease.id, month));
+  } catch (err) { next(err); }
+});
 
 // POST /:id/past-due-after — the past due right after one payment, as the owner knows it (Payment history → Set
 // past due here…): the back-rent balance moves by the difference, so that payment reads the owner's figure, the

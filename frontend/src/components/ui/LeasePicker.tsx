@@ -42,7 +42,7 @@ export default function LeasePicker({ leases, value, onChange, emptyLabel = 'Cho
 
   const options = useMemo(() => leases
     .filter(l => !prop || propertyKey(l) === prop)
-    .map(l => ({ value: l.id, label: `${tenantsOf(l)}${l.unit?.unitLabel ? ` · ${l.unit.unitLabel}` : ''}${l.status && l.status !== 'ACTIVE' ? ' (ended)' : ''}${prop ? '' : ` — ${propertyName(l)}`}` }))
+    .map(l => ({ value: l.id, label: `${tenantsOf(l)}${l.unit?.unitLabel ? ` · ${l.unit.unitLabel}` : ''}${l.status === 'PENDING' ? ' (not moved in yet)' : l.status && l.status !== 'ACTIVE' ? ' (ended)' : ''}${prop ? '' : ` — ${propertyName(l)}`}` }))
     .sort((a, b) => a.label.localeCompare(b.label)), [leases, prop]);
 
   return (

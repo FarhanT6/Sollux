@@ -329,8 +329,8 @@ export async function logIncomingDeposit(t: Omit<IncomingToLog, 'choice'>, depos
   return { note };
 }
 
-/** What applying an incoming payment recorded (incoming_transactions.appliedRefsJson). */
-export interface AppliedRefs { rent: string[]; utilities: string[]; deposits: string[] }
+/** What applying an incoming payment recorded (incoming_transactions.appliedRefsJson); charges: late fees a split charged. */
+export interface AppliedRefs { rent: string[]; utilities: string[]; deposits: string[]; charges?: string[] }
 
 /** Notes Sollux writes on what it logs from a transfer (routes/transactions.ts txInput, the bank feed, payment emails). */
 const LOGGED_FROM = /^(Matched from|Auto-logged|Logged from)\b/;
@@ -365,6 +365,12 @@ export async function undoIncoming(userId: string, txId: string): Promise<{ leas
   for (const id of refs.rent) if (await deleteRentPayment(userId, id)) removed++;
   for (const id of refs.utilities) { try { await deleteReimbursementPayment(id, userId); removed++; } catch { /* already gone */ } }
   if (refs.deposits.length) removed += (await db.leaseDeposit.deleteMany({ where: { id: { in: refs.deposits }, lease: { unit: { property: { userId } } } } })).count;
+  // A late fee the split charged goes with it (off back rent too where the month was rolled in).
+  if (refs.charges?.length) {
+    const { waiveCharge } = await import('./rentCharges');
+    const mine = await db.rentCharge.findMany({ where: { id: { in: refs.charges }, lease: { unit: { property: { userId } } } }, select: { id: true } });
+    for (const c of mine) await waiveCharge(c.id);
+  }
   await db.aIInsight.deleteMany({ where: { dedupeKey: `overpayment:${tx.id}` } }).catch(() => {});
   await db.incomingTransaction.update({ where: { id: tx.id }, data: { status: 'UNMATCHED', matchedLeaseId: null, rentPaymentId: null, reviewNote: null, appliedRefsJson: Prisma.DbNull } });
   return { leaseId: tx.matchedLeaseId, removed, kept };
