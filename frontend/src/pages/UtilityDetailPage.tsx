@@ -594,8 +594,10 @@ function planDroppedOn(plan: any, statements: any[]): string | null {
 }
 
 function PaymentPlanCard({
-  plan, accountId, onUpdate, onDelete, provider, droppedOn,
-}: { plan: any; accountId: string; onUpdate: (p: any) => void; onDelete: () => void; provider?: string; droppedOn?: string | null }) {
+  plan, accountId, onUpdate, onDelete, provider, droppedOn, onLogDown,
+}: { plan: any; accountId: string; onUpdate: (p: any) => void; onDelete: () => void; provider?: string; droppedOn?: string | null;
+  /** Opens Log payment filled in with the down payment (amount, date). */
+  onLogDown?: (amount: number, date: string) => void }) {
   // Ended before it was paid off: who ended it, when, and why.
   const [applying, setApplying] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
@@ -628,8 +630,10 @@ function PaymentPlanCard({
   async function handleApplyPayment() {
     setApplying(true);
     try {
-      // The down payment still due is what is paid first: marked paid, not taken as an installment.
-      const updated = await updatePaymentPlan(accountId, downPaymentDue(plan) ? { downPaymentPaid: true } : { applyPayment: monthly });
+      // The down payment still due is logged as a payment (it shows in Payments), not marked on the plan alone.
+      const dl = downPaymentDue(plan);
+      if (dl && onLogDown) { onLogDown(dl.amount, todayISO()); return; }
+      const updated = await updatePaymentPlan(accountId, dl ? { downPaymentPaid: true } : { applyPayment: monthly });
       onUpdate(updated);
     } finally { setApplying(false); }
   }
@@ -726,7 +730,11 @@ function PaymentPlanCard({
           <p className={`text-xs mb-2 ${downLeft ? (downLate ? 'text-red-400' : 'text-amber-400') : 'text-emerald-400'}`}>
             {downLeft
               ? <>{fmtMoney(down)} down payment {downLate ? 'was due' : 'due'} {fmtDate(downLeft.due, 'MMM d, yyyy')}{downLate ? ' — not logged as paid' : ''} · installments start after it. Log it as a payment when you pay it.</>
-              : <>{fmtMoney(down)} down payment paid{plan.downPaymentPaidAt ? ` ${fmtDate(plan.downPaymentPaidAt, 'MMM d, yyyy')}` : ''}</>}
+              : <>{fmtMoney(down)} down payment paid{plan.downPaymentPaidAt ? ` ${fmtDate(plan.downPaymentPaidAt, 'MMM d, yyyy')}` : ''}
+                  {/* Marked paid on the plan only: not a payment Sollux knows of, so not in Payments or the balance. */}
+                  {!plan.downPaymentPaymentId && onLogDown && (
+                    <span className="text-amber-400"> · marked paid here, not in Payments — <button onClick={() => onLogDown(down, String(plan.downPaymentPaidAt ?? '').slice(0, 10) || todayISO())} className="underline hover:text-amber-300">log it as a payment</button></span>
+                  )}</>}
           </p>
         )}
 
@@ -757,12 +765,12 @@ function PaymentPlanCard({
         {!isCompleted && !isCancelled && (
           <div className="mt-3 pt-3 border-t border-white/5 flex items-center justify-between">
             <p className="text-xs text-gray-500">
-              {downLeft ? `Mark the ${fmtMoney(downLeft.amount)} down payment as paid` : `Mark this month's installment (${fmtMoney(monthly)}) as paid`}
+              {downLeft ? `Paid the ${fmtMoney(downLeft.amount)} down payment? Log it as a payment` : `Mark this month's installment (${fmtMoney(monthly)}) as paid`}
               <span className="block text-gray-600">A logged payment larger than the bill's charge applies to the plan on its own; use this only for a payment not logged here.</span>
             </p>
             <button onClick={handleApplyPayment} disabled={applying}
               className="text-xs px-3 py-1.5 rounded-lg font-medium text-black bg-amber-500 hover:bg-amber-400 disabled:opacity-50 transition-colors">
-              {applying ? 'Applying…' : '✓ Apply Payment'}
+              {applying ? 'Applying…' : downLeft ? 'Log the down payment' : '✓ Apply Payment'}
             </button>
           </div>
         )}
@@ -849,6 +857,18 @@ export default function UtilityDetailPage() {
     });
     setBill(emptyBillPick);
     setNewCard(emptyNewCard);
+  }
+
+  // The arrangement's down payment, logged as a payment like any other (it shows in Payments, the bank and pay
+  // planner know it, deleting it makes it due again): the Log payment form opened with it filled in.
+  function logDownPayment(amount: number, date: string) {
+    setTab('payments'); setEditPaymentId(null); resetPayForm();
+    setPayForm(f => ({ ...f, amount: amount.toFixed(2), paymentDate: date, notes: 'Down payment on the payment arrangement' }));
+    // Due and unpaid: "Payment arrangement — down payment" in the bill list. Marked paid by hand already: against no
+    // bill, and Sollux links it to that down payment (not taken off the plan twice).
+    setBill({ statementId: '', split: false, alloc: {}, towardPlan: !!downPaymentDue(plan) });
+    setShowPayForm(true);
+    setTimeout(() => document.getElementById('pay-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 150);
   }
 
   function openPaymentEdit(p: any) {
@@ -1463,19 +1483,41 @@ export default function UtilityDetailPage() {
                     const offPlan = active && !installmentBilled ? carried - onPlan : carried;
                     // A down payment still due is what the arrangement asks for first, not an installment.
                     const downLeft = active ? downPaymentDue(active) : null;
-                    const planPart = downLeft ? Math.min(downLeft.amount, onPlan) : Math.min(Number(active?.monthlyAmount ?? 0), onPlan) + Number(active?.installmentFee ?? 0);
+                    // Installments start with the first bill after the plan began (SDG&E's go on the bills that follow
+                    // it): a plan made after the newest bill asks for none yet.
+                    const installmentsStarted = !!active && !!latestStmt && String(latestStmt.statementDate ?? '').slice(0, 10) >= String(active.startDate ?? '').slice(0, 10);
+                    const installment = !downLeft && installmentsStarted ? Math.min(Number(active?.monthlyAmount ?? 0), onPlan) + Number(active?.installmentFee ?? 0) : 0;
+                    // What is owed outside the plan is Owed now (every payment counted, the true-up's deferral left
+                    // out) less what the plan defers: the past due it does not take, and this bill's own part. It was
+                    // the bill's whole charge (true-up deferral included) + a past due counting money already paid +
+                    // an installment not yet billed — several hundred dollars "this month" for an account that owed about fifty.
+                    const outside = Math.max(0, Number((owedNow - onPlan).toFixed(2)));
+                    const pastDueOut = Math.max(0, Math.min(offPlan, outside));
+                    const thisBill = Math.max(0, Number((outside - pastDueOut).toFixed(2)));
+                    const deferred = Number(latestStmt?.trueUpDeferred ?? 0);
+                    const toPay = Number((outside + (downLeft ? downLeft.amount : installment)).toFixed(2));
+                    const billDue = latestStmt?.dueDate ? String(latestStmt.dueDate).slice(0, 10) : null;
+                    const by = downLeft ? `by ${fmtDate(downLeft.due, 'MMM d')}`
+                      : billDue && thisBill > 0.005 ? (billDue < todayISO() ? `now (this bill was due ${fmtDate(billDue, 'MMM d')})` : `by ${fmtDate(billDue, 'MMM d')}`) : 'now';
+                    const parts = [
+                      downLeft ? `${fmtMoney(downLeft.amount)} down payment` : null,
+                      thisBill > 0.005 ? `${fmtMoney(thisBill)} this bill${deferred > 0.005 ? ` (the rest of its ${fmtMoney(latestAmt ?? 0)} is deferred to the true-up)` : ''}` : null,
+                      pastDueOut > 0.005 ? `${fmtMoney(pastDueOut)} past due not on the plan` : null,
+                      installment > 0.005 ? `${fmtMoney(installment)} installment` : null,
+                    ].filter(Boolean);
                     return (
                       <>
-                        {offPlan > 0.01 && <span className="text-red-400">{fmtMoney(offPlan)} past due</span>}
+                        {offPlan > 0.01 && <span className="text-red-400">{fmtMoney(offPlan)} past due{active && !installmentBilled ? ' (not on the plan)' : ''}</span>}
                         {carried < -0.01 && <span className="text-emerald-400">{fmtMoney(-carried)} credit applied</span>}
                         {active && onPlan > 0.01 && (
                           <span className="text-amber-400 block">
-                            {downLeft
-                              ? <>{fmtMoney(onPlan)} on payment plan · {fmtMoney(downLeft.amount)} down payment due {fmtDate(downLeft.due, 'MMM d')}, then {fmtMoney(Number(active.monthlyAmount))}/mo</>
-                              : <>{fmtMoney(onPlan)} deferred on payment plan · {fmtMoney(Number(active.monthlyAmount))}/mo{Number(active.installmentFee ?? 0) > 0 ? ` + ${fmtMoney(Number(active.installmentFee))} fee` : ''}</>}
-                            {installmentBilled && !downLeft
-                              ? ' included in this bill'
-                              : ` · pay ${fmtMoney((installmentBilled ? 0 : (latestAmt ?? 0) + Math.max(offPlan, 0)) + planPart)} ${downLeft ? `by ${fmtDate(downLeft.due, 'MMM d')}` : 'this month'}`}
+                            {fmtMoney(onPlan)} on payment plan · {fmtMoney(Number(active.monthlyAmount))}/mo{Number(active.installmentFee ?? 0) > 0 ? ` + ${fmtMoney(Number(active.installmentFee))} fee` : ''}
+                            {installmentBilled ? ' included in this bill' : downLeft ? ` after the ${fmtMoney(downLeft.amount)} down payment due ${fmtDate(downLeft.due, 'MMM d')}` : installmentsStarted ? '' : ', starting on the next bill'}
+                          </span>
+                        )}
+                        {active && !installmentBilled && onPlan > 0.01 && (
+                          <span className="text-gray-300 block">
+                            {toPay > 0.005 ? <>Pay {fmtMoney(toPay)} {by}{parts.length > 1 || deferred > 0.005 ? <span className="text-gray-500">: {parts.join(' + ')}</span> : null}</> : 'Nothing more to pay until the next bill'}
                           </span>
                         )}
                         {active && installmentBilled && latestTotalDue != null && (
@@ -1663,7 +1705,7 @@ export default function UtilityDetailPage() {
             <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account}
               onAccountChange={patch => setAccount((prev: any) => prev ? { ...prev, ...patch } : prev)} />
           )}
-          {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} droppedOn={planDroppedOn(plan, statements)} />}
+          {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} droppedOn={planDroppedOn(plan, statements)} onLogDown={logDownPayment} />}
         </div>
       ) : null}
       addPlan={() => setShowPlanModal(true)} addLoan={() => setShowLoanModal(true)} hasPlan={!!plan} hasLoan={!!loan}
@@ -2308,7 +2350,7 @@ export default function UtilityDetailPage() {
         )}
 
         {tab === 'payments' && (showPayForm || editPaymentId) && (
-          <div className="rounded-xl px-5 py-4 mb-3" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }}>
+          <div id="pay-form" className="rounded-xl px-5 py-4 mb-3" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }}>
             <p className="text-xs font-medium text-gray-300 mb-2">
               {editPaymentId ? 'Edit payment' : 'Log a payment toward this account'}
             </p>
@@ -2492,7 +2534,7 @@ export default function UtilityDetailPage() {
               <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account}
                 onAccountChange={patch => setAccount((prev: any) => prev ? { ...prev, ...patch } : prev)} />
             )}
-            {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} droppedOn={planDroppedOn(plan, statements)} />}
+            {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} droppedOn={planDroppedOn(plan, statements)} onLogDown={logDownPayment} />}
           </div>
         )}
       </div>

@@ -7,10 +7,20 @@ import { Link } from 'react-router-dom';
 import { getServiceNotices, resolveServiceNotice, type ServiceNotice } from '../api/client';
 import { fmtMoney } from '../lib/money';
 import { fmtDate, todayISO } from '../lib/date';
+import { useDataRefresh } from '../lib/dataChanged';
 
 export const KIND: Record<string, string> = { DISCONNECTION: 'Disconnection', CANCELLATION: 'Cancellation', PAST_DUE: 'Past due' };
 
 export function countdown(n: ServiceNotice): { text: string; urgent: boolean } {
+  // Answered by a payment arrangement whose down payment is still due: paying that is what keeps service on.
+  const dp = n.arrangement?.downPayment;
+  if (n.arrangement && dp) {
+    const days = Math.round((Date.parse(dp.due) - Date.parse(todayISO())) / 86400000);
+    return {
+      text: `Payment arrangement made ${fmtDate(n.arrangement.madeOn, 'MMM d')}: pay the ${fmtMoney(dp.amount)} down payment by ${fmtDate(dp.due, 'MMM d')}${days < 0 ? ` — that was ${-days} day${days === -1 ? '' : 's'} ago` : ''} and service stays on`,
+      urgent: days < 0,
+    };
+  }
   if (!n.cutoffDate) return { text: 'no cut-off date stated', urgent: false };
   const cut = n.cutoffDate.slice(0, 10);
   const days = Math.round((Date.parse(cut) - Date.parse(todayISO())) / 86400000);
@@ -30,6 +40,8 @@ export default function UrgentNotices({ utilityAccountId, className = '', refres
   const [busy, setBusy] = useState<string | null>(null);
   const load = useCallback(() => getServiceNotices().then(setNotices).catch(() => setNotices([])), []);
   useEffect(() => { load(); }, [load, refreshKey]);
+  // A payment logged or an arrangement made anywhere (a notice it answers closes on the server): the list follows.
+  useDataRefresh(load);
   const shown = utilityAccountId ? notices.filter(n => n.utilityAccountId === utilityAccountId) : notices;
   if (!shown.length) return null;
 
@@ -41,7 +53,11 @@ export default function UrgentNotices({ utilityAccountId, className = '', refres
 
   return (
     <div className={`rounded-xl p-4 space-y-2 ${className}`} style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.35)' }}>
-      <p className="text-xs font-semibold text-red-300">{shown.length} urgent notice{shown.length === 1 ? '' : 's'}: pay before the cut-off</p>
+      <p className="text-xs font-semibold text-red-300">
+        {shown.every(n => n.arrangement?.downPayment)
+          ? `Shut-off notice${shown.length === 1 ? '' : 's'} answered by a payment arrangement: pay its down payment by the date`
+          : `${shown.length} urgent notice${shown.length === 1 ? '' : 's'}: pay before the cut-off`}
+      </p>
       {shown.map(n => {
         const c = countdown(n);
         const where = n.property ?? (n.accountLast4 ? `account ending ${n.accountLast4} (not matched to an account yet)` : 'not matched to an account yet');
@@ -52,7 +68,7 @@ export default function UrgentNotices({ utilityAccountId, className = '', refres
               ? <Link to={`/properties/${n.propertyId}/utilities/${n.utilityAccountId}`} className="text-gray-100 hover:underline">{n.provider} · {where}</Link>
               : <Link to="/import" className="text-gray-100 hover:underline">{n.provider ?? 'Provider'} · {where}</Link>}
             <span className={c.urgent ? 'text-red-300 font-medium' : 'text-amber-300'}>{c.text}</span>
-            {n.amountDemanded != null && <span className="text-gray-300">{fmtMoney(n.amountDemanded)} to pay</span>}
+            {n.amountDemanded != null && !n.arrangement?.downPayment && <span className="text-gray-300">{fmtMoney(n.amountDemanded)} to pay</span>}
             <button className="ml-auto text-gray-400 hover:text-white disabled:opacity-50" disabled={busy === n.id} onClick={() => resolve(n)}>Paid / resolved</button>
             {n.summary && <p className="basis-full text-gray-500 truncate" title={n.summary}>{n.summary}</p>}
           </div>

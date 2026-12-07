@@ -164,7 +164,7 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
         orderBy: { paymentDate: 'desc' }, take: 24,
         select: { amount: true, paymentDate: true, statementId: true },
       },
-      paymentPlan: { select: { monthlyAmount: true, installmentFee: true, remainingBalance: true, endDate: true, description: true, status: true, downPayment: true, downPaymentDue: true, downPaymentPaidAt: true } },
+      paymentPlan: { select: { monthlyAmount: true, installmentFee: true, remainingBalance: true, endDate: true, description: true, status: true, downPayment: true, downPaymentDue: true, downPaymentPaidAt: true, startDate: true } },
     },
   });
 
@@ -221,7 +221,10 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
     const planFee = plan && !installmentBilled && onPlan > 0 ? num(plan.installmentFee) : 0;
     // A down payment still due is what the arrangement asks for first (no installment, no fee, until it is paid).
     const down = plan ? downPaymentDue(plan) : null;
-    const planPart = down ? Math.min(down.amount, onPlan) : Math.min(num(plan?.monthlyAmount), onPlan) + planFee;
+    // Installments start with the first bill after the plan began (SDG&E's go on the bills that follow it): one made
+    // after the newest bill asks for no installment yet — it added $50 to "this month" for a plan made days before.
+    const installmentsStarted = !!plan && latest.statementDate >= plan.startDate;
+    const planPart = down ? Math.min(down.amount, onPlan) : installmentsStarted ? Math.min(num(plan?.monthlyAmount), onPlan) + planFee : 0;
     const payThisMonth = latest.paidOverride === 'PAID' ? 0 : plan && !installmentBilled
       ? Math.max(0, currentCharges + pastDueOffPlan + planPart - paidSince - statementPaid)
       : balanceToCurrent;

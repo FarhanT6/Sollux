@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { downPaymentDue } from '../lib/planDownPayment';
+import { recheckAccountNotices } from '../services/noticeTracker';
 import { nextBillExpected } from '../services/nextFetch';
 import { websiteFor, isLookupPage, isLookupAccount, lookupStartFor } from '../lib/providerDirectory';
 import { allocateAccountPayments } from '../lib/paymentAllocation';
@@ -685,6 +686,8 @@ router.post('/:id/payment-plan', async (req, res, next) => {
       create: { utilityAccountId: req.params.id, ...fields },
       update: fields,
     });
+    // A shut-off notice the arrangement answers is closed (or opens again when it no longer does).
+    await recheckAccountNotices(req.params.id).catch(() => {});
     res.json(plan);
   } catch (err) { next(err); }
 });
@@ -711,6 +714,7 @@ router.patch('/:id/payment-plan', async (req, res, next) => {
           ? { status: 'CANCELLED', cancelledAt: cancel.on ? new Date(`${cancel.on}T00:00:00.000Z`) : new Date(), cancelledBy: cancel.by, cancelReason: cancel.reason?.trim() || null }
           : { status: Number(plan.remainingBalance) <= 0.005 ? 'COMPLETED' : 'ACTIVE', cancelledAt: null, cancelledBy: null, cancelReason: null },
       });
+      await recheckAccountNotices(req.params.id).catch(() => {});
       return res.json(updated);
     }
 
@@ -740,6 +744,7 @@ router.patch('/:id/payment-plan', async (req, res, next) => {
         ...(down ? { downPaymentPaidAt: new Date() } : {}),
       },
     });
+    await recheckAccountNotices(req.params.id).catch(() => {});
     res.json(updated);
   } catch (err) { next(err); }
 });
@@ -751,6 +756,7 @@ router.delete('/:id/payment-plan', async (req, res, next) => {
     if (!account) return res.status(404).json({ error: 'Not found' });
 
     await db.paymentPlan.deleteMany({ where: { utilityAccountId: req.params.id } });
+    await recheckAccountNotices(req.params.id).catch(() => {});
     res.status(204).send();
   } catch (err) { next(err); }
 });
