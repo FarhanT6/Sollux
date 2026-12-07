@@ -11,6 +11,7 @@ import type { AIInsight, DashboardSummary, Lease, RentPayment } from '../../type
 import { fmtMoney } from '../../lib/money';
 import { fmtDate, todayISO, localMonthKey, monthKey } from '../../lib/date';
 import { monthRentDue } from '../../lib/rentDue';
+import { rentByDueDate, ordinalDay, pctOf } from '../../lib/rentCollected';
 import { countdown, KIND } from '../../components/UrgentNotices';
 import AskSollux from '../../components/AskSollux';
 import { useDataRefresh } from '../../lib/dataChanged';
@@ -52,6 +53,8 @@ export default function OverviewScreen() {
     const due = monthRentDue(l, ym) + (l.rentCharges ?? []).filter(c => monthKey(c.periodDate) === ym).reduce((s, c) => s + Number(c.amount), 0);
     return { l, due, paid: paidBy.get(l.id) ?? 0 };
   });
+  // The rent already due, apart from rent due later in the month (a lease due the 15th is not behind on the 7th).
+  const byDue = rentByDueDate(rentRows.map(r => ({ dueDay: r.l.rentDueDay, due: r.due, paid: r.paid })), ym, todayISO());
   const expected = rentRows.reduce((s, r) => s + r.due, 0);
   const collected = rentRows.reduce((s, r) => s + Math.min(r.paid, r.due), 0);
   const unpaid = rentRows.filter(r => r.paid + 0.01 < r.due).sort((a, b) => (b.due - b.paid) - (a.due - a.paid));
@@ -95,7 +98,10 @@ export default function OverviewScreen() {
         </div>
       </div>
       <div className="ios-chips" style={{ marginBottom: 28 }}>
-        <Chip k="Rent collected" v={expected ? `${Math.round((collected / expected) * 100)}%` : '—'} sub={expected ? `${money0(collected)} of ${money0(expected)}` : undefined} />
+        <Chip k="Rent collected" v={expected ? `${Math.round((collected / expected) * 100)}%` : '—'} sub={expected ? `${money0(collected)} of ${money0(expected)}` : undefined}
+          sub2={!byDue.split ? undefined : byDue.dueSoFar.expected > 0
+            ? `${pctOf(byDue.dueSoFar.collected, byDue.dueSoFar.expected)}% of what's due so far`
+            : `None due until ${fmtDate(byDue.groups[0].dueOn, 'MMM d')}`} />
         <Chip k="Due this week" v={String(summary?.billsDueSoon ?? '—')} />
         <Chip k="Open notices" v={String(notices.length)} tone={notices.length ? 'red' : undefined} />
         <Chip k="Insights" v={String(summary?.unreadInsights ?? '—')} />
@@ -121,7 +127,18 @@ export default function OverviewScreen() {
       </Section>
 
       <Section header={`Rent · ${fmtDate(todayISO(), 'MMMM')}`} action={{ label: 'Tenants', to: '/portfolio' }}
-        footer={leases.length ? `${fmtMoney(collected)} of ${fmtMoney(expected)} collected.` : undefined}>
+        footer={!leases.length ? undefined : !byDue.split ? `${fmtMoney(collected)} of ${fmtMoney(expected)} collected.` : (
+          <>
+            {byDue.groups.map(g => (
+              <div key={g.dueOn}>
+                Due {ordinalDay(g.dueDay)}{g.arrived ? '' : ` (${fmtDate(g.dueOn, 'MMM d')})`}: {fmtMoney(g.collected)} of {fmtMoney(g.expected)}
+                {g.arrived ? ` in (${pctOf(g.collected, g.expected)}%)` : g.collected > 0 ? ' paid early' : ', not due yet'}
+                {` · ${g.leases} lease${g.leases === 1 ? '' : 's'}`}
+              </div>
+            ))}
+            <div>{fmtMoney(collected)} of {fmtMoney(expected)} collected in all.</div>
+          </>
+        )}>
         {leases.length === 0 && <Row title="No active leases" chevron={false} />}
         {leases.length > 0 && unpaid.length === 0 && <Row title="Everyone has paid" chevron={false} value={<span className="ios-green">✓</span>} />}
         {unpaid.map(({ l, due, paid }) => {
@@ -160,12 +177,13 @@ export default function OverviewScreen() {
   );
 }
 
-function Chip({ k, v, sub, tone }: { k: string; v: string; sub?: string; tone?: 'red' }) {
+function Chip({ k, v, sub, sub2, tone }: { k: string; v: string; sub?: string; sub2?: string; tone?: 'red' }) {
   return (
     <div className="ios-chip">
       <div className="k">{k}</div>
       <div className={`v${tone === 'red' ? ' ios-red' : ''}`}>{v}</div>
       {sub && <div className="k" style={{ marginTop: 1 }}>{sub}</div>}
+      {sub2 && <div className="k" style={{ marginTop: 1, color: 'var(--ios-tint)' }}>{sub2}</div>}
     </div>
   );
 }

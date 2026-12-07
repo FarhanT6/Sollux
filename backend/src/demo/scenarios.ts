@@ -816,6 +816,9 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
   scn('rent-due-tiers', 'Not due yet, due, late, back rent',
     'Each tenant’s month reads by the lease’s due day and grace days: not due before the due day (“due Dec 15”), due through the grace days (“due · late after Dec 6”), late after them, and back rent only once the month has ended. Seaview C is behind: open its name for the payment history, where Past due after shows what was owed right after each payment.',
     'Tenants & rent → Rent → Seaview C');
+  scn('rent-by-due-date', 'Rent collected, split by due date',
+    'Seaview D and the Palm Bay house pay on the 15th, the rest on the 1st. Early in the month Rent collected reads low against the whole month, so beside it is the share of what is due so far, and the Overview’s rent card lists each due date — what is in of the rent already due, and what was paid early of the rent due later.',
+    'Overview → Rent (and the phone’s Rent collected)');
   scn('three-day-notice', 'A 3-day notice in the owner’s own form',
     'Seaview C’s notice from last month as the PDF and the Word file in the owner’s form — Times New Roman, the form’s margins, one line per month owed on its due day — and + New notice (or 3-day notice… on a late tenant’s rent row) fills one in from the lease with a live preview of the PDF.',
     'Tenants & rent → 3-day notices');
