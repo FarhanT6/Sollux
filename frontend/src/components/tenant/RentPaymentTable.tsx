@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { updateRentPayment, deleteRentPayment, rentPaymentToUtilities, getBankAccounts, getPastDueHistory, getLeases } from '../../api/client';
+import { updateRentPayment, deleteRentPayment, rentPaymentToUtilities, getBankAccounts, getPastDueHistory, getLeases, setPastDueAfter, undoPastDueSet, type PastDueSet } from '../../api/client';
 import LeasePicker, { type PickableLease } from '../ui/LeasePicker';
 import type { BankAccount, RentPayment, RentPaymentMethod } from '../../types';
 import { RENT_PAYMENT_METHOD_LABELS, BANK_LINKED_METHODS, creditLabel } from '../../types';
@@ -45,6 +45,26 @@ function PastDueCell({ value, pending }: { value: number | null | undefined; pen
   return <span className="font-sans text-emerald-500">paid up</span>;
 }
 
+/**
+ * The bank's pending and posted copies of one transfer were both logged before Oct 31, 2026 (#400 stopped it for new
+ * ones): the later of two payments from a bank or payment-email match, the same day, amount and account, is likely
+ * the other's copy. Only flagged — two real payments of the same amount on one day do happen.
+ */
+const COPIES_STOPPED = '2026-11-01';
+const FROM_MATCH = /^(Matched from|Auto-logged|Logged from)\b/;
+function likelyCopies(payments: RentPayment[]): Set<string> {
+  const out = new Set<string>();
+  const key = (p: RentPayment) => `${String(p.paidDate).slice(0, 10)}|${Number(p.amount).toFixed(2)}|${p.bankAccountId ?? ''}|${p.periodDate.slice(0, 7)}`;
+  const seen = new Map<string, RentPayment>();
+  const byLogged = [...payments].sort((a, b) => String((a as any).createdAt ?? '').localeCompare(String((b as any).createdAt ?? '')));
+  for (const p of byLogged) {
+    if (String(p.paidDate).slice(0, 10) >= COPIES_STOPPED || !FROM_MATCH.test(p.notes ?? '') || p.status !== 'RECEIVED') continue;
+    const k = key(p);
+    if (seen.has(k)) out.add(p.id); else seen.set(k, p);
+  }
+  return out;
+}
+
 // The owner's bank accounts, loaded once for the account picker.
 let accountsOnce: Promise<BankAccount[]> | null = null;
 const loadAccounts = () => (accountsOnce ??= getBankAccounts().then(a => a.filter(x => x.accountType !== 'CREDIT_CARD')).catch(() => { accountsOnce = null; return []; }));
@@ -61,12 +81,25 @@ export default function RentPaymentTable({ payments, onEdited }: {
   // (GET /api/leases/:id/past-due-history). Loaded again whenever the payments change.
   const leaseId = payments.length && payments.every(p => p.leaseId === payments[0].leaseId) ? payments[0].leaseId : null;
   const [pastDue, setPastDue] = useState<Record<string, number | null> | null>(null);
+  // Past dues the owner set by hand on a payment (Set past due here…), and the row being set.
+  const [sets, setSets] = useState<PastDueSet[]>([]);
+  const [setting, setSetting] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
   useEffect(() => {
-    if (!leaseId) { setPastDue(null); return; }
+    if (!leaseId) { setPastDue(null); setSets([]); return; }
     let live = true;
-    getPastDueHistory(leaseId).then(r => { if (live) setPastDue(r.byPayment); }).catch(() => { if (live) setPastDue(null); });
+    getPastDueHistory(leaseId).then(r => { if (live) { setPastDue(r.byPayment); setSets(r.adjustments ?? []); } }).catch(() => { if (live) setPastDue(null); });
     return () => { live = false; };
-  }, [leaseId, payments]);
+  }, [leaseId, payments, reload]);
+  const copies = likelyCopies(payments);
+  const setOn = (id: string) => sets.filter(a => a.afterPaymentId === id);
+  // Set on a payment deleted since: still in force, listed below the table so it can be undone.
+  const orphanSets = sets.filter(a => !a.afterPaymentId || !payments.some(p => p.id === a.afterPaymentId));
+  async function undoSet(a: PastDueSet) {
+    if (!leaseId || !confirm(`Undo the past due set by hand (${money(a.setTo)})? The payments from there on go back to Sollux's figures.`)) return;
+    await undoPastDueSet(leaseId, a.id);
+    setReload(n => n + 1); onEdited();
+  }
   // Newest first by the day paid; two payments the same day show the later
   // month on top (August above July), then the one logged last.
   const rows = [...payments].sort((a, b) =>
@@ -92,22 +125,95 @@ export default function RentPaymentTable({ payments, onEdited }: {
       <tbody>
         {rows.map(p => editing === p.id ? (
           <PaymentEditRow key={p.id} payment={p} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); onEdited(); }} />
-        ) : (
-          <tr key={p.id} className="border-t border-white/5">
+        ) : (<Fragment key={p.id}>
+          <tr className="border-t border-white/5">
             <td className="py-1 text-gray-200">{monthOf(p.periodDate)}</td>
             <td className="py-1 text-gray-400">{day(p.paidDate)}</td>
             <td className="py-1 text-right text-emerald-500 font-mono">{money(Number(p.amount))}</td>
             <td className="py-1 text-right text-gray-500 font-mono">{p.applyTo === 'HISTORY' ? <span className="font-sans" title="Logged for the record; back rent was left as it is">record only</span> : Number(p.appliedToArrears) > 0 ? money(Number(p.appliedToArrears)) : '—'}</td>
-            <td className="py-1 pl-3 text-right font-mono"><PastDueCell value={pastDue ? pastDue[p.id] : undefined} pending={p.status !== 'RECEIVED'} /></td>
+            <td className="py-1 pl-3 text-right font-mono">
+              {leaseId && p.status === 'RECEIVED' && pastDue?.[p.id] != null ? (
+                <button type="button" onClick={() => setSetting(setting === p.id ? null : p.id)} className="hover:underline decoration-dotted"
+                  title="Set the past due right after this payment, as you know it: this payment and the ones after follow it, the ones before stay">
+                  <PastDueCell value={pastDue[p.id]} pending={false} />
+                </button>
+              ) : <PastDueCell value={pastDue ? pastDue[p.id] : undefined} pending={p.status !== 'RECEIVED'} />}
+              {setOn(p.id).map(a => (
+                <div key={a.id} className="font-sans text-[10px] text-gray-500">set by hand · <button type="button" onClick={() => void undoSet(a)} className="hover:text-amber-400 underline">undo</button></div>
+              ))}
+            </td>
             <td className="py-1 pl-4 text-gray-400">{p.method === 'CREDIT' ? <span className="text-sky-300" title="A credit toward rent — no money received">Credit · {creditLabel(p.creditFor)}</span> : RENT_PAYMENT_METHOD_LABELS[p.method] ?? p.method}</td>
             <td className="py-1 pl-4 max-w-[220px] truncate"><DepositedTo p={p} /></td>
             <td className={`py-1 pl-4 ${p.status === 'RECEIVED' ? 'text-emerald-500' : 'text-amber-500'}`}>{p.status === 'RECEIVED' ? 'received' : 'pending'}</td>
-            <td className="py-1 pl-4 text-gray-500 truncate max-w-[200px]">{p.notes || ''}</td>
+            <td className="py-1 pl-4 text-gray-500 truncate max-w-[200px]">
+              {copies.has(p.id) && (
+                <span className="mr-1.5 rounded px-1 py-px text-[10px] text-amber-300" style={{ background: 'rgba(245,166,35,0.12)' }}
+                  title="Same day, amount and account as another payment matched from the bank. Before Oct 31, 2026 the bank's pending and posted copies of one transfer were both logged. If it is the same transfer, delete this one (Edit → Delete): back rent moves from this payment on.">logged twice?</span>
+              )}
+              {p.notes || ''}
+            </td>
             <td className="py-1 pl-4 text-right"><button onClick={() => setEditing(p.id)} className="text-gray-500 hover:text-amber-400">Edit</button></td>
+          </tr>
+          {setting === p.id && leaseId && (
+            <SetPastDueRow leaseId={leaseId} payment={p} current={pastDue?.[p.id] ?? 0}
+              onCancel={() => setSetting(null)} onSaved={() => { setSetting(null); setReload(n => n + 1); onEdited(); }} />
+          )}
+        </Fragment>))}
+        {orphanSets.map(a => (
+          <tr key={a.id} className="border-t border-white/5 text-gray-500">
+            <td colSpan={10} className="py-1">Past due set by hand to {money(a.setTo)} on {day(a.onDate)}, on a payment deleted since · <button type="button" onClick={() => void undoSet(a)} className="hover:text-amber-400 underline">undo</button></td>
           </tr>
         ))}
       </tbody>
     </table>
+  );
+}
+
+/**
+ * The past due right after one payment, as the owner knows it (a ledger, a notice, their own count): saved, the
+ * back-rent balance moves by the difference, so this payment reads that figure, the ones after follow from it and
+ * the ones before stay as they were. Undone from the row ("set by hand · undo").
+ */
+function SetPastDueRow({ leaseId, payment, current, onCancel, onSaved }: { leaseId: string; payment: RentPayment; current: number; onCancel: () => void; onSaved: () => void }) {
+  const [amount, setAmount] = useState(String(Math.max(0, current)));
+  const [preview, setPreview] = useState<{ delta: number; balanceNow: number } | null>(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const n = parseFloat(amount);
+  useEffect(() => {
+    setPreview(null); setErr('');
+    if (!(n >= 0)) return;
+    const t = setTimeout(() => {
+      setPastDueAfter(leaseId, { paymentId: payment.id, amount: n })
+        .then(r => setPreview({ delta: r.delta, balanceNow: r.balanceNow }))
+        .catch(e => setErr(e?.response?.data?.error ?? 'Could not work it out.'));
+    }, 300);
+    return () => clearTimeout(t);
+  }, [leaseId, payment.id, n]);
+  async function save() {
+    setBusy(true); setErr('');
+    try { await setPastDueAfter(leaseId, { paymentId: payment.id, amount: n, save: true }); onSaved(); }
+    catch (e: any) { setErr(e?.response?.data?.error ?? 'Could not save it.'); }
+    finally { setBusy(false); }
+  }
+  const moved = preview && Math.abs(preview.delta) >= 0.005;
+  return (
+    <tr className="border-t border-white/5" style={{ background: 'rgba(245,166,35,0.04)' }}>
+      <td colSpan={10} className="py-2 px-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-gray-300">Past due right after the {money(Number(payment.amount))} paid {fmtDate(payment.paidDate, 'MMM d')}:</span>
+          <input type="number" min={0} step="0.01" value={amount} onChange={e => setAmount(e.target.value)} className="input-dark text-xs w-28 py-0.5" autoFocus />
+          <button type="button" onClick={() => void save()} disabled={busy || !moved} className="btn-primary text-xs px-3 py-1 disabled:opacity-40">{busy ? 'Saving…' : 'Set it'}</button>
+          <button type="button" onClick={onCancel} className="text-gray-500 hover:text-white">Cancel</button>
+        </div>
+        <p className="text-[11px] mt-1 text-gray-500">
+          {err ? <span className="text-red-400">{err}</span>
+            : !preview ? `Sollux has ${money(current)} here.`
+            : !moved ? `That is what Sollux has here (${money(current)}).`
+            : `Sollux has ${money(current)} here. This payment and the ones after it go ${preview.delta > 0 ? 'up' : 'down'} by ${money(Math.abs(preview.delta))}; the ones before stay. Back rent today becomes ${money(preview.balanceNow)}.`}
+        </p>
+      </td>
+    </tr>
   );
 }
 
@@ -167,7 +273,7 @@ function PaymentEditRow({ payment: p, onCancel, onSaved }: { payment: RentPaymen
     finally { setBusy(false); }
   }
   async function remove() {
-    if (!confirm(`Delete this ${money(Number(p.amount))} payment? Anything it paid toward arrears goes back on the balance.`)) return;
+    if (!confirm(`Delete this ${money(Number(p.amount))} payment? What it paid is owed again: the past due after it and after every later payment goes up by it, and the ones before stay.`)) return;
     setBusy(true); setErr(null);
     try { await deleteRentPayment(p.id); onSaved(); }
     catch (e: any) { setErr(e?.response?.data?.error ?? 'Could not delete that payment.'); setBusy(false); }

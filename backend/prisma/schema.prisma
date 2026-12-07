@@ -869,6 +869,9 @@ model Lease {
   // Rent owed for the start month when the lease starts partway through it.
   // Null = prorated by days from the start date (lib/rentDue.ts).
   firstMonthRent         Decimal?    @db.Decimal(10, 2)
+  // The move-in month is charged in full and the part month is the month after it (firstMonthRent is then that
+  // month's rent): owners who take a full month at move-in and the prorated rest the next month.
+  proratedNextMonth      Boolean     @default(false)
   // Commercial leases: the business/entity on the lease alongside the person.
   businessName           String?
   // What was read from the lease agreement beyond the fields above: landlord
@@ -891,6 +894,7 @@ model Lease {
   incomingTransactions IncomingTransaction[]
   rentCharges          RentCharge[]
   reimbursementPayments ReimbursementPayment[]
+  backRentAdjustments  BackRentAdjustment[]
 
   @@index([unitId])
   @@map("leases")
@@ -1043,6 +1047,28 @@ model RentCharge {
 
   @@unique([leaseId, periodDate, kind])
   @@map("rent_charges")
+}
+
+// The past due set by hand right after a payment (Payment history → Set past due here…): the owner's figure for that
+// moment. It moves the back-rent balance by `amount` (the figure less what Sollux had there), so that row and every
+// row after it read from it and the rows before stay as they were (lib/pastDueLedger.ts). Undone by deleting it.
+model BackRentAdjustment {
+  id             String   @id @default(cuid())
+  leaseId        String
+  lease          Lease    @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+  // What it changed the balance by (+ more owed, − less).
+  amount         Decimal  @db.Decimal(10, 2)
+  // The figure the owner typed.
+  setTo          Decimal  @db.Decimal(10, 2)
+  // Where it sits among the payments: right after this one (kept if the payment is deleted later).
+  afterPaymentId String?
+  onDate         DateTime @db.Date
+  afterCreatedAt DateTime
+  note           String?
+  createdAt      DateTime @default(now())
+
+  @@index([leaseId])
+  @@map("back_rent_adjustments")
 }
 
 enum RentPaymentStatus {

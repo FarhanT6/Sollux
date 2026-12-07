@@ -816,6 +816,23 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
   scn('rent-due-tiers', 'Not due yet, due, late, back rent',
     'Each tenant’s month reads by the lease’s due day and grace days: not due before the due day (“due Dec 15”), due through the grace days (“due · late after Dec 6”), late after them, and back rent only once the month has ended. Seaview C is behind: open its name for the payment history, where Past due after shows what was owed right after each payment.',
     'Tenants & rent → Rent → Seaview C');
+  // ── A transfer logged twice before #400 (the bank's pending and posted copies); a part month the month after move-in ──
+  {
+    const front = leaseAt(P.orchard, 'Front');
+    const oct = front.payments.find(p => ym(p.periodDate) === '2026-10');
+    if (oct) {
+      const notes = `Matched from ZELLE transaction: "ZELLE FROM ${front.tenants[0]!.fullName.toUpperCase()}"`;
+      const createdAt = new Date(oct.paidDate.getTime() + 3_600_000);
+      await db.rentPayment.update({ where: { id: oct.id }, data: { method: 'ZELLE', bankAccountId: B.operating.id, notes, createdAt } });
+      await db.rentPayment.create({ data: { leaseId: front.id, periodDate: oct.periodDate, amount: oct.amount, paidDate: oct.paidDate, method: 'ZELLE', status: 'RECEIVED', bankAccountId: B.operating.id, notes, createdAt: new Date(createdAt.getTime() + 60_000) } });
+      scn('logged-twice', 'One transfer logged twice',
+        'Quail Run Duplex + ADU, Front: October’s rent shows twice, the same day, amount and account, both matched from the bank: before Oct 31, 2026 the bank’s pending and posted copies of one transfer were both logged. The second is tagged “logged twice?”; deleting it moves the past due from that payment on (here October stays paid by the first, so nothing is owed). Click a Past due after figure to set it by hand: that payment and the ones after follow it, the ones before stay, and “set by hand · undo” takes it back.',
+        'Tenants & rent → Rent → Quail Run Duplex + ADU, Front → its payment history');
+    }
+    scn('part-month-next', 'The part month charged the month after move-in',
+      'Palo Verde Triplex, Unit 2 moved in May 12 and paid May in full; June was the part month ($860), then the full rent. Part month… on its payment history (or the lease form) says which month was prorated and by how much; a month already in back rent is worked out again.',
+      'Tenants & rent → Rent → Palo Verde Triplex, Unit 2 → Part month…');
+  }
   scn('rent-by-due-date', 'Rent collected, split by due date',
     'Seaview D and the Palm Bay house pay on the 15th, the rest on the 1st. Early in the month Rent collected reads low against the whole month, so beside it is the share of what is due so far, and the Overview’s rent card lists each due date — what is in of the rent already due, and what was paid early of the rent due later.',
     'Overview → Rent (and the phone’s Rent collected)');

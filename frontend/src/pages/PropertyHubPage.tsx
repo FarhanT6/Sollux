@@ -37,7 +37,7 @@ import type {
 import { PROPERTY_TYPE_LABELS, EXPENSE_CATEGORY_LABELS, DOCUMENT_CATEGORY_LABELS, CATEGORY_LABELS,
   RENT_PAYMENT_METHODS, RENT_PAYMENT_METHOD_LABELS, BANK_LINKED_METHODS } from '../types';
 import type { Document as DocType } from '../types';
-import { fmtDate as fmtDateSafe, monthKey, localMonthKey, todayISO, thisMonthISO } from '../lib/date';
+import { fmtDate as fmtDateSafe, monthKey, localMonthKey, todayISO, thisMonthISO, addMonthsIso } from '../lib/date';
 import { addDaysIso } from '../lib/rentDueState';
 import LegalPage from './LegalPage';
 import UnitsTab from '../components/UnitsTab';
@@ -1142,7 +1142,7 @@ function TenantsTab({ propertyId, leases, setLeases, propertyType }: {
     leaseType: 'MONTH_TO_MONTH', status: 'ACTIVE', arrearsBalance: '', notes: '',
     rentEffectiveDate: '',
     lateFeeAmount: '', lateFeePercent: '', lateFeeGraceDays: '', businessName: '', rentDueDay: '',
-    autoLateFee: false, paymentsApplyTo: 'CURRENT', firstMonthRent: '',
+    autoLateFee: false, paymentsApplyTo: 'CURRENT', firstMonthRent: '', proratedNextMonth: false,
   });
   // Inline "add scheduled increase" form (date + amount OR percent/range + note)
   const [siForm, setSiForm] = useState({ effectiveDate: '', newAmount: '', percent: '', percentMax: '', note: '' });
@@ -1222,6 +1222,7 @@ function TenantsTab({ propertyId, leases, setLeases, propertyType }: {
       autoLateFee: !!lease.autoLateFee,
       paymentsApplyTo: lease.paymentsApplyTo ?? 'CURRENT',
       firstMonthRent: lease.firstMonthRent != null ? String(lease.firstMonthRent) : '',
+      proratedNextMonth: !!lease.proratedNextMonth,
     });
     setSiForm({ effectiveDate: '', newAmount: '', percent: '', percentMax: '', note: '' });
     setUcForm({ category: 'WATER', amount: '', note: '' });
@@ -1441,6 +1442,7 @@ function TenantsTab({ propertyId, leases, setLeases, propertyType }: {
         autoLateFee: editForm.autoLateFee && !!(editForm.lateFeeAmount || editForm.lateFeePercent),
         paymentsApplyTo: editForm.paymentsApplyTo,
         firstMonthRent: editForm.firstMonthRent !== '' ? parseFloat(editForm.firstMonthRent) : null,
+        proratedNextMonth: editForm.proratedNextMonth,
       });
       const updated = await getLeases({ propertyId });
       setLeases(updated);
@@ -2283,15 +2285,26 @@ function TenantsTab({ propertyId, leases, setLeases, propertyType }: {
                       </div>
                     )}
                       {(() => {
-                        // A lease that starts partway through a month owes only part of that month.
-                        if (!editForm.startDate || editForm.startDate.slice(8, 10) === '01') return null;
+                        // A lease that starts partway through a month owes only part of a month: the move-in month, or
+                        // the month after it when the move-in month was charged in full.
+                        if (!editForm.startDate) return null;
+                        const midMonth = editForm.startDate.slice(8, 10) !== '01';
+                        if (!midMonth && editForm.firstMonthRent === '' && !editForm.proratedNextMonth) return null;
                         const total = (parseFloat(editForm.rentAmount || '0') || rentBreakdown(lease).baseRent) + rentBreakdown(lease).utilities;
                         const auto = autoProrated(total, editForm.startDate);
+                        const moveIn = fmtDateSafe(editForm.startDate, 'MMM');
+                        const after = fmtDateSafe(addMonthsIso(editForm.startDate, 1), 'MMM');
                         return (
-                          <Field label={`First month (${fmtDateSafe(editForm.startDate, 'MMM yyyy')})`}
-                            hint={`The lease starts on the ${fmtDateSafe(editForm.startDate, 'do')}. Blank = by days (${auto != null ? money(auto) : '—'}); type the amount if the lease says otherwise, e.g. half a month.`}>
-                            <input type="number" placeholder={auto != null ? String(auto) : ''} value={editForm.firstMonthRent}
-                              onChange={e => setEditForm(f => ({ ...f, firstMonthRent: e.target.value }))} className="input-dark text-xs w-40" />
+                          <Field label="Part month at move-in"
+                            hint={`The lease starts ${fmtDateSafe(editForm.startDate, 'MMM d')}. Blank = by days (${auto != null ? money(auto) : 'none on the 1st'}); type the amount if it was different. Months already in back rent are worked out again.`}>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <select value={editForm.proratedNextMonth ? 'next' : 'start'} onChange={e => setEditForm(f => ({ ...f, proratedNextMonth: e.target.value === 'next' }))} className="input-dark text-xs">
+                                <option value="start">In {moveIn}, the move-in month</option>
+                                <option value="next">In {after} — {moveIn} charged in full</option>
+                              </select>
+                              <input type="number" placeholder={auto != null ? String(auto) : 'amount'} value={editForm.firstMonthRent}
+                                onChange={e => setEditForm(f => ({ ...f, firstMonthRent: e.target.value }))} className="input-dark text-xs w-32" />
+                            </div>
                           </Field>
                         );
                       })()}
@@ -2878,7 +2891,7 @@ function NewLeaseModal({ propertyId, isCommercial, onClose, onCreated }: {
     rentAmount: '', securityDeposit: '', startDate: todayISO(),
     endDate: '', leaseType: 'MONTH_TO_MONTH', status: 'ACTIVE', notes: '',
     rentDueDay: '', lateFeeAmount: '', lateFeePercent: '', lateFeeGraceDays: '', businessName: '', arrearsBalance: '',
-    firstMonthRent: '',
+    firstMonthRent: '', proratedNextMonth: false,
   });
   const [increases, setIncreases] = useState<IncreaseRow[]>([]);
   // Everything the edit form knows, so a lease is complete the day it is
@@ -3064,6 +3077,7 @@ function NewLeaseModal({ propertyId, isCommercial, onClose, onCreated }: {
         businessName: form.businessName.trim() || undefined,
         arrearsBalance: form.arrearsBalance ? parseFloat(form.arrearsBalance) : undefined,
         firstMonthRent: form.firstMonthRent !== '' ? parseFloat(form.firstMonthRent) : undefined,
+        proratedNextMonth: form.proratedNextMonth || undefined,
         tenantIds,
         ...(readFrom ? { termsJson: readFrom.summary } : {}),
       });
@@ -3212,10 +3226,16 @@ function NewLeaseModal({ propertyId, isCommercial, onClose, onCreated }: {
                 const auto = autoProrated(rentNum + chargesTotal, form.startDate);
                 return (
                   <div className="col-span-2">
-                    <label className="block text-[11px] text-gray-600 mb-0.5">First month ({fmtDateSafe(form.startDate, 'MMM d')} to month end)</label>
-                    <input type="number" placeholder={auto != null ? `${auto} (by days)` : ''} value={form.firstMonthRent}
-                      onChange={e => setForm(f => ({ ...f, firstMonthRent: e.target.value }))} className="input-dark text-sm w-full" />
-                    <p className="text-[11px] text-gray-600 mt-0.5">Blank = by days{auto != null ? ` (${money(auto)})` : ''}. Type the amount if the lease says otherwise, e.g. half a month.</p>
+                    <label className="block text-[11px] text-gray-600 mb-0.5">Part month ({fmtDateSafe(form.startDate, 'MMM d')} to month end)</label>
+                    <div className="flex gap-2">
+                      <select value={form.proratedNextMonth ? 'next' : 'start'} onChange={e => setForm(f => ({ ...f, proratedNextMonth: e.target.value === 'next' }))} className="input-dark text-sm">
+                        <option value="start">Charged in {fmtDateSafe(form.startDate, 'MMM')}</option>
+                        <option value="next">Charged in {fmtDateSafe(addMonthsIso(form.startDate, 1), 'MMM')} — {fmtDateSafe(form.startDate, 'MMM')} in full</option>
+                      </select>
+                      <input type="number" placeholder={auto != null ? `${auto} (by days)` : ''} value={form.firstMonthRent}
+                        onChange={e => setForm(f => ({ ...f, firstMonthRent: e.target.value }))} className="input-dark text-sm w-full" />
+                    </div>
+                    <p className="text-[11px] text-gray-600 mt-0.5">Blank = by days{auto != null ? ` (${money(auto)})` : ''}. Type the amount if the lease says otherwise, e.g. half a month. Some owners take the full month at move-in and the part month the month after.</p>
                   </div>
                 );
               })()}

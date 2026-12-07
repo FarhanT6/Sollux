@@ -385,9 +385,16 @@ export const deleteRentPayment = (id: string) =>
 export const rentPaymentToUtilities = (id: string) =>
   api.post<{ note: string }>(`/rent-payments/${id}/utilities`).then(r => r.data);
 
+/** A past due the owner set by hand on a payment (Set past due here…). */
+export interface PastDueSet { id: string; amount: number; setTo: number; afterPaymentId: string | null; onDate: string; createdAt: string }
 /** What the tenant owed right after each payment (the payment history's Past due column), and today. */
 export const getPastDueHistory = (leaseId: string) =>
-  api.get<{ now: number; byPayment: Record<string, number | null> }>(`/leases/${leaseId}/past-due-history`).then(r => r.data);
+  api.get<{ now: number; byPayment: Record<string, number | null>; adjustments?: PastDueSet[] }>(`/leases/${leaseId}/past-due-history`).then(r => r.data);
+/** The past due right after one payment, as the owner knows it: that payment and the ones after read from it. `save: false` previews. */
+export const setPastDueAfter = (leaseId: string, body: { paymentId: string; amount: number; save?: boolean; note?: string | null }) =>
+  api.post<{ current: number; setTo: number; delta: number; balanceNow: number; saved: boolean }>(`/leases/${leaseId}/past-due-after${body.save ? '' : '?preview=1'}`, body).then(r => r.data);
+export const undoPastDueSet = (leaseId: string, id: string) =>
+  api.delete(`/leases/${leaseId}/past-due-after/${id}`).then(r => r.data);
 
 // Notices
 export const getNotices = (params?: { leaseId?: string; propertyId?: string }) =>

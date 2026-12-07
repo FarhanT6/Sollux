@@ -20,7 +20,7 @@ import type Stripe from 'stripe';
 import { db } from '../config/db';
 import { stripe } from '../config/stripe';
 import { monthRentDue } from '../lib/rentDue';
-import { chargesFor, creditedTo, recordRentPayment } from './rentPaymentService';
+import { chargesFor, creditedTo, recordRentPayment, balanceHeldBy, type HeldPayment } from './rentPaymentService';
 import { emailConfigured, sendAlertEmail } from './notificationService';
 
 export type PayMethod = 'card' | 'us_bank_account';
@@ -45,7 +45,7 @@ export async function leaseBalance(leaseId: string, now = new Date()): Promise<{
   const periodDate = periodOf(now);
   const lease = await db.lease.findUnique({
     where: { id: leaseId },
-    select: { rentAmount: true, section8Amount: true, arrearsBalance: true, arrearsCaughtUpThrough: true, startDate: true, firstMonthRent: true },
+    select: { rentAmount: true, section8Amount: true, arrearsBalance: true, arrearsCaughtUpThrough: true, startDate: true, firstMonthRent: true, proratedNextMonth: true },
   });
   if (!lease) return { periodDate, thisMonth: 0, arrears: 0, total: 0, pending: 0 };
   // The housing authority's share is paid by the authority, not the tenant.
@@ -243,9 +243,9 @@ export async function applyPaymentIntent(pi: Stripe.PaymentIntent): Promise<void
 }
 
 /** Take a payment out of the ledger, putting back what it knocked off the earlier balance. */
-async function removePayment(p: { id: string; leaseId: string; appliedToArrears: unknown; settledRolledRent?: unknown }) {
+async function removePayment(p: { id: string } & HeldPayment) {
+  const restored = await balanceHeldBy(p);
   await db.rentPayment.delete({ where: { id: p.id } });
-  const restored = Number(p.appliedToArrears) + Number(p.settledRolledRent ?? 0);
   if (restored > 0) await db.lease.update({ where: { id: p.leaseId }, data: { arrearsBalance: { increment: restored } } });
 }
 

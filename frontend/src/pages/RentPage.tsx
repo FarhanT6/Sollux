@@ -14,6 +14,7 @@ import { fmtDate } from '../lib/date';
 import RentRemindersPanel from '../components/tenant/RentRemindersPanel';
 import LogRentPaymentModal from '../components/tenant/LogRentPaymentModal';
 import ArrearsAsOfDialog from '../components/tenant/ArrearsAsOfDialog';
+import PartMonthDialog from '../components/tenant/PartMonthDialog';
 import { useDataRefresh } from '../lib/dataChanged';
 
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -602,6 +603,7 @@ function PaymentHistory({ row, payments, onLog, onEdited }: {
   onEdited: () => void;
 }) {
   const [settingArrears, setSettingArrears] = useState(false);
+  const [settingPartMonth, setSettingPartMonth] = useState(false);
   const money = (n: number) => `$${Number(n).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
   const list = Array.isArray(payments) ? payments.slice(0, 24) : [];
   const total12 = Array.isArray(payments)
@@ -618,6 +620,8 @@ function PaymentHistory({ row, payments, onLog, onEdited }: {
           <button onClick={onLog} className="text-xs text-amber-400 hover:text-amber-300">Log payment</button>
           <button onClick={() => setSettingArrears(true)} className="text-xs text-gray-400 hover:text-amber-400" title="Set back rent from a figure you know, like a 3-day notice's total">Set back rent…</button>
           {settingArrears && <ArrearsAsOfDialog leaseId={row.leaseId} tenant={row.tenant} onClose={() => setSettingArrears(false)} onSaved={onEdited} />}
+          <button onClick={() => setSettingPartMonth(true)} className="text-xs text-gray-400 hover:text-amber-400" title="Which month at move-in was prorated — the move-in month, or the month after it with the move-in month in full">Part month…</button>
+          {settingPartMonth && <PartMonthDialog leaseId={row.leaseId} tenant={row.tenant} onClose={() => setSettingPartMonth(false)} onSaved={onEdited} />}
           {(row.arrearsBalance > 0 || row.state === 'late') && (
             <Link to={`/tenants?tab=notices&lease=${row.leaseId}`} className="text-xs text-gray-400 hover:text-amber-400" title="A 3-day notice to pay rent or quit, filled in from this lease">3-day notice…</Link>
           )}

@@ -20,7 +20,7 @@ import { fileBlockForClaude } from './pdfImportService';
 import { matchPayer } from './transactionMatchService';
 import { rentMonthFor } from './p2pPaymentEmails';
 import { planPayment, memoSaysUtilities } from './incomingRent';
-import { recordRentPayment } from './rentPaymentService';
+import { recordRentPayment, balanceHeldBy } from './rentPaymentService';
 import { reimbursableItems, payInvoice, recordReimbursementPayment, deleteReimbursementPayment } from './reimbursement';
 import { checkPendingWithBank } from './pendingMoney';
 
@@ -277,8 +277,8 @@ export async function undoDeposit(userId: string, key: string): Promise<number> 
   for (const id of made.rent) {
     const p = await db.rentPayment.findFirst({ where: { id, lease: { unit: { property: { userId } } } } });
     if (!p) continue;
+    const restored = await balanceHeldBy(p);
     await db.rentPayment.delete({ where: { id } });
-    const restored = Number(p.appliedToArrears) + Number(p.settledRolledRent);
     if (restored > 0) await db.lease.update({ where: { id: p.leaseId }, data: { arrearsBalance: { increment: restored } } });
     n++;
   }

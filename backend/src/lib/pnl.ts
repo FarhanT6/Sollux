@@ -69,7 +69,7 @@ function monthsOverlap(range: DateRange, from?: Date | null, to?: Date | null): 
  * An active lease past its end date is a holdover — still paying — and is
  * counted, exactly as the rent roll counts it.
  */
-type LeaseLike = { unitId: string; startDate: Date | null; endDate: Date | null; rentAmount: Prisma.Decimal | number; status: string; firstMonthRent?: Prisma.Decimal | number | null };
+type LeaseLike = { unitId: string; startDate: Date | null; endDate: Date | null; rentAmount: Prisma.Decimal | number; status: string; firstMonthRent?: Prisma.Decimal | number | null; proratedNextMonth?: boolean | null };
 
 function monthsInRange(range: DateRange): number {
   const now = new Date();
@@ -104,7 +104,7 @@ export function scheduledRent(leases: LeaseLike[], range: DateRange, project = f
   return total;
 }
 
-export const leaseSelect = { unitId: true, startDate: true, endDate: true, rentAmount: true, status: true, firstMonthRent: true } as const;
+export const leaseSelect = { unitId: true, startDate: true, endDate: true, rentAmount: true, status: true, firstMonthRent: true, proratedNextMonth: true } as const;
 
 /**
  * Insurance is recorded twice by design: as a UtilityAccount, which carries the

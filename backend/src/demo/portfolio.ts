@@ -154,6 +154,8 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
     business?: string; raises?: [Date, number][]; lateFee?: number;
     /** The day of the month rent is due (1 unless said): a lease due the 15th is paid around the 15th, and not yet early in the month. */
     dueDay?: number;
+    /** Moved in partway through a month, charged the full month then and this part month the month after (proratedNextMonth). */
+    partNext?: number;
     /** Rent logged in Sollux only for the last n months (records that start partway: Mark rent paid to date). */
     loggedMonths?: number;
   }
@@ -176,7 +178,7 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
     const startRent = spec.raises?.length ? spec.raises[0]![1] : spec.rent;
     const l = await db.lease.create({ data: {
       unitId, startDate: spec.start, endDate: spec.end ?? null, rentAmount: spec.rent, securityDeposit: spec.deposit ?? spec.rent,
-      leaseType: spec.type ?? 'MONTH_TO_MONTH', status: spec.status ?? 'ACTIVE', rentDueDay: spec.dueDay ?? 1, businessName: spec.business ?? null,
+      leaseType: spec.type ?? 'MONTH_TO_MONTH', status: spec.status ?? 'ACTIVE', rentDueDay: spec.dueDay ?? 1, ...(spec.partNext ? { firstMonthRent: spec.partNext, proratedNextMonth: true } : {}), businessName: spec.business ?? null,
       section8Amount: spec.section8 ?? null, lateFeeAmount: spec.lateFee ?? 75, lateFeeGraceDays: 5,
       leaseTenants: { create: people.map((t, i) => ({ tenantId: t.id, isPrimary: i === 0 })) },
     } });
@@ -194,6 +196,7 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
   }
 
   const rentAt = (spec: LeaseSpec, period: Date) => {
+    if (spec.partNext && ym(period) === ym(D(spec.start.getUTCFullYear(), spec.start.getUTCMonth() + 1, 1))) return spec.partNext;
     if (!spec.raises) return spec.rent;
     let r = spec.raises[0]![1];
     for (const [at, amount] of spec.raises) if (at <= period) r = amount;
@@ -277,7 +280,7 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
   await lease({ p: imperial, unit: 'House', beds: 3, baths: 2, sqft: 1_420, people: 4, rent: 1_825, start: D(y - 5, 1, 1), habit: 'late', lateFee: 50 });
   await lease({ p: elcentro, unit: 'Unit 1', beds: 2, baths: 1, sqft: 820, rent: 1_350, start: D(y - 3, 4, 1), habit: 'cash' });
   await lease({ p: elcentro, unit: 'Unit 2', beds: 2, baths: 1, sqft: 820, rent: 1_250, start: D(y - 3, 1, 1), end: D(y, 2, 31), status: 'ENDED', habit: 'ontime' });
-  await lease({ p: elcentro, unit: 'Unit 2', beds: 2, baths: 1, sqft: 820, rent: 1_325, start: D(y, 4, 1), habit: 'ontime' });
+  await lease({ p: elcentro, unit: 'Unit 2', beds: 2, baths: 1, sqft: 820, rent: 1_325, start: D(y, 4, 12), habit: 'ontime', partNext: 860 });
   await lease({ p: elcentro, unit: 'Unit 3', beds: 1, baths: 1, sqft: 640, rent: 1_195, start: D(y - 4, 7, 1), habit: 'check', loggedMonths: 6 });
   await lease({ p: brawley, unit: 'House', beds: 2, baths: 1, sqft: 900, rent: 1_150, start: D(y - 3, 11, 1), end: addMonths(firstOf(TODAY), -2), status: 'ENDED', habit: 'cash' });
   const heron = await lease({ p: palmbay, unit: 'House', beds: 3, baths: 2, sqft: 1_510, people: 2, rent: 2_190, start: D(y - 1, 6, 1), end: D(y + 1, 5, 30), type: 'FIXED_TERM', habit: 'ontime', dueDay: 15 });

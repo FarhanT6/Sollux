@@ -230,7 +230,7 @@ export async function rentMonthFor(leaseId: string, date: Date, memo: string | n
   const named = memoMonth(date, memo);
   if (named) return named;
   let period = periodFor(date, null);
-  const lease = await db.lease.findUnique({ where: { id: leaseId }, select: { rentAmount: true, startDate: true, firstMonthRent: true } });
+  const lease = await db.lease.findUnique({ where: { id: leaseId }, select: { rentAmount: true, startDate: true, firstMonthRent: true, proratedNextMonth: true } });
   if (!lease) return period;
   // A tenant who pays the utilities back with the rent sends more in a month than the rent: the
   // second payment is the utilities (incomingRent), not next month's rent. Moved on to the next

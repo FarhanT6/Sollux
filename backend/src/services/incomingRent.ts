@@ -42,7 +42,7 @@ const monthName = (m: string) => new Date(`${m}-01T12:00:00Z`).toLocaleDateStrin
 const usd = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export async function planPayment(leaseId: string, userId: string, amount: number, period: Date, paidOn?: Date): Promise<PaymentPlan> {
-  const lease = await db.lease.findUnique({ where: { id: leaseId }, select: { rentAmount: true, startDate: true, firstMonthRent: true, arrearsBalance: true } });
+  const lease = await db.lease.findUnique({ where: { id: leaseId }, select: { rentAmount: true, startDate: true, firstMonthRent: true, proratedNextMonth: true, arrearsBalance: true } });
   const rent = Number(lease?.rentAmount ?? 0);
   const due = lease ? Math.max(0, r2(monthRentDue(lease as any, period) + await chargesFor(leaseId, period) - await creditedTo(leaseId, period))) : 0;
   const extra = Math.max(0, r2(amount - due));
@@ -257,7 +257,7 @@ export async function autoLogIncoming(t: Omit<IncomingToLog, 'forMonth' | 'choic
 export async function rentPaymentToUtilities(userId: string, rentPaymentId: string): Promise<{ note: string } | null> {
   const p = await db.rentPayment.findFirst({
     where: { id: rentPaymentId, lease: { unit: { property: { userId } } } },
-    select: { id: true, leaseId: true, amount: true, paidDate: true, method: true, bankAccountId: true, notes: true, appliedToArrears: true, settledRolledRent: true, expenseId: true },
+    select: { id: true, leaseId: true, amount: true, paidDate: true, method: true, bankAccountId: true, notes: true, appliedToArrears: true, settledRolledRent: true, expenseId: true, periodDate: true, status: true, applyTo: true, createdAt: true },
   });
   if (!p || p.method === 'CREDIT') return null;
   const amount = Number(p.amount);
@@ -269,8 +269,9 @@ export async function rentPaymentToUtilities(userId: string, rentPaymentId: stri
   } else {
     await recordReimbursementPayment(p.leaseId, userId, { amount, paidDate: p.paidDate.toISOString().slice(0, 10), method: p.method, bankAccountId: p.bankAccountId, notes, allocations: [], invoiceId: null });
   }
+  const { balanceHeldBy } = await import('./rentPaymentService');
+  const restored = await balanceHeldBy(p);
   await db.rentPayment.delete({ where: { id: p.id } });
-  const restored = Number(p.appliedToArrears) + Number(p.settledRolledRent);
   if (restored > 0) await db.lease.update({ where: { id: p.leaseId }, data: { arrearsBalance: { increment: restored } } });
   const note = inv ? `${usd(amount)} moved to utilities — the ${inv.label} invoice.` : `${usd(amount)} moved to utilities.`;
   await db.incomingTransaction.updateMany({ where: { rentPaymentId: p.id }, data: { rentPaymentId: null, reviewNote: note } });

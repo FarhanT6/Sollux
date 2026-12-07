@@ -79,7 +79,7 @@ export async function getCashflow(year: number, userId: string, propertyId?: str
     }),
     db.lease.findMany({
       where: { unit: { propertyId: { in: ids } }, OR: [{ startDate: null }, { startDate: { lt: yearEnd } }], AND: { OR: [{ status: 'ACTIVE' }, { endDate: null }, { endDate: { gt: yearStart } }] } },
-      select: { unitId: true, startDate: true, endDate: true, rentAmount: true, firstMonthRent: true, status: true, unit: { select: { propertyId: true } } },
+      select: { unitId: true, startDate: true, endDate: true, rentAmount: true, firstMonthRent: true, proratedNextMonth: true, status: true, unit: { select: { propertyId: true } } },
     }),
     db.loan.findMany({
       where: { propertyId: { in: ids }, isPersonal: false },

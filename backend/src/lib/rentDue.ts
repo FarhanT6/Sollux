@@ -8,14 +8,19 @@
  * to the month's end. From the next month it owes the full rent, and before
  * its start month it owes nothing.
  *
+ * Some owners take a full month at move-in and the prorated rest the month
+ * after (`proratedNextMonth`): the move-in month owes the full rent and the
+ * month after it owes the part month. A month that owed $1,100 read as the
+ * full $1,400 and $300 past due.
+ *
  * rentAmount is the total the tenant pays each month (rent plus utilities
  * billed on top), so the utilities are prorated with it.
  */
-export type LeaseRent = { rentAmount: unknown; startDate: Date | null; firstMonthRent?: unknown };
+export type LeaseRent = { rentAmount: unknown; startDate: Date | null; firstMonthRent?: unknown; proratedNextMonth?: boolean | null };
 
 const periodOf = (d: Date) => Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
 
-/** The rent for the start month when it is not a full month, or null when it is. */
+/** The part month's rent (in the start month, or the month after it with `proratedNextMonth`), or null when there is none. */
 export function proratedFirstMonth(lease: LeaseRent): number | null {
   if (!lease.startDate) return null;
   const day = lease.startDate.getUTCDate();
@@ -30,8 +35,21 @@ export function monthRentDue(lease: LeaseRent, period: Date): number {
   if (!lease.startDate) return rent;
   const start = periodOf(lease.startDate), p = periodOf(period);
   if (p < start) return 0;
+  if (lease.proratedNextMonth) {
+    const next = Date.UTC(lease.startDate.getUTCFullYear(), lease.startDate.getUTCMonth() + 1, 1);
+    return p === next ? proratedFirstMonth(lease) ?? rent : rent;
+  }
   if (p === start) return proratedFirstMonth(lease) ?? rent;
   return rent;
+}
+
+/** The month (YYYY-MM) that owes the part month's rent, or null when the lease has no part month. */
+export function partMonthOf(lease: LeaseRent): string | null {
+  if (!lease.startDate || proratedFirstMonth(lease) == null) return null;
+  const d = lease.proratedNextMonth
+    ? new Date(Date.UTC(lease.startDate.getUTCFullYear(), lease.startDate.getUTCMonth() + 1, 1))
+    : lease.startDate;
+  return d.toISOString().slice(0, 7);
 }
 
 /**
