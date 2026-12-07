@@ -26,7 +26,7 @@ import { Pill, Skeleton, EmptyState, LoadFailed } from '../components/ui';
 import MoreMenu from '../components/ui/MoreMenu';
 import { format, isAfter } from 'date-fns';
 import { monthKey, fmtDate, yearOf, todayISO, billMonthLabel } from '../lib/date';
-import { downPaymentDue } from '../lib/planDownPayment';
+import { downPaymentDue, downPaymentToLog } from '../lib/planDownPayment';
 import { projectLoanBalance } from '../lib/loanMath';
 import LoanComponentsPanel from '../components/LoanComponentsPanel';
 import BillPicker, { emptyBillPick, splitAllocations, type BillPickerValue } from '../components/payments/BillPicker';
@@ -864,9 +864,9 @@ export default function UtilityDetailPage() {
   function logDownPayment(amount: number, date: string) {
     setTab('payments'); setEditPaymentId(null); resetPayForm();
     setPayForm(f => ({ ...f, amount: amount.toFixed(2), paymentDate: date, notes: 'Down payment on the payment arrangement' }));
-    // Due and unpaid: "Payment arrangement — down payment" in the bill list. Marked paid by hand already: against no
-    // bill, and Sollux links it to that down payment (not taken off the plan twice).
-    setBill({ statementId: '', split: false, alloc: {}, towardPlan: !!downPaymentDue(plan) });
+    // "Payment arrangement — down payment" in the bill list: due and unpaid, it comes off the plan; marked paid by hand
+    // already, Sollux links it to that mark (not taken off the plan twice).
+    setBill({ statementId: '', split: false, alloc: {}, towardPlan: !!downPaymentToLog(plan) });
     setShowPayForm(true);
     setTimeout(() => document.getElementById('pay-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 150);
   }
@@ -1377,7 +1377,7 @@ export default function UtilityDetailPage() {
               <BillPicker className="sm:col-span-2" statements={statements} payments={payments}
                 amount={parseFloat(payForm.amount) || 0} value={bill} onChange={setBill}
                 onLateFee={amt => setFeeRows(rows => [...rows.filter(r => !(r.kind === 'late' && !(parseFloat(r.amount) > 0))), { kind: 'late', amount: amt.toFixed(2) }])}
-                plan={plan && plan.status === 'ACTIVE' && Number(plan.remainingBalance) > 0 ? { installment: Number(plan.monthlyAmount), fee: plan.installmentFee != null ? Number(plan.installmentFee) : null, agreement: String(plan.description ?? '').match(/Agreement (\d+)/)?.[1] ?? null, downPayment: downPaymentDue(plan) } : null} />
+                plan={plan && plan.status === 'ACTIVE' && Number(plan.remainingBalance) > 0 ? { installment: Number(plan.monthlyAmount), fee: plan.installmentFee != null ? Number(plan.installmentFee) : null, agreement: String(plan.description ?? '').match(/Agreement (\d+)/)?.[1] ?? null, downPayment: downPaymentToLog(plan) } : null} />
               <PaymentSourcePicker accounts={bankAccounts} paymentMethod={payForm.paymentMethod}
                 value={payForm.bankAccountId} onChange={id => setPayForm(f => ({ ...f, bankAccountId: id }))}
                 card={newCard} onCardChange={setNewCard} />

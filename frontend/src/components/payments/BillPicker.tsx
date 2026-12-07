@@ -130,7 +130,7 @@ export default function BillPicker({ statements, payments, amount, value, onChan
    * An active payment arrangement on the account: offered as its own choice (fee: charged with each installment;
    * downPayment: the down payment still due, which is what it asks for first).
    */
-  plan?: { installment: number; fee?: number | null; agreement?: string | null; downPayment?: { amount: number; due: string } | null } | null;
+  plan?: { installment: number; fee?: number | null; agreement?: string | null; downPayment?: { amount: number; due: string; markedOn?: string | null } | null } | null;
   /** The owner said the extra is a late fee not billed yet: the form adds it as a late fee. */
   onLateFee?: (amount: number) => void;
 }) {
@@ -161,7 +161,10 @@ export default function BillPicker({ statements, payments, amount, value, onChan
   const PLAN = '__plan__';
   // The arrangement as its own part of a split: when no bill bills the installment inside it (SDG&E's does: pay that bill).
   // A down payment still due is what the arrangement takes first (no fee on it); a bill billing installments comes after.
-  const down = plan?.downPayment ?? null;
+  // A down payment marked paid by hand is named only while the amount is it (or not typed yet): a later payment of
+  // another amount toward the arrangement is an installment.
+  const down = plan?.downPayment && (!plan.downPayment.markedOn || !(amount > 0) || Math.abs(amount - plan.downPayment.amount) <= 1)
+    ? plan.downPayment : null;
   const planDue = plan ? Number((down ? down.amount : plan.installment + Number(plan.fee ?? 0)).toFixed(2)) : 0;
   const planPart = !!plan && (!planBill || !!down);
   const planWords = !plan ? '' : down ? `${money(down.amount)} down payment` : `${money(plan.installment)} installment${Number(plan.fee ?? 0) > 0 ? ` + ${money(Number(plan.fee))} fee` : ''}`;
@@ -173,12 +176,19 @@ export default function BillPicker({ statements, payments, amount, value, onChan
           onChange={e => onChange(e.target.value === PLAN ? { ...value, statementId: down ? '' : planBill?.id ?? '', towardPlan: true } : { ...value, statementId: e.target.value, towardPlan: false })}
           className="input-dark text-xs w-full">
           <option value="">— Not against a specific bill —</option>
-          {plan && <option value={PLAN}>Payment arrangement{plan.agreement ? ` ${plan.agreement}` : ''} — {down ? `${money(down.amount)} down payment (due ${fmtDate(down.due, 'MMM d')})` : `${money(plan.installment)} installment${planBill ? ` (billed on ${billMonthLabel(planBill)})` : ''}`}</option>}
-          {sorted.map(st => <option key={st.id} value={st.id}>{describe(st)}</option>)}
+          {plan && <option value={PLAN}>Payment arrangement{plan.agreement ? ` ${plan.agreement}` : ''} — {down ? `${money(down.amount)} down payment (${down.markedOn ? `marked paid ${fmtDate(down.markedOn, 'MMM d')}` : `due ${fmtDate(down.due, 'MMM d')}`})` : `${money(plan.installment)} installment${planBill ? ` (billed on ${billMonthLabel(planBill)})` : ''}`}</option>}
+          {/* Open bills first, then paid ones: a list of every bill back two years was hard to find the right one in. */}
+          {sorted.some(st => !paidMap.get(st.id)) && (
+            <optgroup label="Open bills">{sorted.filter(st => !paidMap.get(st.id)).map(st => <option key={st.id} value={st.id}>{describe(st)}</option>)}</optgroup>
+          )}
+          {sorted.some(st => paidMap.get(st.id)) && (
+            <optgroup label="Paid bills">{sorted.filter(st => paidMap.get(st.id)).map(st => <option key={st.id} value={st.id}>{describe(st)}</option>)}</optgroup>
+          )}
         </select>
         {value.towardPlan && (
           <p className="text-xs text-sky-400 mt-1">
-            {down ? `Pays the arrangement's ${money(down.amount)} down payment; the installments come after it.`
+            {down?.markedOn ? `Logs the ${money(down.amount)} down payment you marked paid on the plan: it shows in Payments, and is not taken off the plan again.`
+              : down ? `Pays the arrangement's ${money(down.amount)} down payment; the installments come after it.`
               : planBill ? `Pays the installment billed on ${billMonthLabel(planBill)}; the arrangement's balance follows the next bill.` : 'The whole payment comes off the arrangement\'s remaining balance.'}
           </p>
         )}

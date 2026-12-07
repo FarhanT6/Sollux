@@ -117,3 +117,15 @@ test('a shut-off notice the arrangement answers: open while the down payment is 
   after = await db.serviceNotice.findUnique({ where: { id: notice.id } });
   assert.equal(after!.status, 'OPEN');
 });
+
+test('marked paid by hand, then logged as the arrangement’s down payment (the bill list’s choice): linked the same way', { skip }, async () => {
+  await savePlan({ downPaymentDue: '2027-01-09', downPaymentPaid: true });
+  let plan = await planNow();
+  assert.equal(Number(plan!.remainingBalance), 492.4);
+  const r = await fetch(`${api.url}/api/payments`, { method: 'POST', headers: json, body: JSON.stringify({ utilityAccountId: accountId, amount: 120, paymentDate: '2027-01-08', status: 'PAID', towardPlan: true }) });
+  assert.equal(r.status, 201, await r.clone().text());
+  const pay = await r.json() as { id: string };
+  plan = await planNow();
+  assert.deepEqual([Number(plan!.remainingBalance), plan!.downPaymentPaymentId], [492.4, pay.id]);
+  await fetch(`${api.url}/api/payments/${pay.id}`, { method: 'DELETE' });
+});
