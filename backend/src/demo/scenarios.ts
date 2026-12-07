@@ -829,6 +829,16 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
         'Quail Run Duplex + ADU, Front: October’s rent shows twice, the same day, amount and account, both matched from the bank: before Oct 31, 2026 the bank’s pending and posted copies of one transfer were both logged. The second is tagged “logged twice?”; deleting it moves the past due from that payment on (here October stays paid by the first, so nothing is owed). Click a Past due after figure to set it by hand: that payment and the ones after follow it, the ones before stay, and “set by hand · undo” takes it back.',
         'Tenants & rent → Rent → Quail Run Duplex + ADU, Front → its payment history');
     }
+    // A new tenant's move-in transfer, short of rent and deposit together: split as the owner says.
+    const adu = leaseAt(P.orchard, 'ADU');
+    await db.leaseDeposit.deleteMany({ where: { leaseId: adu.id } });
+    await db.incomingTransaction.create({ data: {
+      userId, bankAccountId: B.operating.id, plaidTransactionId: `demo-${userId}-split-1`, amount: 2_500, date: addDays(TODAY, -1),
+      name: `ZELLE FROM ${adu.tenants[0]!.fullName.toUpperCase()}`, memo: 'move in', source: 'email', channel: 'ZELLE', status: 'SUGGESTED', matchedLeaseId: adu.id,
+    } });
+    scn('payment-split', 'One payment split across rent, deposit, utilities and a late fee',
+      'The Quail Run ADU’s new tenant sent $2,500 toward a $1,895 rent and a $1,895 deposit. On Incoming payments it waits as Split, filled in from what is owed — the rent first, the rest on the deposit — and each part can be typed (all of it to the deposit, say); it saves when the parts add up. Log payment has the same Split for rent with utilities or the late fee; a late fee paid where none was charged is charged at what was paid. Undo takes every part back.',
+      'Money → Income → Incoming payments; Log payment → Split');
     scn('part-month-next', 'The part month charged the month after move-in',
       'Palo Verde Triplex, Unit 2 moved in May 12 and paid May in full; June was the part month ($860), then the full rent. Part month… on its payment history (or the lease form) says which month was prorated and by how much; a month already in back rent is worked out again.',
       'Tenants & rent → Rent → Palo Verde Triplex, Unit 2 → Part month…');

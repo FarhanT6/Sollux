@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import MonthPicker, { monthsAround } from '../payments/MonthPicker';
-import { createRentPayment, addLeaseDeposit, getLease, getBankAccounts, getReimbursableItems, payUtilityInvoice, createReimbursementPayment, type OpenInvoice } from '../../api/client';
+import { createRentPayment, getLease, getBankAccounts, getReimbursableItems, payUtilityInvoice, createReimbursementPayment, logSplitPayment, type OpenInvoice } from '../../api/client';
+import PaymentSplit, { emptySplit, splitProblem, splitParts, type SplitDraft } from '../payments/PaymentSplit';
 import type { BankAccount, Lease, RentPaymentMethod } from '../../types';
 import { RENT_PAYMENT_METHODS, RENT_PAYMENT_METHOD_LABELS, BANK_LINKED_METHODS, CREDIT_REASONS, type CreditReason } from '../../types';
 import { todayISO, thisMonthISO } from '../../lib/date';
@@ -19,9 +20,10 @@ import { owedByMonth } from '../../lib/rentMonths';
  *
  * Utilities: the same dialog logs a tenant paying back utilities, on their
  * open utility invoice (or on the lease's utility payments when none is open).
- * Rent + utilities: one payment that is both — the month's rent first, the rest
- * utilities (or the split the owner types), logged as a rent payment and a
- * utility payment with the same date, method and account.
+ * Split: one payment that is several things — the month's rent, its late fee,
+ * the security deposit, utilities — each part as the owner types it, filled
+ * in from what is owed (components/payments/PaymentSplit.tsx; a move-in's
+ * rent and deposit, rent with the utilities paid back, rent with the fee).
  *
  * Credit: rent settled without money — the tenant paid for a repair or a bill,
  * a concession, a deposit applied. It says what for; a cost the tenant paid is
@@ -58,21 +60,18 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  // Rent, or a utility payment (on the lease's utility invoices), or one payment that is both.
-  const [kind, setKind] = useState<'rent' | 'both' | 'deposit' | 'utilities' | 'credit'>('rent');
-  // Rent + utilities: the utilities part (the rest is rent); follows the amount until typed.
-  const [utilPart, setUtilPart] = useState('');
-  const utilTyped = useRef(false);
+  // Rent, a utility payment (on the lease's utility invoices), a split across several, or a credit.
+  const [kind, setKind] = useState<'rent' | 'split' | 'utilities' | 'credit'>('rent');
+  // Split: each part as typed, filled in from what is owed.
+  const [split, setSplit] = useState<SplitDraft>(emptySplit);
   // Credit toward rent: what for, and whether to record the property expense the tenant paid.
   const [creditFor, setCreditFor] = useState<CreditReason>('REPAIR');
   const [recordExpense, setRecordExpense] = useState(true);
   const reason = CREDIT_REASONS.find(r => r.key === creditFor)!;
-  // Rent + deposit: the security deposit part; the rest is rent for the month chosen.
-  const [deposit, setDeposit] = useState('');
   const [invoices, setInvoices] = useState<OpenInvoice[] | null>(null);
   const [invoiceId, setInvoiceId] = useState('');
   useEffect(() => {
-    if ((kind !== 'utilities' && kind !== 'both') || invoices) return;
+    if (kind !== 'utilities' || invoices) return;
     getReimbursableItems(target.leaseId)
       .then(r => {
         const open = r.invoices.filter(i => i.outstanding > 0.005).sort((a, b) => a.periodStart.localeCompare(b.periodStart));
@@ -108,16 +107,9 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
     setForMonth(m);
     // The amount follows the month picked — unless the owner typed one: picking November after typing $300 kept $300.
     if (kind === 'rent' && !allToArrears && !typed.current) setAmount(String(rentFor(m)));
-    else if (kind === 'deposit') setAmount(String(rentFor(m) + (parseFloat(deposit) || 0)));
-    else if (kind === 'both' && !utilTyped.current) splitBoth(parseFloat(amount), m);
-  };
-  // Rent + utilities: the month's rent first, the rest utilities.
-  const splitBoth = (total: number, m: string) => {
-    if (!(total > 0)) { setUtilPart(''); return; }
-    setUtilPart(Math.max(0, Number((total - rentFor(m)).toFixed(2))).toFixed(2));
   };
   const owedNote = (() => {
-    if (kind !== 'rent' && kind !== 'deposit' && kind !== 'both') return null;
+    if (kind !== 'rent') return null;
     const f = monthFacts(forMonth);
     if (!f) return null;
     if (f.rent <= 0.005) return `The lease had not started in ${monthLabel(forMonth)}.`;
@@ -133,19 +125,11 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
     setSaving(true); setErr(null);
     const note = [reference ? `Ref ${reference}` : null, notes || null].filter(Boolean).join(' · ') || null;
     const bank = bankAccountId && BANK_LINKED_METHODS.includes(method) ? bankAccountId : null;
-    if (kind === 'deposit') {
-      const dep = parseFloat(deposit);
-      if (!(dep > 0) || dep > amt + 0.005) { setErr(`Enter a deposit between $0 and ${fmtMoney(amt)}.`); setSaving(false); return; }
-      const rent = Number((amt - dep).toFixed(2));
+    if (kind === 'split') {
+      const problem = splitProblem(split, amt);
+      if (problem) { setErr(problem); setSaving(false); return; }
       try {
-        await addLeaseDeposit(target.leaseId, { amount: dep, paidDate, method, bankAccountId: bank, notes: [note, 'security deposit'].filter(Boolean).join(' · ') });
-        if (rent > 0.005) {
-          await createRentPayment({
-            leaseId: target.leaseId, periodDate: `${forMonth}-01T00:00:00.000Z`, amount: rent, paidDate, method, status: 'RECEIVED',
-            ...(bank ? { bankAccountId: bank } : {}),
-            notes: [note, `with a ${fmtMoney(dep)} deposit`].filter(Boolean).join(' · '),
-          });
-        }
+        await logSplitPayment({ leaseId: target.leaseId, amount: amt, paidDate, method, bankAccountId: bank, notes: note, parts: splitParts(split, forMonth) });
         onSaved();
       } catch (e) {
         setErr(describeApiError(e, 'The payment was not saved.'));
@@ -163,29 +147,6 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
         onSaved();
       } catch (e) {
         setErr(describeApiError(e, 'The credit was not saved.'));
-      } finally { setSaving(false); }
-      return;
-    }
-    if (kind === 'both') {
-      const util = Number((parseFloat(utilPart) || 0).toFixed(2));
-      const rent = Number((amt - util).toFixed(2));
-      if (util < 0 || rent < -0.005) { setErr(`Enter a utilities part between $0 and ${fmtMoney(amt)}.`); setSaving(false); return; }
-      try {
-        if (rent > 0.005) {
-          await createRentPayment({
-            leaseId: target.leaseId, periodDate: `${forMonth}-01T00:00:00.000Z`, amount: rent, paidDate, method,
-            status: pending ? 'PENDING' : 'RECEIVED', ...(bank ? { bankAccountId: bank } : {}),
-            notes: [note, util > 0.005 ? `with ${fmtMoney(util)} utilities` : null].filter(Boolean).join(' · ') || undefined,
-          });
-        }
-        if (util > 0.005) {
-          const unote = [note, rent > 0.005 ? `with ${fmtMoney(rent)} rent for ${monthLabel(forMonth)}` : null].filter(Boolean).join(' · ') || null;
-          if (invoiceId) await payUtilityInvoice(invoiceId, { amount: util, paidAt: paidDate, method, bankAccountId: bank, notes: unote });
-          else await createReimbursementPayment(target.leaseId, { amount: util, paidDate, method, bankAccountId: bank, notes: unote, allocations: [] });
-        }
-        onSaved();
-      } catch (e) {
-        setErr(describeApiError(e, 'The payment was not saved.'));
       } finally { setSaving(false); }
       return;
     }
@@ -228,30 +189,30 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="card p-5 w-full max-w-lg space-y-3 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
         <div>
-          <p className="text-sm font-semibold text-white">{kind === 'credit' ? 'Credit toward rent' : `Log ${kind === 'utilities' ? 'utility' : kind === 'deposit' ? 'rent + deposit' : kind === 'both' ? 'rent + utilities' : 'rent'} payment`} — {target.tenant}</p>
+          <p className="text-sm font-semibold text-white">{kind === 'credit' ? 'Credit toward rent' : `Log ${kind === 'utilities' ? 'utility' : kind === 'split' ? 'a split' : 'rent'} payment`} — {target.tenant}</p>
           <p className="text-xs text-gray-500">{target.unit} · {target.property} · rent {fmtMoney(target.rent)}{target.arrears > 0 ? <span className="text-red-400"> · {fmtMoney(target.arrears)} back rent owed</span> : null}</p>
         </div>
 
         {/* What it pays: rent, or utilities the tenant pays back. */}
         <div className="flex gap-1 p-0.5 rounded-lg w-fit" style={{ background: 'rgba(255,255,255,0.05)' }}>
-          {(['rent', 'both', 'utilities', 'deposit', 'credit'] as const).map(k => (
+          {(['rent', 'split', 'utilities', 'credit'] as const).map(k => (
             <button key={k} type="button" onClick={() => {
-              setKind(k); setAllToArrears(false);
+              setKind(k); setAllToArrears(false); setPending(false);
               if (k === 'rent') setAmount(String(rentFor(forMonth)));
-              else if (k === 'both') { utilTyped.current = false; splitBoth(parseFloat(amount), forMonth); }
+              else if (k === 'split') setSplit(emptySplit);
               else if (k === 'credit') setAmount('');
-              else if (k === 'deposit') { setDeposit(String(target.rent)); setAmount(String(rentFor(forMonth) + target.rent)); }
               else if (invoices?.[0]) { setInvoiceId(invoices[0].id); setAmount(invoices[0].outstanding.toFixed(2)); }
             }}
+              title={k === 'split' ? 'One payment that is several things: rent, a late fee, the security deposit, utilities — each part as you type it' : undefined}
               className={`text-xs px-3 py-1 rounded-md ${kind === k ? 'bg-white/10 text-white' : 'text-gray-500 hover:text-gray-300'}`}>
-              {k === 'rent' ? 'Rent' : k === 'both' ? 'Rent + utilities' : k === 'deposit' ? 'Rent + deposit' : k === 'utilities' ? 'Utilities' : 'Credit'}
+              {k === 'rent' ? 'Rent' : k === 'split' ? 'Split: rent, deposit, utilities, fee' : k === 'utilities' ? 'Utilities' : 'Credit'}
             </button>
           ))}
         </div>
 
         <div>
           <span className={label}>{kind === 'credit' ? 'Amount credited toward rent' : 'Amount received'}</span>
-          <input type="number" step="0.01" inputMode="decimal" className={input} value={amount} onChange={e => { typed.current = true; setAmount(e.target.value); if (kind === 'both' && !utilTyped.current) splitBoth(parseFloat(e.target.value), forMonth); }} autoFocus />
+          <input type="number" step="0.01" inputMode="decimal" className={input} value={amount} onChange={e => { typed.current = true; setAmount(e.target.value); }} autoFocus />
           {kind === 'rent' && <div className="flex flex-wrap gap-1.5 mt-1.5">
             {quick('Full rent', target.rent)}
             {target.remainingThisMonth != null && target.remainingThisMonth > 0 && target.remainingThisMonth < target.rent ? quick('Rest of this month', target.remainingThisMonth) : null}
@@ -280,38 +241,6 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
             ) : (
               <p className="text-[11px] text-gray-500">{reason.income ? 'Counts as rent received (income) — no money changes hands.' : "Settles rent owed but isn't income — left out of P&L, cash flow and Schedule E."}</p>
             )}
-          </div>
-        )}
-
-        {kind === 'both' && (
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <span className={label}>Utilities part</span>
-              <input type="number" step="0.01" inputMode="decimal" className={input} value={utilPart} onChange={e => { utilTyped.current = true; setUtilPart(e.target.value); }} />
-              <p className="text-[11px] text-gray-500 mt-1">
-                {fmtMoney(Math.max(0, (amt || 0) - (parseFloat(utilPart) || 0)))} rent for {monthLabel(forMonth)} · {fmtMoney(parseFloat(utilPart) || 0)} utilities
-              </p>
-            </div>
-            <div>
-              <span className={label}>Utility invoice it pays</span>
-              {invoices === null ? <p className="text-xs text-gray-500 py-2">Loading…</p> : (
-                <select className={input} value={invoiceId} onChange={e => setInvoiceId(e.target.value)}>
-                  {invoices.map(i => <option key={i.id} value={i.id}>{invoiceLabel(i)} · {fmtMoney(i.outstanding)} open</option>)}
-                  <option value="">Not on an invoice</option>
-                </select>
-              )}
-              {invoices?.length === 0 && <p className="text-[11px] text-gray-500 mt-1">No open utility invoice: kept on the lease's utility payments.</p>}
-            </div>
-          </div>
-        )}
-
-        {kind === 'deposit' && (
-          <div>
-            <span className={label}>Security deposit part</span>
-            <input type="number" step="0.01" inputMode="decimal" className={input} value={deposit} onChange={e => setDeposit(e.target.value)} />
-            <p className="text-[11px] text-gray-500 mt-1">
-              {fmtMoney(parseFloat(deposit) || 0)} saved on the lease's deposits · {fmtMoney(Math.max(0, (amt || 0) - (parseFloat(deposit) || 0)))} rent for {monthLabel(forMonth)}
-            </p>
           </div>
         )}
 
@@ -348,6 +277,8 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
           </div>
         </div>
 
+        {kind === 'split' && <PaymentSplit leaseId={target.leaseId} total={amt > 0 ? amt : 0} month={forMonth} value={split} onChange={setSplit} />}
+
         {(kind === 'rent' || kind === 'credit') && <label className="flex items-center gap-2 text-xs text-gray-400 cursor-pointer">
           <input type="checkbox" checked={allToArrears} onChange={e => setAllToArrears(e.target.checked)} />
           All of it pays back rent (none toward {monthLabel(forMonth)})
@@ -380,7 +311,7 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
             <span className={label}>{method === 'CHECK' || method === 'MONEY_ORDER' ? 'Check / money order #' : 'Confirmation # (optional)'}</span>
             <input className={input} value={reference} onChange={e => setReference(e.target.value)} />
           </div>
-          {kind === 'rent' || kind === 'both' ? (
+          {kind === 'rent' ? (
           <div className="flex items-end pb-2">
             <label className="flex items-center gap-2 text-xs text-gray-400 cursor-pointer">
               <input type="checkbox" checked={pending} onChange={e => setPending(e.target.checked)} />
