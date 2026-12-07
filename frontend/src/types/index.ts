@@ -274,13 +274,15 @@ export interface ScheduledRentIncrease {
 /** HISTORY: logged for the record only — the back-rent balance is left as it is. */
 export type PaymentApplyTo = 'CURRENT' | 'ARREARS' | 'HISTORY';
 
-/** A late fee added to one month's rent. */
+/** A charge on one month: its late fee, or something else the tenant paid for (lib/rentChargeKinds.ts). */
 export interface RentCharge {
   id: string;
   leaseId: string;
   periodDate: string;
   kind: string;
   amount: number;
+  note?: string | null;
+  chargedOn?: string | null;
   createdAt: string;
 }
 
@@ -470,7 +472,7 @@ export interface IncomingTransaction {
   /** Why it waits (an overpayment with back rent or utilities owed), or what was done with the extra. */
   reviewNote?: string | null;
   /** How much of it could be a security deposit: `suggested` for a lease started in the last 90 days with no deposit on record, paying more than the month still owes. */
-  deposit?: { suggested: boolean; amount: number; rentDue: number } | null;
+  deposit?: { suggested: boolean; amount: number; rentDue: number; arrears?: number } | null;
   /** The lease's open utility invoice this could pay; `suggested` when the memo says utilities or the amount is the invoice's. */
   utilities?: {
     invoiceId: string | null; outstanding: number; label: string; exact: boolean; suggested: boolean;

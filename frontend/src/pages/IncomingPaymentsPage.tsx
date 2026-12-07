@@ -3,11 +3,12 @@ import DepositRead from '../components/income/DepositRead';
 import { format } from 'date-fns';
 import {
   getIncomingTransactions, syncIncomingTransactions, incomingEmailSyncState, matchIncomingTransaction,
-  applyIncomingTransaction, applyIncomingSplit, ignoreIncomingTransaction, unignoreIncomingTransaction, undoIncomingTransaction, getLeases,
+  applyIncomingTransaction, applyIncomingSplit, getSplitFacts, ignoreIncomingTransaction, unignoreIncomingTransaction, undoIncomingTransaction, getLeases,
 } from '../api/client';
 import type { IncomingTransaction, IncomingTransactionStatus, Lease } from '../types';
 import { fmtDate, thisMonthISO } from '../lib/date';
 import PaymentSplit, { emptySplit, splitProblem, splitParts, type SplitDraft } from '../components/payments/PaymentSplit';
+import ExtraChoice, { defaultExtra, extraSplit, type ExtraPick } from '../components/payments/ExtraChoice';
 import LeasePicker from '../components/ui/LeasePicker';
 import { useDataRefresh } from '../lib/dataChanged';
 
@@ -100,6 +101,14 @@ export default function IncomingPaymentsPage({ embedded }: { embedded?: boolean 
   const [splits, setSplits] = useState<Record<string, SplitDraft>>({});
   const splitOf = (tx: IncomingTransaction) => splits[tx.id] ?? emptySplit;
   const monthOf = (tx: IncomingTransaction) => months[tx.id] ?? tx.forMonth ?? thisMonthISO();
+  // Rent over what the month owes: what the extra is for (next month, back rent, utilities, a late fee, something else).
+  const [extraPicks, setExtraPicks] = useState<Record<string, ExtraPick>>({});
+  const extraOf = (tx: IncomingTransaction): number => {
+    if (kindOf(tx) !== 'rent' || !tx.matchedLeaseId) return 0;
+    const due = asking[tx.id] ? Number(tx.amount) - asking[tx.id].extra : tx.deposit?.rentDue;
+    return due != null && Number(tx.amount) > due + 0.5 ? Math.round((Number(tx.amount) - due) * 100) / 100 : 0;
+  };
+  const pickOf = (tx: IncomingTransaction) => extraPicks[tx.id] ?? defaultExtra(asking[tx.id]?.arrears ?? tx.deposit?.arrears ?? 0);
   // The invoice a utility payment goes on: the open one it pays, unless the owner picks another (a paid one is replaced).
   const [invoicePick, setInvoicePick] = useState<Record<string, string>>({});
   const invoiceOf = (tx: IncomingTransaction) => invoicePick[tx.id] ?? tx.utilities?.invoiceId ?? '';
@@ -110,6 +119,19 @@ export default function IncomingPaymentsPage({ embedded }: { embedded?: boolean 
       const inv = kindOf(tx) === 'utilities' ? tx.utilities?.invoices.find(i => i.id === invoiceOf(tx)) : undefined;
       if (inv?.status === 'PAID' && !confirm(`The ${inv.label} invoice is already paid. Use this payment in place of what is logged on it (${money(inv.paid)})? The earlier payment is removed.`)) return;
       const kind = kindOf(tx);
+      // Over what the month owes, with the extra's use chosen: logged as the month's rent and the extra where it goes,
+      // the month's figure read fresh for the month picked.
+      if (kind === 'rent' && !extraTo && tx.matchedLeaseId && extraOf(tx) > 0) {
+        const f = await getSplitFacts(tx.matchedLeaseId, monthOf(tx));
+        const monthDue = Math.min(Number(tx.amount), Math.round((f.rentOwed + f.feeOwed) * 100) / 100);
+        const extra = Math.round((Number(tx.amount) - monthDue) * 100) / 100;
+        if (extra > 0.005) {
+          await applyIncomingSplit(tx.id, extraSplit(pickOf(tx), monthDue, extra, monthOf(tx)));
+          setAsking(a => { const n = { ...a }; delete n[tx.id]; return n; });
+          load();
+          return;
+        }
+      }
       if (kind === 'split') {
         const problem = splitProblem(splitOf(tx), Number(tx.amount));
         if (problem) { alert(problem); return; }
@@ -213,14 +235,12 @@ export default function IncomingPaymentsPage({ embedded }: { embedded?: boolean 
               )}
               {/* The overpayment question is about rent: choosing rent + deposit or utilities answers it. */}
               {asking[tx.id] && tx.status !== 'APPLIED' && kindOf(tx) === 'rent' && (
-                <div className="rounded-lg px-3 py-2 mb-2 text-xs" style={{ background: 'rgba(245,166,35,0.08)', border: '1px solid rgba(245,166,35,0.25)' }}>
-                  <p className="text-amber-300 mb-1.5">{asking[tx.id].note}</p>
-                  <div className="flex flex-wrap gap-2">
-                    <span className="text-gray-400">Put the extra {money(asking[tx.id].extra)} toward:</span>
-                    <button onClick={() => handleApply(tx, 'next')} className="text-amber-400 hover:text-amber-300 font-medium">Next month's rent</button>
-                    {asking[tx.id].arrears > 0.5 && <button onClick={() => handleApply(tx, 'arrears')} className="text-amber-400 hover:text-amber-300 font-medium">Back rent ({money(asking[tx.id].arrears)})</button>}
-                    {asking[tx.id].utilitiesOwed > 0.5 && <button onClick={() => handleApply(tx, 'utilities')} className="text-amber-400 hover:text-amber-300 font-medium">Utilities ({money(asking[tx.id].utilitiesOwed)})</button>}
-                  </div>
+                <p className="text-xs text-amber-300 mb-1.5">{asking[tx.id].note} Say what it is for below, then Apply.</p>
+              )}
+              {tx.status !== 'APPLIED' && tx.status !== 'IGNORED' && extraOf(tx) > 0 && (
+                <div className="mb-2">
+                  <ExtraChoice extra={extraOf(tx)} arrears={asking[tx.id]?.arrears ?? tx.deposit?.arrears ?? 0}
+                    value={pickOf(tx)} onChange={v => setExtraPicks(m => ({ ...m, [tx.id]: v }))} />
                 </div>
               )}
               <div className="flex items-center gap-2 flex-wrap">

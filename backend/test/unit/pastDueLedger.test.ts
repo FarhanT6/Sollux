@@ -77,3 +77,16 @@ test('a past due set by hand on a payment: that payment and the ones after read 
   assert.equal(after.byPayment.get('a'), before.byPayment.get('a'));
   assert.equal(after.now, before.now + 300);
 });
+
+test('something else paid for with the rent (a pet fee) is charged and paid the same day: the past due is as it was', () => {
+  const lease: LedgerLease = { rentAmount: 1000, startDate: d('2025-01-01'), rentDueDay: 1, lateFeeGraceDays: 3, arrearsBalance: 0, arrearsCaughtUpThrough: d('2026-11-01') };
+  const base = { lease, today: '2026-12-20', changes: [] };
+  const without = pastDueAfterPayments({ ...base, charges: [], payments: [pay('rent', '2026-12-02', 600, '2026-12')] });
+  const withFee = pastDueAfterPayments({
+    ...base,
+    charges: [{ amount: 40, periodDate: d('2026-12-01'), kind: 'PET', chargedOn: d('2026-12-02') }],
+    payments: [pay('rent', '2026-12-02', 600, '2026-12'), pay('pet', '2026-12-02', 40, '2026-12')],
+  });
+  assert.equal(withFee.now, without.now);
+  assert.equal(withFee.byPayment.get('pet'), without.byPayment.get('rent'));
+});

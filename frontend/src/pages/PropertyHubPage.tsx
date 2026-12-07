@@ -28,6 +28,7 @@ import type { PaymentApplyTo } from '../types';
 import type { ReimbursableItem, ReimbursableBills, ReimbursementPaymentRow, LeaseDetails, ExtractedLeaseTerms } from '../api/client';
 import { rentPlan, summaryOf } from '../lib/leaseTerms';
 import { monthRentDue, autoProrated } from '../lib/rentDue';
+import { chargeLabel } from '../lib/rentChargeKinds';
 import LeaseSummary from '../components/tenant/LeaseSummary';
 import type {
   Property, Lease, Loan, Expense, InsurancePolicy, TaxAssessment,
@@ -1962,11 +1963,11 @@ function TenantsTab({ propertyId, leases, setLeases, propertyType }: {
                           .reduce((s, p) => s + Number(p.appliedToArrears ?? 0), 0);
                         const monthName = format(now, 'MMMM');
                         const feeNote = charges.map(c => (
-                          <span key={c.id} className="text-gray-500"> · incl. {money(Number(c.amount))} late fee{' '}
+                          <span key={c.id} className="text-gray-500"> · incl. {money(Number(c.amount))} {chargeLabel(c.kind, c.note).toLowerCase()}{' '}
                             <button className="text-gray-600 hover:text-amber-400 underline-offset-2 hover:underline"
-                              title="Remove this late fee"
+                              title={c.kind === 'LATE_FEE' ? 'Remove this late fee' : 'Remove this charge (what was paid for it then counts toward rent)'}
                               onClick={async () => {
-                                if (!confirm(`Waive the ${money(Number(c.amount))} late fee for ${monthName}?`)) return;
+                                if (!confirm(`Waive the ${money(Number(c.amount))} ${chargeLabel(c.kind, c.note).toLowerCase()} for ${monthName}?`)) return;
                                 await waiveRentCharge(lease.id, c.id);
                                 setLeases(await getLeases({ propertyId }));
                               }}>waive</button>

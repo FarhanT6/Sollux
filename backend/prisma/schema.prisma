@@ -1041,11 +1041,18 @@ model RentCharge {
   leaseId    String
   lease      Lease    @relation(fields: [leaseId], references: [id], onDelete: Cascade)
   periodDate DateTime // first of the month, midnight UTC
+  // LATE_FEE (one a month; a partial unique index in the migration keeps it so), or something else the tenant paid
+  // for (lib/rentChargeKinds.ts: PET, PARKING, DAMAGE, CLEANING, KEYS, APPLICATION, RETURNED, OTHER), charged when it
+  // is paid so it counts as income and leaves back rent as it was.
   kind       String   @default("LATE_FEE")
   amount     Decimal  @db.Decimal(10, 2)
+  // What it was for, as the owner typed it.
+  note       String?
+  // The day it was charged (a fee other than the late fee): the payment history counts it from then.
+  chargedOn  DateTime? @db.Date
   createdAt  DateTime @default(now())
 
-  @@unique([leaseId, periodDate, kind])
+  @@index([leaseId, periodDate])
   @@map("rent_charges")
 }
 

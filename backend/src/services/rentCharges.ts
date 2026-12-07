@@ -35,18 +35,21 @@ export async function assessLateFees(now = new Date(), leaseId?: string): Promis
   const leases = await db.lease.findMany({
     where: { status: 'ACTIVE', autoLateFee: true, ...(leaseId ? { id: leaseId } : {}) },
     include: {
-      rentCharges: { where: { periodDate: period, kind: 'LATE_FEE' }, select: { id: true } },
+      rentCharges: { where: { periodDate: period }, select: { id: true, kind: true, amount: true } },
       rentPayments: { where: { periodDate: { gte: period, lt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)) }, status: 'RECEIVED' } },
     },
   });
   let added = 0;
   for (const l of leases) {
-    if (l.rentCharges.length) continue;
+    if (l.rentCharges.some(c => c.kind === 'LATE_FEE')) continue;
     const fee = lateFeeFor(l);
     if (!fee) continue;
     // The start month is due on the start date, not the usual due day before it.
-    const due = monthRentDue(l, period);
-    if (due <= 0) continue;
+    const rent = monthRentDue(l, period);
+    if (rent <= 0) continue;
+    // Something else paid for this month (a pet fee, parking…) is charged and paid with it: on both sides, so a
+    // pet fee paid on the 2nd does not read as rent paid on time.
+    const due = rent + l.rentCharges.filter(c => c.kind !== 'LATE_FEE').reduce((t, c) => t + Number(c.amount), 0);
     const startsThisMonth = !!l.startDate && l.startDate.getUTCFullYear() === period.getUTCFullYear() && l.startDate.getUTCMonth() === period.getUTCMonth();
     const deadline = startsThisMonth
       ? new Date(Date.UTC(l.startDate!.getUTCFullYear(), l.startDate!.getUTCMonth(), l.startDate!.getUTCDate() + (l.lateFeeGraceDays ?? 0) + 1))

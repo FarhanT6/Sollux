@@ -836,6 +836,15 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       userId, bankAccountId: B.operating.id, plaidTransactionId: `demo-${userId}-split-1`, amount: 2_500, date: addDays(TODAY, -1),
       name: `ZELLE FROM ${adu.tenants[0]!.fullName.toUpperCase()}`, memo: 'move in', source: 'email', channel: 'ZELLE', status: 'SUGGESTED', matchedLeaseId: adu.id,
     } });
+    // A tenant's transfer $50 over the rent: what the extra is for.
+    const seaA = leaseAt(P.seaview, 'A');
+    await db.incomingTransaction.create({ data: {
+      userId, bankAccountId: B.operating.id, plaidTransactionId: `demo-${userId}-extra-1`, amount: 2_775, date: addDays(TODAY, -1),
+      name: `ZELLE FROM ${seaA.tenants[0]!.fullName.toUpperCase()}`, memo: 'rent + pet', source: 'email', channel: 'ZELLE', status: 'SUGGESTED', matchedLeaseId: seaA.id,
+    } });
+    scn('payment-extra', 'Rent with something extra: what the extra is for',
+      'Seaview A sent $50 over the rent (“rent + pet”). On Incoming payments, and on Log payment when the amount is over what the month owes, Sollux asks what the extra is for: next month’s rent, back rent, utilities, the late fee, or something else — a pet fee, parking, damage, cleaning, keys, an application fee, a returned-payment fee, or Other with what it was for. Something else is charged to the month at what was paid and paid, so it is income and back rent stays as it was.',
+      'Money → Income → Incoming payments; Log payment');
     scn('payment-split', 'One payment split across rent, deposit, utilities and a late fee',
       'The Quail Run ADU’s new tenant sent $2,500 toward a $1,895 rent and a $1,895 deposit. On Incoming payments it waits as Split, filled in from what is owed — the rent first, the rest on the deposit — and each part can be typed (all of it to the deposit, say); it saves when the parts add up. Log payment has the same Split for rent with utilities or the late fee; a late fee paid where none was charged is charged at what was paid. Undo takes every part back.',
       'Money → Income → Incoming payments; Log payment → Split');

@@ -1384,7 +1384,13 @@ export const matchIncomingTransaction = (id: string, leaseId: string | null) =>
 /** One payment split across rent, a late fee, the security deposit and utilities (backend services/paymentSplit.ts). */
 export interface SplitParts {
   rent?: { amount: number; month: string } | null;
+  /** Pays down back rent first. */
+  backRent?: { amount: number; month: string } | null;
+  /** Rent for the month after `month`. */
+  nextMonth?: { amount: number; month: string } | null;
   lateFee?: { amount: number; month: string } | null;
+  /** Something else the tenant paid for (lib/rentChargeKinds.ts), charged to the month and paid. */
+  others?: { kind: string; amount: number; note?: string | null; month: string }[] | null;
   deposit?: { amount: number } | null;
   utilities?: { amount: number; invoiceId?: string | null } | null;
 }

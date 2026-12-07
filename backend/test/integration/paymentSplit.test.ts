@@ -86,3 +86,31 @@ test('Log payment split by hand: rent and utilities, the utilities on the lease 
   assert.equal(await db.rentPayment.count({ where: { leaseId: ids.late, periodDate: d('2026-12-01') } }), 1);
   assert.deepEqual((await db.reimbursementPayment.findMany({ where: { leaseId: ids.late } })).map(x => Number(x.amount)), [120]);
 });
+
+test('the extra over the rent: back rent, next month, and something else (charged and paid, back rent as it was)', { skip }, async () => {
+  const { db } = api;
+  // The late lease owes $1,400 back rent; December's rent is logged in the test above.
+  const before = await balance(ids.late);
+  const r = await call('POST', '/rent-payments/split', {
+    leaseId: ids.late, amount: 760, paidDate: '2026-12-05', method: 'ZELLE',
+    parts: { backRent: { amount: 300, month: '2026-12' }, nextMonth: { amount: 400, month: '2026-12' }, others: [{ kind: 'PET', amount: 40, note: null, month: '2026-12' }, { kind: 'OTHER', amount: 20, note: 'gate remote', month: '2026-12' }] },
+  });
+  assert.equal(r.status, 201, await r.clone().text());
+  assert.equal(await balance(ids.late), before - 300, 'only the back rent part paid back rent');
+  assert.equal(await db.rentPayment.count({ where: { leaseId: ids.late, periodDate: d('2027-01-01') } }), 1, "next month's rent");
+  const charges = await db.rentCharge.findMany({ where: { leaseId: ids.late, periodDate: d('2026-12-01') }, orderBy: { amount: 'asc' } });
+  assert.deepEqual(charges.map(c => [c.kind, Number(c.amount), c.note]), [['OTHER', 20, 'gate remote'], ['PET', 40, null]]);
+  const f = await (await call('GET', `/leases/${ids.late}/split-facts?month=2026-12`)).json() as any;
+  assert.equal(f.feeOwed, 0, 'the charges are paid');
+});
+
+test('a transfer with an extra for something else: charged and paid; Undo takes the charge back too', { skip }, async () => {
+  const { db } = api;
+  const tx = await db.incomingTransaction.create({ data: { userId: ids.user, plaidTransactionId: 'email:split-3', amount: 55, date: d('2026-12-06'), name: 'LATE TENANT', source: 'email', channel: 'ZELLE', status: 'SUGGESTED', matchedLeaseId: ids.late } });
+  const r = await call('POST', `/transactions/${tx.id}/apply`, { as: 'split', parts: { others: [{ kind: 'KEYS', amount: 55, note: 'replacement key', month: '2026-12' }] } });
+  assert.equal(r.status, 200, await r.clone().text());
+  assert.match(((await r.json()) as any).reviewNote, /\$55\.00 keys or locks: replacement key/);
+  assert.equal(await db.rentCharge.count({ where: { leaseId: ids.late, kind: 'KEYS' } }), 1);
+  assert.equal((await call('POST', `/transactions/${tx.id}/undo`)).status, 200);
+  assert.equal(await db.rentCharge.count({ where: { leaseId: ids.late, kind: 'KEYS' } }), 0);
+});

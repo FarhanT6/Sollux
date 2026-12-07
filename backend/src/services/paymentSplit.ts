@@ -6,8 +6,13 @@
  * transfer, POST /api/transactions/:id/apply `as: 'split'`) and Log payment (POST /api/rent-payments/split).
  *
  *  - rent: a rent payment for the month (anything over what the month owes goes to back rent, as any rent payment)
+ *  - backRent: a rent payment that pays down back rent first (applyTo ARREARS)
+ *  - nextMonth: a rent payment for the month after
  *  - lateFee: a rent payment for the month marked as its late fee; with no late fee charged for that month yet, the
  *    fee is charged at the amount paid (put on back rent too when the month is already rolled into it)
+ *  - others: something else the tenant paid for (a pet fee, parking, damage, keys, "Other: …" —
+ *    lib/rentChargeKinds.ts): charged to the month at what was paid and paid by a rent payment, so it is income and
+ *    back rent is left as it was
  *  - deposit: a security deposit payment on the lease
  *  - utilities: a utility payment on the invoice picked, else the open one it pays, else the lease's utility payments
  *
@@ -20,15 +25,20 @@ import { leaseUtilityInvoices, utilityInvoiceFor, type AppliedRefs } from './inc
 import { recordReimbursementPayment, ReimbursementError } from './reimbursement';
 import type { RentPaymentMethod } from '@prisma/client';
 import { z } from 'zod';
+import { CHARGE_KIND_KEYS, chargeLabel, type ChargeKind } from '../lib/rentChargeKinds';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const usd = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const monthName = (m: string) => new Date(`${m}-01T00:00:00.000Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const periodOf = (m: string) => new Date(`${m}-01T00:00:00.000Z`);
+const nextMonthOf = (m: string) => { const [y, mo] = m.split('-').map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`; };
 
 export interface SplitParts {
   rent?: { amount: number; month: string } | null;
+  backRent?: { amount: number; month: string } | null;
+  nextMonth?: { amount: number; month: string } | null;
   lateFee?: { amount: number; month: string } | null;
+  others?: { kind: ChargeKind; amount: number; note?: string | null; month: string }[] | null;
   deposit?: { amount: number } | null;
   utilities?: { amount: number; invoiceId?: string | null } | null;
 }
@@ -51,7 +61,10 @@ const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 /** The parts as the API takes them (POST /api/transactions/:id/apply `as: 'split'`, POST /api/rent-payments/split). */
 export const SplitPartsSchema = z.object({
   rent: z.object({ amount: z.number().min(0), month }).nullable().optional(),
+  backRent: z.object({ amount: z.number().min(0), month }).nullable().optional(),
+  nextMonth: z.object({ amount: z.number().min(0), month }).nullable().optional(),
   lateFee: z.object({ amount: z.number().min(0), month }).nullable().optional(),
+  others: z.array(z.object({ kind: z.enum(CHARGE_KIND_KEYS), amount: z.number().min(0), note: z.string().max(200).nullable().optional(), month })).max(10).nullable().optional(),
   deposit: z.object({ amount: z.number().min(0) }).nullable().optional(),
   utilities: z.object({ amount: z.number().min(0), invoiceId: z.string().nullable().optional() }).nullable().optional(),
 });
@@ -92,17 +105,25 @@ export async function logSplitPayment(input: {
 }): Promise<{ refs: AppliedRefs; note: string; firstRentPaymentId: string | null }> {
   const p = input.parts;
   const rent = r2(p.rent?.amount ?? 0), fee = r2(p.lateFee?.amount ?? 0), dep = r2(p.deposit?.amount ?? 0), util = r2(p.utilities?.amount ?? 0);
-  if ([rent, fee, dep, util].some(n => n < 0)) throw new SplitError('A part cannot be below zero.');
-  const sum = r2(rent + fee + dep + util);
+  const back = r2(p.backRent?.amount ?? 0), next = r2(p.nextMonth?.amount ?? 0);
+  const others = (p.others ?? []).filter(o => o.amount > 0).map(o => ({ ...o, amount: r2(o.amount) }));
+  if ([rent, fee, dep, util, back, next, ...others.map(o => o.amount)].some(n => n < 0)) throw new SplitError('A part cannot be below zero.');
+  const otherSum = r2(others.reduce((t, o) => t + o.amount, 0));
+  const sum = r2(rent + fee + dep + util + back + next + otherSum);
   if (!(sum > 0)) throw new SplitError('Put the payment toward at least one part.');
   if (Math.abs(sum - input.amount) > 0.01) throw new SplitError(`The parts add up to ${usd(sum)}, not the ${usd(input.amount)} paid.`);
-  for (const part of [p.rent, p.lateFee]) if (part && part.amount > 0 && !/^\d{4}-(0[1-9]|1[0-2])$/.test(part.month)) throw new SplitError('Pick the month the rent or late fee is for.');
+  for (const part of [p.rent, p.lateFee, p.backRent, p.nextMonth, ...others]) if (part && part.amount > 0 && !/^\d{4}-(0[1-9]|1[0-2])$/.test(part.month)) throw new SplitError('Pick the month the payment is for.');
 
   const lease = await db.lease.findFirst({ where: { id: input.leaseId, unit: { property: { userId: input.userId } } }, select: { id: true, arrearsCaughtUpThrough: true } });
   if (!lease) throw new SplitError('Lease not found');
   const refs: AppliedRefs = { rent: [], utilities: [], deposits: [], charges: [] };
   const words: string[] = [];
-  const parts = (except: string) => [rent > 0 && except !== 'rent' && `${usd(rent)} rent`, fee > 0 && except !== 'fee' && `${usd(fee)} late fee`, dep > 0 && except !== 'deposit' && `${usd(dep)} deposit`, util > 0 && except !== 'utilities' && `${usd(util)} utilities`].filter(Boolean).join(', ');
+  const parts = (except: string) => [
+    rent > 0 && except !== 'rent' && `${usd(rent)} rent`, back > 0 && except !== 'back' && `${usd(back)} back rent`,
+    next > 0 && except !== 'next' && `${usd(next)} next month's rent`, fee > 0 && except !== 'fee' && `${usd(fee)} late fee`,
+    ...others.map((o, i) => except !== `other${i}` && `${usd(o.amount)} ${chargeLabel(o.kind, o.note).toLowerCase()}`),
+    dep > 0 && except !== 'deposit' && `${usd(dep)} deposit`, util > 0 && except !== 'utilities' && `${usd(util)} utilities`,
+  ].filter(Boolean).join(', ');
   const noteFor = (what: string) => [input.notes, parts(what) && `with ${parts(what)}`].filter(Boolean).join(' · ') || null;
   const method = input.method as RentPaymentMethod;
   const bank = input.bankAccountId ?? undefined;
@@ -116,6 +137,17 @@ export async function logSplitPayment(input: {
       const r = await recordRentPayment({ leaseId: lease.id, periodDate: periodOf(p.rent!.month), amount: rent, paidDate: input.date, method, bankAccountId: bank, notes: noteFor('rent'), applyTo: 'CURRENT' });
       refs.rent.push(r.id);
       words.push(`${usd(rent)} rent for ${monthName(p.rent!.month)}`);
+    }
+    if (back > 0) {
+      const r = await recordRentPayment({ leaseId: lease.id, periodDate: periodOf(p.backRent!.month), amount: back, paidDate: input.date, method, bankAccountId: bank, notes: ['back rent', noteFor('back')].filter(Boolean).join(' · '), applyTo: 'ARREARS' });
+      refs.rent.push(r.id);
+      words.push(`${usd(back)} back rent`);
+    }
+    if (next > 0) {
+      const m = nextMonthOf(p.nextMonth!.month);
+      const r = await recordRentPayment({ leaseId: lease.id, periodDate: periodOf(m), amount: next, paidDate: input.date, method, bankAccountId: bank, notes: noteFor('next'), applyTo: 'CURRENT' });
+      refs.rent.push(r.id);
+      words.push(`${usd(next)} rent for ${monthName(m)}`);
     }
     if (fee > 0) {
       const period = periodOf(p.lateFee!.month);
@@ -132,6 +164,19 @@ export async function logSplitPayment(input: {
       const r = await recordRentPayment({ leaseId: lease.id, periodDate: period, amount: fee, paidDate: input.date, method, bankAccountId: bank, notes: ['late fee', noteFor('fee')].filter(Boolean).join(' · '), applyTo: 'CURRENT' });
       refs.rent.push(r.id);
       words.push(`${usd(fee)} late fee for ${monthName(p.lateFee!.month)}`);
+    }
+    // Something else the tenant paid for: charged to the month at what was paid, and paid — income, back rent as it was.
+    for (const [i, o] of others.entries()) {
+      const period = periodOf(o.month);
+      const c = await db.rentCharge.create({ data: { leaseId: lease.id, periodDate: period, kind: o.kind, amount: o.amount, note: o.note?.trim() || null, chargedOn: input.date } });
+      refs.charges!.push(c.id);
+      if (lease.arrearsCaughtUpThrough && period.getTime() <= lease.arrearsCaughtUpThrough.getTime()) {
+        await db.lease.update({ where: { id: lease.id }, data: { arrearsBalance: { increment: o.amount } } });
+      }
+      const label = chargeLabel(o.kind, o.note);
+      const r = await recordRentPayment({ leaseId: lease.id, periodDate: period, amount: o.amount, paidDate: input.date, method, bankAccountId: bank, notes: [label, noteFor(`other${i}`)].filter(Boolean).join(' · '), applyTo: 'CURRENT' });
+      refs.rent.push(r.id);
+      words.push(`${usd(o.amount)} ${label.toLowerCase()}`);
     }
     if (dep > 0) {
       const d = await db.leaseDeposit.create({ data: { leaseId: lease.id, amount: dep, paidDate: input.date, method, bankAccountId: input.bankAccountId ?? null, notes: ['security deposit', noteFor('deposit')].filter(Boolean).join(' · ') } });
