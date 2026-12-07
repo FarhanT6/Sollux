@@ -152,8 +152,19 @@ export default function BillPicker({ statements, payments, amount, value, onChan
       ? running?.has(st.id) ? money(running.get(st.id)!) : `${money(own.share)}${own.fee > 0 ? ` (${money(own.charge)} + ${money(own.fee)} fee)` : ''}`
       : money(own.charge);
     const inst = Number(st.paymentPlanAmount ?? 0);
-    return `${billMonthLabel(st)} — ${figure}${inst > 0 ? ` (incl. ${money(inst)} arrangement installment)` : ''} · billed ${fmtDate(st.statementDate, 'MMM d')}${!open && st.dueDate ? ` · due ${fmtDate(st.dueDate, 'MMM d')}` : ''}${paidMap.get(st.id) ? ' · paid' : ' · open'}`;
+    // An open bill partly paid says what is left of it (the statement list's Owed now): a $300.00 bill with $220.00
+    // left read as if $300.00 were still to pay.
+    const left = stillOwed(st);
+    const state = paidMap.get(st.id) ? ' · paid' : left != null ? ` · ${money(left)} still owed` : ' · open';
+    return `${billMonthLabel(st)} — ${figure}${inst > 0 ? ` (incl. ${money(inst)} arrangement installment)` : ''} · billed ${fmtDate(st.statementDate, 'MMM d')}${!open && st.dueDate ? ` · due ${fmtDate(st.dueDate, 'MMM d')}` : ''}${open ? (paidMap.get(st.id) ? ' · paid' : ' · open') : state}`;
   };
+  /** What an open bill still owes, when that is not its own charge (part of it paid, or a fee on it); null otherwise. */
+  function stillOwed(st: any): number | null {
+    if (paidMap.get(st.id)) return null;
+    const owed = owedOf(st, sorted, payments);
+    const charge = ownShareOf(st, sorted, payments).charge;
+    return owed > 0.005 && Math.abs(owed - charge) > 0.01 ? Number(owed.toFixed(2)) : null;
+  }
   // "Toward the arrangement": the newest open bill that bills the installment
   // (SDG&E prints it inside the bill — paying that bill pays it), else no
   // bill, and the whole payment comes off the plan.
@@ -197,7 +208,19 @@ export default function BillPicker({ statements, payments, amount, value, onChan
           const st = sorted.find(s => s.id === value.statementId);
           if (!st || value.towardPlan) return null;
           const over = Number((amount - owedOf(st, sorted, payments)).toFixed(2));
-          if (over <= 0.01) return null;
+          if (over <= 0.01) {
+            // The bill partly paid: what it billed, what is paid of it, what is left — the figure to pay.
+            const left = stillOwed(st);
+            if (left == null) return null;
+            const charge = ownShareOf(st, sorted, payments).charge;
+            return (
+              <p className="text-xs mt-1 text-gray-400">
+                {billMonthLabel(st)} billed {money(charge)}
+                {left < charge ? <>; {money(charge - left)} of it is paid, so <span className="text-amber-300">{money(left)}</span> is still owed.</>
+                  : <>; with what was added to it, <span className="text-amber-300">{money(left)}</span> is still owed.</>}
+              </p>
+            );
+          }
           // With an arrangement, money beyond the bill goes to it on its own (less its fee): say so, not "late fee or credit".
           if (planPart) return (
             <p className="text-xs mt-1 text-sky-400">
