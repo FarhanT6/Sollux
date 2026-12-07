@@ -26,6 +26,7 @@ import { Pill, Skeleton, EmptyState, LoadFailed } from '../components/ui';
 import MoreMenu from '../components/ui/MoreMenu';
 import { format, isAfter } from 'date-fns';
 import { monthKey, fmtDate, yearOf, todayISO, billMonthLabel } from '../lib/date';
+import { downPaymentDue } from '../lib/planDownPayment';
 import { projectLoanBalance } from '../lib/loanMath';
 import LoanComponentsPanel from '../components/LoanComponentsPanel';
 import BillPicker, { emptyBillPick, splitAllocations, type BillPickerValue } from '../components/payments/BillPicker';
@@ -78,11 +79,17 @@ function PaymentPlanModal({
     existing ? existing.startDate.slice(0, 10) : todayISO()
   );
   const [desc, setDesc] = useState(existing?.description || '');
+  // When the down payment is due, and whether it is paid: an arrangement made before its down payment is paid
+  // (SDG&E: "$120.00 Down Payment · Due: Jan 9") keeps it on the plan until a payment pays it.
+  const [downDue, setDownDue] = useState<string>(existing?.downPaymentDue ? String(existing.downPaymentDue).slice(0, 10) : '');
+  // Unticked until it is paid: a due date given to a plan entered before is given because it is not paid yet.
+  const [downPaid, setDownPaid] = useState<boolean>(!!existing?.downPaymentPaidAt);
   // Installments already made before the plan was entered here.
   const [made, setMade] = useState(() => {
     if (!existing) return '';
     const m = Number(existing.monthlyAmount);
-    const paid = Number(existing.totalAmount) - Number(existing.downPayment ?? 0) - Number(existing.remainingBalance);
+    const downOff = existing.downPaymentDue && !existing.downPaymentPaidAt ? 0 : Number(existing.downPayment ?? 0);
+    const paid = Number(existing.totalAmount) - downOff - Number(existing.remainingBalance);
     return m > 0 && paid > 0 ? String(Math.round(paid / m)) : '';
   });
   const [saving, setSaving] = useState(false);
@@ -94,7 +101,9 @@ function PaymentPlanModal({
   const madeNum = parseInt(made, 10) || 0;
   const financed = Math.max(0, totalNum - downNum);
   const months = monthlyNum > 0 ? Math.round((financed / monthlyNum) * 100) / 100 : null;
-  const remaining = Math.max(0, financed - madeNum * monthlyNum);
+  // A down payment due on a date and not ticked paid is still owed on the plan.
+  const downOwed = downNum > 0 && !!downDue && !downPaid;
+  const remaining = Math.max(0, financed - madeNum * monthlyNum + (downOwed ? downNum : 0));
 
   async function handleSave() {
     if (!total || !monthly) return;
@@ -105,6 +114,8 @@ function PaymentPlanModal({
         monthlyAmount: monthlyNum,
         installmentFee: feeNum > 0 ? feeNum : null,
         downPayment: downNum > 0 ? downNum : null,
+        downPaymentDue: downNum > 0 && downDue ? downDue : null,
+        downPaymentPaid: downNum > 0 && downDue ? downPaid : undefined,
         startDate,
         description: desc || undefined,
         installmentsMade: madeNum > 0 ? madeNum : undefined,
@@ -154,11 +165,30 @@ function PaymentPlanModal({
                 {feeNum > 0 ? ` · ${fmtMoney(monthlyNum + feeNum)} paid each month` : ''}.</>
             )}
           </p>
+          {downNum > 0 && (
+            <div className="grid grid-cols-2 gap-3 items-end">
+              <div>
+                <label className="text-xs text-gray-400 block mb-1">Down payment due</label>
+                <input type="date" value={downDue} onChange={e => setDownDue(e.target.value)}
+                  className="w-full rounded-lg px-3 py-2 text-sm text-white bg-black/30 border border-white/10 focus:outline-none focus:border-amber-500" />
+              </div>
+              <label className="flex items-center gap-2 text-xs text-gray-300 pb-2.5">
+                <input type="checkbox" checked={downPaid || !downDue} disabled={!downDue} onChange={e => setDownPaid(e.target.checked)} className="accent-amber-500" />
+                Already paid
+              </label>
+              <p className="col-span-2 text-xs text-gray-500 -mt-1">
+                {downOwed
+                  ? `Not paid yet: the ${fmtMoney(downNum)} stays on the plan and is what it asks for${downDue ? ` by ${fmtDate(downDue, 'MMM d')}` : ''}. Log it as a payment when you pay it and it comes off the plan.`
+                  : downDue ? 'Paid: off the plan from the start.' : 'No due date: taken as paid when the plan was made. Give its due date if you have not paid it yet.'}
+              </p>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="text-xs text-gray-400 block mb-1">Start date</label>
+              <label className="text-xs text-gray-400 block mb-1">Plan start</label>
               <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)}
                 className="w-full rounded-lg px-3 py-2 text-sm text-white bg-black/30 border border-white/10 focus:outline-none focus:border-amber-500" />
+              <p className="text-[11px] text-gray-600 mt-1">The day the arrangement was set up</p>
             </div>
             <div>
               <label className="text-xs text-gray-400 block mb-1">Installments already made</label>
@@ -166,9 +196,9 @@ function PaymentPlanModal({
                 className="w-full rounded-lg px-3 py-2 text-sm text-white bg-black/30 border border-white/10 focus:outline-none focus:border-amber-500" placeholder="0" />
             </div>
           </div>
-          {madeNum > 0 && monthlyNum > 0 && (
-            <p className="text-xs text-gray-500">Remaining after {madeNum} installment{madeNum === 1 ? '' : 's'}: <span className="text-white">{fmtMoney(remaining)}</span></p>
-          )}
+          {(madeNum > 0 && monthlyNum > 0) || downOwed ? (
+            <p className="text-xs text-gray-500">Left on the plan{madeNum > 0 ? ` after ${madeNum} installment${madeNum === 1 ? '' : 's'}` : ''}: <span className="text-white">{fmtMoney(remaining)}</span>{downOwed ? ` (${fmtMoney(downNum)} down payment included)` : ''}</p>
+          ) : null}
           <div>
             <label className="text-xs text-gray-400 block mb-1">Description (optional)</label>
             <input type="text" value={desc} onChange={e => setDesc(e.target.value)}
@@ -558,15 +588,20 @@ function PaymentPlanCard({
   const remaining = Number(plan.remainingBalance);
   const monthly = Number(plan.monthlyAmount);
   const down = Number(plan.downPayment ?? 0);
+  // The down payment still to pay (its due date given and not paid), else none.
+  const downLeft = downPaymentDue(plan);
+  const downLate = !!downLeft && downLeft.due < todayISO();
   const paid = total - remaining;
   const pct = total > 0 ? Math.min(100, (paid / total) * 100) : 0;
-  const monthsLeft = monthly > 0 ? Math.ceil(remaining / monthly) : null;
+  // Installments left: what remains less a down payment still due (paid on its own, not in installments).
+  const monthsLeft = monthly > 0 ? Math.ceil(Math.max(0, remaining - (downPaymentDue(plan)?.amount ?? 0)) / monthly) : null;
   const isCompleted = plan.status === 'COMPLETED' || remaining <= 0;
 
   async function handleApplyPayment() {
     setApplying(true);
     try {
-      const updated = await updatePaymentPlan(accountId, { applyPayment: monthly });
+      // The down payment still due is what is paid first: marked paid, not taken as an installment.
+      const updated = await updatePaymentPlan(accountId, downPaymentDue(plan) ? { downPaymentPaid: true } : { applyPayment: monthly });
       onUpdate(updated);
     } finally { setApplying(false); }
   }
@@ -603,7 +638,7 @@ function PaymentPlanCard({
         {/* Progress bar */}
         <div className="mb-3">
           <div className="flex justify-between text-xs text-gray-400 mb-1">
-            <span>Paid: {fmtMoney(paid)}{down > 0 ? <span className="text-gray-600"> (incl. {fmtMoney(down)} down)</span> : null}</span>
+            <span>Paid: {fmtMoney(paid)}{down > 0 && !downLeft ? <span className="text-gray-600"> (incl. {fmtMoney(down)} down)</span> : null}</span>
             <span>Remaining: <span className={remaining > 0 ? 'text-amber-400 font-medium' : 'text-emerald-400'}>{fmtMoney(remaining)}</span></span>
           </div>
           <div className="h-2 rounded-full overflow-hidden" style={{ background: 'rgba(255,255,255,0.08)' }}>
@@ -615,6 +650,15 @@ function PaymentPlanCard({
             <span>of {fmtMoney(total)}</span>
           </div>
         </div>
+
+        {/* The down payment: due by its date (what the arrangement asks for first), or when it was paid. */}
+        {down > 0 && plan.downPaymentDue && (
+          <p className={`text-xs mb-2 ${downLeft ? (downLate ? 'text-red-400' : 'text-amber-400') : 'text-emerald-400'}`}>
+            {downLeft
+              ? <>{fmtMoney(down)} down payment {downLate ? 'was due' : 'due'} {fmtDate(downLeft.due, 'MMM d, yyyy')}{downLate ? ' — not logged as paid' : ''} · installments start after it. Log it as a payment when you pay it.</>
+              : <>{fmtMoney(down)} down payment paid{plan.downPaymentPaidAt ? ` ${fmtDate(plan.downPaymentPaidAt, 'MMM d, yyyy')}` : ''}</>}
+          </p>
+        )}
 
         {/* Stats row */}
         <div className="flex items-center gap-4 text-xs">
@@ -643,7 +687,7 @@ function PaymentPlanCard({
         {!isCompleted && (
           <div className="mt-3 pt-3 border-t border-white/5 flex items-center justify-between">
             <p className="text-xs text-gray-500">
-              Mark this month's installment ({fmtMoney(monthly)}) as paid
+              {downLeft ? `Mark the ${fmtMoney(downLeft.amount)} down payment as paid` : `Mark this month's installment (${fmtMoney(monthly)}) as paid`}
               <span className="block text-gray-600">A logged payment larger than the bill's charge applies to the plan on its own; use this only for a payment not logged here.</span>
             </p>
             <button onClick={handleApplyPayment} disabled={applying}
@@ -1241,7 +1285,7 @@ export default function UtilityDetailPage() {
               <BillPicker className="sm:col-span-2" statements={statements} payments={payments}
                 amount={parseFloat(payForm.amount) || 0} value={bill} onChange={setBill}
                 onLateFee={amt => setFeeRows(rows => [...rows.filter(r => !(r.kind === 'late' && !(parseFloat(r.amount) > 0))), { kind: 'late', amount: amt.toFixed(2) }])}
-                plan={plan && plan.status === 'ACTIVE' && Number(plan.remainingBalance) > 0 ? { installment: Number(plan.monthlyAmount), fee: plan.installmentFee != null ? Number(plan.installmentFee) : null, agreement: String(plan.description ?? '').match(/Agreement (\d+)/)?.[1] ?? null } : null} />
+                plan={plan && plan.status === 'ACTIVE' && Number(plan.remainingBalance) > 0 ? { installment: Number(plan.monthlyAmount), fee: plan.installmentFee != null ? Number(plan.installmentFee) : null, agreement: String(plan.description ?? '').match(/Agreement (\d+)/)?.[1] ?? null, downPayment: downPaymentDue(plan) } : null} />
               <PaymentSourcePicker accounts={bankAccounts} paymentMethod={payForm.paymentMethod}
                 value={payForm.bankAccountId} onChange={id => setPayForm(f => ({ ...f, bankAccountId: id }))}
                 card={newCard} onCardChange={setNewCard} />
@@ -1345,16 +1389,21 @@ export default function UtilityDetailPage() {
                     // one installment joins this month's payment.
                     const onPlan = active ? (installmentBilled ? Number(active.remainingBalance) : Math.min(Math.max(carried, 0), Number(active.remainingBalance))) : 0;
                     const offPlan = active && !installmentBilled ? carried - onPlan : carried;
+                    // A down payment still due is what the arrangement asks for first, not an installment.
+                    const downLeft = active ? downPaymentDue(active) : null;
+                    const planPart = downLeft ? Math.min(downLeft.amount, onPlan) : Math.min(Number(active?.monthlyAmount ?? 0), onPlan) + Number(active?.installmentFee ?? 0);
                     return (
                       <>
                         {offPlan > 0.01 && <span className="text-red-400">{fmtMoney(offPlan)} past due</span>}
                         {carried < -0.01 && <span className="text-emerald-400">{fmtMoney(-carried)} credit applied</span>}
                         {active && onPlan > 0.01 && (
                           <span className="text-amber-400 block">
-                            {fmtMoney(onPlan)} deferred on payment plan · {fmtMoney(Number(active.monthlyAmount))}/mo{Number(active.installmentFee ?? 0) > 0 ? ` + ${fmtMoney(Number(active.installmentFee))} fee` : ''}
-                            {installmentBilled
+                            {downLeft
+                              ? <>{fmtMoney(onPlan)} on payment plan · {fmtMoney(downLeft.amount)} down payment due {fmtDate(downLeft.due, 'MMM d')}, then {fmtMoney(Number(active.monthlyAmount))}/mo</>
+                              : <>{fmtMoney(onPlan)} deferred on payment plan · {fmtMoney(Number(active.monthlyAmount))}/mo{Number(active.installmentFee ?? 0) > 0 ? ` + ${fmtMoney(Number(active.installmentFee))} fee` : ''}</>}
+                            {installmentBilled && !downLeft
                               ? ' included in this bill'
-                              : ` · pay ${fmtMoney((latestAmt ?? 0) + Math.max(offPlan, 0) + Math.min(Number(active.monthlyAmount), onPlan) + Number(active.installmentFee ?? 0))} this month`}
+                              : ` · pay ${fmtMoney((installmentBilled ? 0 : (latestAmt ?? 0) + Math.max(offPlan, 0)) + planPart)} ${downLeft ? `by ${fmtDate(downLeft.due, 'MMM d')}` : 'this month'}`}
                           </span>
                         )}
                         {active && installmentBilled && latestTotalDue != null && (

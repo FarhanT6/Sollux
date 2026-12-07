@@ -1,4 +1,5 @@
 import { db } from '../config/db';
+import { downPaymentDue } from '../lib/planDownPayment';
 import { normaliseLabel, isFeeLikeCharge } from './chargeAnalytics';
 
 /**
@@ -36,7 +37,9 @@ export interface AccountPriority {
   /** Carried from earlier periods. */
   pastDue: number;
   /** An arrears arrangement on the account, when one is recorded. */
-  paymentPlan: { monthlyAmount: number; installmentFee: number; remainingBalance: number; endDate: string | null; description: string | null } | null;
+  paymentPlan: { monthlyAmount: number; installmentFee: number; remainingBalance: number; endDate: string | null; description: string | null;
+    /** The down payment still to pay and its due date (YYYY-MM-DD): what this month asks for instead of an installment. */
+    downPaymentDue: { amount: number; due: string } | null } | null;
   /** The balance the plan defers — owed, but not overdue. */
   onPlan: number;
   /** True when the bill itself charges the installment, so it is already inside currentCharges. */
@@ -161,7 +164,7 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
         orderBy: { paymentDate: 'desc' }, take: 24,
         select: { amount: true, paymentDate: true, statementId: true },
       },
-      paymentPlan: { select: { monthlyAmount: true, installmentFee: true, remainingBalance: true, endDate: true, description: true, status: true } },
+      paymentPlan: { select: { monthlyAmount: true, installmentFee: true, remainingBalance: true, endDate: true, description: true, status: true, downPayment: true, downPaymentDue: true, downPaymentPaidAt: true } },
     },
   });
 
@@ -216,8 +219,11 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
     // The plan's per-installment fee is paid each month with the
     // installment; it never comes off the balance.
     const planFee = plan && !installmentBilled && onPlan > 0 ? num(plan.installmentFee) : 0;
+    // A down payment still due is what the arrangement asks for first (no installment, no fee, until it is paid).
+    const down = plan ? downPaymentDue(plan) : null;
+    const planPart = down ? Math.min(down.amount, onPlan) : Math.min(num(plan?.monthlyAmount), onPlan) + planFee;
     const payThisMonth = latest.paidOverride === 'PAID' ? 0 : plan && !installmentBilled
-      ? Math.max(0, currentCharges + pastDueOffPlan + Math.min(num(plan.monthlyAmount), onPlan) + planFee - paidSince - statementPaid)
+      ? Math.max(0, currentCharges + pastDueOffPlan + planPart - paidSince - statementPaid)
       : balanceToCurrent;
     // Urgency is judged on what is actually late: the charge and any arrears
     // outside the plan.
@@ -345,7 +351,7 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
       balanceToCurrent,
       currentCharges,
       pastDue: pastDueOffPlan,
-      paymentPlan: plan ? { monthlyAmount: num(plan.monthlyAmount), installmentFee: num(plan.installmentFee), remainingBalance: num(plan.remainingBalance), endDate: plan.endDate?.toISOString() ?? null, description: plan.description } : null,
+      paymentPlan: plan ? { monthlyAmount: num(plan.monthlyAmount), installmentFee: num(plan.installmentFee), remainingBalance: num(plan.remainingBalance), endDate: plan.endDate?.toISOString() ?? null, description: plan.description, downPaymentDue: down } : null,
       onPlan,
       installmentBilled,
       totalAccountBalance: plan ? Math.round((balanceToCurrent + (installmentBilled ? onPlan : 0)) * 100) / 100 : null,

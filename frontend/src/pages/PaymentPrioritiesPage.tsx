@@ -116,7 +116,9 @@ export default function PaymentPrioritiesPage({ embedded }: { embedded?: boolean
                         <>
                           <p className="text-lg font-semibold text-white">{money(p.payThisMonth)}</p>
                           <p className="text-xs text-gray-500">pay this month</p>
-                          {p.installmentBilled
+                          {p.paymentPlan.downPaymentDue && !p.installmentBilled
+                            ? <p className="text-xs text-gray-600">{money(p.currentCharges)} this period + {money(p.paymentPlan.downPaymentDue.amount)} down payment due {fmtDate(p.paymentPlan.downPaymentDue.due, 'MMM d')}</p>
+                            : p.installmentBilled
                             ? <p className="text-xs text-gray-600">{money(p.currentCharges)} this period, instalment included</p>
                             : <p className="text-xs text-gray-600">{money(p.currentCharges)} this period + {money(Math.min(p.paymentPlan.monthlyAmount, p.onPlan))} instalment{p.paymentPlan.installmentFee > 0 ? ` + ${money(p.paymentPlan.installmentFee)} fee` : ''}</p>}
                           {p.pastDue < -0.005 && <p className="text-xs text-emerald-400">{money(-p.pastDue)} credit applied</p>}

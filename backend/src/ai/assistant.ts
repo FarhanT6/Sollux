@@ -132,7 +132,7 @@ export async function runReadTool(userId: string, name: string, input: any, toda
           id: true, providerName: true, category: true, serviceLabel: true, accountNumber: true, loginUrl: true, billingCadence: true, isActive: true, syncEnabled: true,
           hasTrueUp: true, trueUpDate: true, lastSyncedAt: true, lastSyncStatus: true, lastSyncError: true, escrowLoanId: true, notes: true,
           property: { select: { id: true, address: true, nickname: true } },
-          paymentPlan: { select: { status: true, totalAmount: true, remainingBalance: true, monthlyAmount: true, downPayment: true, startDate: true, installmentFee: true, description: true } },
+          paymentPlan: { select: { status: true, totalAmount: true, remainingBalance: true, monthlyAmount: true, downPayment: true, downPaymentDue: true, downPaymentPaidAt: true, startDate: true, installmentFee: true, description: true } },
           insurancePolicy: { select: { id: true, carrier: true, policyNumber: true, policyType: true, premiumAmount: true, premiumFrequency: true, termPremium: true, effectiveDate: true, expirationDate: true } },
         },
       });
