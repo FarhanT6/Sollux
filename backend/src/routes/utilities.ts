@@ -677,6 +677,8 @@ router.post('/:id/payment-plan', async (req, res, next) => {
       startDate:        new Date(body.startDate),
       description:      body.description,
       status:           remaining <= 0 ? 'COMPLETED' as const : 'ACTIVE' as const,
+      // Entered or edited: a plan in force (a cancelled one is reinstated from its card, not by editing).
+      cancelledAt: null, cancelledBy: null, cancelReason: null,
     };
     const plan = await db.paymentPlan.upsert({
       where: { utilityAccountId: req.params.id },
@@ -697,6 +699,20 @@ router.patch('/:id/payment-plan', async (req, res, next) => {
     if (!plan) return res.status(404).json({ error: 'No payment plan' });
 
     const { applyPayment, remainingBalance, status, monthlyAmount, installmentFee, description, downPaymentPaid } = req.body;
+
+    // Ended before it was paid off — the owner stopped it, or the provider cancelled it for missed installments: kept
+    // as history, and what it deferred is owed again (the account page and payment priorities read only an active
+    // plan). Reinstated: active again.
+    const cancel = z.object({ by: z.enum(['OWNER', 'PROVIDER']), reason: z.string().max(300).optional().nullable(), on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable() }).optional().parse(req.body?.cancel);
+    if (cancel || req.body?.reinstate === true) {
+      const updated = await db.paymentPlan.update({
+        where: { utilityAccountId: req.params.id },
+        data: cancel
+          ? { status: 'CANCELLED', cancelledAt: cancel.on ? new Date(`${cancel.on}T00:00:00.000Z`) : new Date(), cancelledBy: cancel.by, cancelReason: cancel.reason?.trim() || null }
+          : { status: Number(plan.remainingBalance) <= 0.005 ? 'COMPLETED' : 'ACTIVE', cancelledAt: null, cancelledBy: null, cancelReason: null },
+      });
+      return res.json(updated);
+    }
 
     let newRemaining = Number(plan.remainingBalance);
     // The down payment still due, marked paid by hand (a payment not logged here): off the plan from now.

@@ -7,6 +7,7 @@ import {
 import { PageHeader, StatCard, Skeleton, EmptyState, Pill, Modal, Field, Input } from '../components/ui';
 import { fmtDate } from '../lib/date';
 import PaymentsTabs from '../components/PaymentsTabs';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * What to pay first when everything cannot be paid at once.
@@ -42,6 +43,7 @@ export default function PaymentPrioritiesPage({ embedded }: { embedded?: boolean
     setLoading(false);
   }
   useEffect(() => { load(); }, []);
+  useDataRefresh(load);
 
   const owing = priorities.filter(p => p.balanceToCurrent > 0);
   const totalOwed = owing.reduce((s, p) => s + p.balanceToCurrent, 0);

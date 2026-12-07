@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { db } from '../config/db';
 import type { RentPaymentMethod } from '@prisma/client';
 import { monthRentDue } from '../lib/rentDue';
@@ -199,4 +200,28 @@ export async function repriceRentPayment(paymentId: string, next: {
     });
   }
   return split;
+}
+
+
+/**
+ * Delete a logged rent payment as if it had never been logged: back rent it paid down is owed again, a check still
+ * on its way into the bank is no longer pending, a credit's property expense goes with it, and a bank transfer or
+ * payment email it came from goes back to the review queue, unmatched (Unmatched, not Suggested: Sync now applies
+ * Suggested rows it is sure of, and would log a deleted duplicate straight back). DELETE /api/rent-payments/:id and
+ * an applied incoming payment's Undo both use it. False when the payment is not the owner's.
+ */
+export async function deleteRentPayment(userId: string, id: string): Promise<boolean> {
+  const existing = await db.rentPayment.findFirst({ where: { id, lease: { unit: { property: { userId } } } } });
+  if (!existing) return false;
+  await db.rentPayment.delete({ where: { id } });
+  const { dropFromPendingDeposit } = await import('./pendingMoney');
+  await dropFromPendingDeposit(userId, `r:${existing.id}`, Number(existing.amount)).catch(() => {});
+  if (existing.expenseId) await db.expense.deleteMany({ where: { id: existing.expenseId, userId } });
+  const restored = Number(existing.appliedToArrears) + Number(existing.settledRolledRent);
+  if (restored > 0) await db.lease.update({ where: { id: existing.leaseId }, data: { arrearsBalance: { increment: restored } } });
+  await db.incomingTransaction.updateMany({
+    where: { rentPaymentId: existing.id },
+    data: { status: 'UNMATCHED', matchedLeaseId: null, rentPaymentId: null, appliedRefsJson: Prisma.DbNull },
+  });
+  return true;
 }

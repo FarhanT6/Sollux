@@ -3,7 +3,7 @@ import NeedsYou from '../components/NeedsYou';
 import { SetupNudge } from '../components/SetupChecklist';
 import { markLoad } from '../lib/loadTiming';
 import { monthRentDue } from '../lib/rentDue';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { CategoryGlyph } from '../ios';
 import { Link } from 'react-router-dom';
 import { useUser } from '@clerk/clerk-react';
@@ -17,6 +17,7 @@ import AddPropertyModal from '../components/property/AddPropertyModal';
 import { fmtDate, todayISO } from '../lib/date';
 import { rentDueState, dueLabel, DUE_ORDER } from '../lib/rentDueState';
 import AskSollux from '../components/AskSollux';
+import { useDataRefresh } from '../lib/dataChanged';
 
 
 export default function DashboardPage() {
@@ -41,7 +42,7 @@ export default function DashboardPage() {
   const [loadingActivity, setLoadingActivity] = useState(true);
   const [loadingInsights, setLoadingInsights] = useState(true);
   const [loadingRent, setLoadingRent] = useState(true);
-  useEffect(() => {
+  const loadAll = useCallback(() => {
     getDashboardSummary().then(s => { setSummary(s); markLoad('shown'); }).catch(() => {}).finally(() => setLoading(false));
     getRecentActivity().then(setActivity).catch(() => {}).finally(() => setLoadingActivity(false));
     getInsights({ unread: true, limit: 4 }).then(i => setInsights(i.slice(0, 4))).catch(() => {}).finally(() => setLoadingInsights(false));
@@ -56,6 +57,9 @@ export default function DashboardPage() {
       setManualAccounts((ba as any[]).filter((ac: any) => !ac.plaidAccountId && !plaidIds.has(ac.id)));
     });
   }, []);
+  useEffect(() => { loadAll(); }, [loadAll]);
+  // A payment logged, a bill marked paid, in another part of the app or another tab: the Overview follows.
+  useDataRefresh(loadAll);
 
   return (
     <div>

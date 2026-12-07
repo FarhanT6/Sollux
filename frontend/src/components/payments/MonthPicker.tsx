@@ -23,12 +23,15 @@ export function monthsAround(center: string, ahead = 2, back = 12): string[] {
   return out;
 }
 
-/** What a month says beside its name: paid, partly paid, owed, or nothing due. */
-export function monthStatus(f: MonthFacts | null | undefined): string {
+/**
+ * What a month says beside its name: paid, what is still owed on it, not due yet, or nothing due. What is owed is
+ * said alone — "$300.00 owed", not "$300.00 of $1,500.00 left", which read as if the $1,500 were left.
+ */
+export function monthStatus(f: MonthFacts | null | undefined, ahead = false): string {
   if (!f) return '';
   if (f.due <= 0.005) return ' · nothing due';
   if (f.owed <= 0.005) return ' · paid';
-  if (f.owed < f.due - 0.005) return ` · ${fmtMoney(f.owed)} of ${fmtMoney(f.due)} left`;
+  if (ahead && f.owed >= f.due - 0.005) return ' · not due yet';
   return ` · ${fmtMoney(f.owed)} owed`;
 }
 
@@ -41,7 +44,7 @@ export default function MonthPicker({ months, value, onChange, facts, thisMonth,
   return (
     <select className={className} value={value} onChange={e => onChange(e.target.value)} disabled={disabled}>
       {list.map(m => (
-        <option key={m} value={m}>{monthLabel(m)}{m === thisMonth ? ' (this month)' : ''}{monthStatus(facts?.(m))}</option>
+        <option key={m} value={m}>{monthLabel(m)}{m === thisMonth ? ' (this month)' : ''}{monthStatus(facts?.(m), !!thisMonth && m > thisMonth)}</option>
       ))}
     </select>
   );

@@ -41,6 +41,7 @@ import { toast } from '../lib/toast';
 import UtilityAccountScreen from './phone/UtilityAccountScreen';
 import { EditUtilityModal } from './PropertyDetailPage';
 import { openFetched } from '../lib/native';
+import { useDataRefresh } from '../lib/dataChanged';
 
 // The name a bill goes by everywhere on this page: the period it covers, not
 // the month it was issued in. Insurance and haulers bill in advance, so two
@@ -578,11 +579,38 @@ function EscrowFunding({ account, policy, onAccountChange }: {
 }
 
 // ── Payment Plan Card ─────────────────────────────────────────────────────────
+/**
+ * An arrangement whose installment the bills carried, and whose newest bill carries none: perhaps the provider
+ * cancelled it (missed installments) — the date of that bill, for the card to ask. Null otherwise.
+ */
+function planDroppedOn(plan: any, statements: any[]): string | null {
+  if (!plan || plan.status !== 'ACTIVE') return null;
+  const since = String(plan.startDate ?? '').slice(0, 10);
+  const after = statements.filter(s => !s.isScheduled && !s.isDownPayment && String(s.statementDate ?? '').slice(0, 10) >= since)
+    .sort((a, b) => String(b.statementDate).localeCompare(String(a.statementDate)));
+  if (after.length < 2) return null;
+  const [latest, ...before] = after;
+  return Number(latest.paymentPlanAmount ?? 0) <= 0 && before.some(s => Number(s.paymentPlanAmount ?? 0) > 0) ? String(latest.statementDate) : null;
+}
+
 function PaymentPlanCard({
-  plan, accountId, onUpdate, onDelete,
-}: { plan: any; accountId: string; onUpdate: (p: any) => void; onDelete: () => void }) {
+  plan, accountId, onUpdate, onDelete, provider, droppedOn,
+}: { plan: any; accountId: string; onUpdate: (p: any) => void; onDelete: () => void; provider?: string; droppedOn?: string | null }) {
+  // Ended before it was paid off: who ended it, when, and why.
   const [applying, setApplying] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
+  const [ending, setEnding] = useState<{ by: 'OWNER' | 'PROVIDER'; on: string; reason: string } | null>(null);
+  const isCancelled = plan.status === 'CANCELLED';
+  async function saveCancel() {
+    if (!ending) return;
+    setApplying(true);
+    try { onUpdate(await updatePaymentPlan(accountId, { cancel: { by: ending.by, on: ending.on, reason: ending.reason || null } })); setEnding(null); }
+    finally { setApplying(false); }
+  }
+  async function reinstate() {
+    setApplying(true);
+    try { onUpdate(await updatePaymentPlan(accountId, { reinstate: true })); } finally { setApplying(false); }
+  }
 
   const total = Number(plan.totalAmount);
   const remaining = Number(plan.remainingBalance);
@@ -595,7 +623,7 @@ function PaymentPlanCard({
   const pct = total > 0 ? Math.min(100, (paid / total) * 100) : 0;
   // Installments left: what remains less a down payment still due (paid on its own, not in installments).
   const monthsLeft = monthly > 0 ? Math.ceil(Math.max(0, remaining - (downPaymentDue(plan)?.amount ?? 0)) / monthly) : null;
-  const isCompleted = plan.status === 'COMPLETED' || remaining <= 0;
+  const isCompleted = !isCancelled && (plan.status === 'COMPLETED' || remaining <= 0);
 
   async function handleApplyPayment() {
     setApplying(true);
@@ -623,17 +651,59 @@ function PaymentPlanCard({
           <div>
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold text-white">Payment plan</span>
-              {isCompleted
+              {isCancelled
+                ? <Pill color="red">Cancelled</Pill>
+                : isCompleted
                 ? <Pill color="green">Completed</Pill>
                 : <Pill color="amber">Active</Pill>}
             </div>
             {plan.description && <p className="text-xs text-gray-500 mt-0.5">{plan.description}</p>}
           </div>
           <div className="flex gap-2">
-            <button onClick={() => setShowEdit(true)} className="text-xs text-gray-500 hover:text-white px-2 py-1 rounded" style={{ background: 'rgba(255,255,255,0.06)' }}>Edit</button>
-            <button onClick={handleDelete} className="text-xs text-red-400 hover:text-red-300 px-2 py-1 rounded" style={{ background: 'rgba(255,0,0,0.08)' }}>Remove</button>
+            {isCancelled
+              ? <button onClick={() => void reinstate()} disabled={applying} className="text-xs text-gray-400 hover:text-white px-2 py-1 rounded" style={{ background: 'rgba(255,255,255,0.06)' }} title="The arrangement is back in force">Reinstate</button>
+              : <button onClick={() => setShowEdit(true)} className="text-xs text-gray-500 hover:text-white px-2 py-1 rounded" style={{ background: 'rgba(255,255,255,0.06)' }}>Edit</button>}
+            {!isCancelled && !isCompleted && (
+              <button onClick={() => setEnding(e => (e ? null : { by: 'PROVIDER', on: todayISO(), reason: '' }))} className="text-xs text-gray-400 hover:text-white px-2 py-1 rounded" style={{ background: 'rgba(255,255,255,0.06)' }}
+                title="You stopped it, or the provider cancelled it (missed installments): what it deferred is due again, and the plan is kept as history">Cancelled…</button>
+            )}
+            <button onClick={handleDelete} className="text-xs text-red-400 hover:text-red-300 px-2 py-1 rounded" style={{ background: 'rgba(255,0,0,0.08)' }} title="Delete it as if it never existed (Cancelled… keeps it as history)">Remove</button>
           </div>
         </div>
+
+        {/* Ended before it was paid off: when, by whom, and that what it deferred is owed again. */}
+        {isCancelled && (
+          <p className="text-xs text-red-300 mb-3">
+            {plan.cancelledBy === 'OWNER' ? 'You stopped it' : `${provider || 'The provider'} cancelled it`}{plan.cancelledAt ? ` ${fmtDate(plan.cancelledAt, 'MMM d, yyyy')}` : ''}{plan.cancelReason ? ` — ${plan.cancelReason}` : ''}.
+            {' '}The {fmtMoney(remaining)} it still deferred is due again with the bills, as past due.
+          </p>
+        )}
+        {ending && (
+          <div className="rounded-lg p-3 mb-3 space-y-2 text-xs" style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
+            <p className="text-gray-300">How did it end?</p>
+            <div className="flex flex-wrap gap-3">
+              <label className="flex items-center gap-1.5 text-gray-300"><input type="radio" className="accent-amber-500" checked={ending.by === 'PROVIDER'} onChange={() => setEnding({ ...ending, by: 'PROVIDER' })} />{provider || 'The provider'} cancelled it (missed installments)</label>
+              <label className="flex items-center gap-1.5 text-gray-300"><input type="radio" className="accent-amber-500" checked={ending.by === 'OWNER'} onChange={() => setEnding({ ...ending, by: 'OWNER' })} />I stopped it</label>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input type="date" value={ending.on} onChange={e => setEnding({ ...ending, on: e.target.value })} className="rounded-lg px-2 py-1.5 text-xs text-white bg-black/30 border border-white/10" />
+              <input value={ending.reason} onChange={e => setEnding({ ...ending, reason: e.target.value })} placeholder={ending.by === 'PROVIDER' ? 'e.g. missed the Oct and Nov installments' : 'Why (optional)'}
+                className="flex-1 min-w-[12rem] rounded-lg px-2 py-1.5 text-xs text-white bg-black/30 border border-white/10" />
+            </div>
+            <p className="text-gray-500">The {fmtMoney(remaining)} it still deferred becomes due again with the bills (shown as past due), and the plan stays here as history.</p>
+            <div className="flex gap-2">
+              <button onClick={() => void saveCancel()} disabled={applying || !ending.on} className="px-3 py-1.5 rounded-lg font-medium text-black bg-amber-500 disabled:opacity-50">{applying ? 'Saving…' : 'Mark cancelled'}</button>
+              <button onClick={() => setEnding(null)} className="px-3 py-1.5 rounded-lg text-gray-400 hover:text-white" style={{ background: 'rgba(255,255,255,0.06)' }}>Cancel</button>
+            </div>
+          </div>
+        )}
+        {/* The bills carried its installment, and the newest one carries none: the provider may have cancelled it. */}
+        {!isCancelled && !ending && droppedOn && (
+          <p className="text-xs text-amber-400 mb-3">
+            The newest bill ({fmtDate(droppedOn, 'MMM d')}) charges no arrangement installment. If {provider || 'the provider'} cancelled the plan,{' '}
+            <button onClick={() => setEnding({ by: 'PROVIDER', on: String(droppedOn).slice(0, 10), reason: '' })} className="underline hover:text-amber-300">mark it cancelled</button>.
+          </p>
+        )}
 
         {/* Progress bar */}
         <div className="mb-3">
@@ -652,7 +722,7 @@ function PaymentPlanCard({
         </div>
 
         {/* The down payment: due by its date (what the arrangement asks for first), or when it was paid. */}
-        {down > 0 && plan.downPaymentDue && (
+        {down > 0 && plan.downPaymentDue && !isCancelled && (
           <p className={`text-xs mb-2 ${downLeft ? (downLate ? 'text-red-400' : 'text-amber-400') : 'text-emerald-400'}`}>
             {downLeft
               ? <>{fmtMoney(down)} down payment {downLate ? 'was due' : 'due'} {fmtDate(downLeft.due, 'MMM d, yyyy')}{downLate ? ' — not logged as paid' : ''} · installments start after it. Log it as a payment when you pay it.</>
@@ -669,7 +739,7 @@ function PaymentPlanCard({
               <span className="text-gray-500"> + {fmtMoney(Number(plan.installmentFee))} fee = <span className="text-gray-300">{fmtMoney(monthly + Number(plan.installmentFee))}/mo</span></span>
             )}
           </div>
-          {monthsLeft != null && !isCompleted && (
+          {monthsLeft != null && !isCompleted && !isCancelled && (
             <div>
               <span className="text-gray-500">Est. payoff: </span>
               <span className="text-white font-medium">~{monthsLeft} month{monthsLeft !== 1 ? 's' : ''}</span>
@@ -684,7 +754,7 @@ function PaymentPlanCard({
         </div>
 
         {/* Apply installment button */}
-        {!isCompleted && (
+        {!isCompleted && !isCancelled && (
           <div className="mt-3 pt-3 border-t border-white/5 flex items-center justify-between">
             <p className="text-xs text-gray-500">
               {downLeft ? `Mark the ${fmtMoney(downLeft.amount)} down payment as paid` : `Mark this month's installment (${fmtMoney(monthly)}) as paid`}
@@ -767,6 +837,8 @@ export default function UtilityDetailPage() {
     ]).catch(setLoadError).finally(() => setLoading(false));
   }, [accountId]);
   useEffect(() => { loadAccount(); }, [loadAccount]);
+  // Changed elsewhere (another tab, the plan card, a payment applied from Incoming): reloaded in place.
+  useDataRefresh(() => reloadAccount().catch(() => {}));
 
   function resetPayForm() {
     setFeeRows([]);
@@ -1591,7 +1663,7 @@ export default function UtilityDetailPage() {
             <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account}
               onAccountChange={patch => setAccount((prev: any) => prev ? { ...prev, ...patch } : prev)} />
           )}
-          {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} />}
+          {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} droppedOn={planDroppedOn(plan, statements)} />}
         </div>
       ) : null}
       addPlan={() => setShowPlanModal(true)} addLoan={() => setShowLoanModal(true)} hasPlan={!!plan} hasLoan={!!loan}
@@ -1888,7 +1960,7 @@ export default function UtilityDetailPage() {
                   // The bill whose balance became the payment arrangement was
                   // not paid: it was rolled into the plan (SDG&E's Sep total
                   // is the agreement's original amount). Said so, not "Paid".
-                  const intoPlan = !!plan && plan.startDate && Math.abs(Number(openBalanceOf(s) ?? 0) - Number(plan.totalAmount)) < 0.01
+                  const intoPlan = !!plan && plan.status !== 'CANCELLED' && plan.startDate && Math.abs(Number(openBalanceOf(s) ?? 0) - Number(plan.totalAmount)) < 0.01
                     && Math.abs(new Date(plan.startDate).getTime() - new Date(s.statementDate).getTime()) < 45 * 864e5;
                   const { color: sc, label: sl } = intoPlan ? { color: 'blue' as any, label: 'In arrangement' } : base;
                   // Everything from the dedicated, editable columns — no
@@ -2420,7 +2492,7 @@ export default function UtilityDetailPage() {
               <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account}
                 onAccountChange={patch => setAccount((prev: any) => prev ? { ...prev, ...patch } : prev)} />
             )}
-            {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} />}
+            {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} droppedOn={planDroppedOn(plan, statements)} />}
           </div>
         )}
       </div>

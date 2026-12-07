@@ -11,6 +11,7 @@
  *     or utilities — so the payment waits in Incoming with the reason.
  * More than a whole extra month is never guessed at: it waits too.
  */
+import { Prisma } from '@prisma/client';
 import { db } from '../config/db';
 import { recordRentPayment, chargesFor, creditedTo } from './rentPaymentService';
 import { rentMonthFor } from './p2pPaymentEmails';
@@ -103,27 +104,32 @@ export async function logIncomingRent(t: IncomingToLog): Promise<{ applied: bool
   const common = { leaseId: t.leaseId, paidDate: t.date, method: t.method as any, bankAccountId: t.bankAccountId ?? undefined };
   let first: { id: string } | null = null;
   let note: string | null = null;
+  // What this records, kept on the transaction so its Undo removes exactly that (undoIncoming).
+  const refs: AppliedRefs = { rent: [], utilities: [], deposits: [] };
 
   if (!choice || choice === 'arrears') {
     // One payment for the month; past what it owes it pays down back rent (splitPayment).
     first = await recordRentPayment({ ...common, periodDate: period, amount: t.amount, notes: t.notes, ...(t.forMonth || choice ? { applyTo: 'CURRENT' as const } : {}) });
+    refs.rent.push(first.id);
     if (choice === 'arrears') note = `${usd(plan.extra)} over ${monthName(plan.month)}'s rent went to back rent.`;
   } else {
-    if (plan.due > 0.005) first = await recordRentPayment({ ...common, periodDate: period, amount: plan.due, notes: t.notes, applyTo: 'CURRENT' });
+    if (plan.due > 0.005) { first = await recordRentPayment({ ...common, periodDate: period, amount: plan.due, notes: t.notes, applyTo: 'CURRENT' }); refs.rent.push(first.id); }
     if (choice === 'next') {
       const nextP = await recordRentPayment({ ...common, periodDate: addMonth(period), amount: plan.extra, applyTo: 'CURRENT', notes: `${t.notes} · paid ahead: ${usd(plan.extra)} over ${monthName(plan.month)}'s rent` });
+      refs.rent.push(nextP.id);
       first ??= nextP;
       note = `${usd(plan.extra)} over ${monthName(plan.month)}'s rent was applied to ${monthName(plan.nextMonth)}'s rent.`;
     } else {
-      await recordReimbursementPayment(t.leaseId, t.userId, {
+      const util = await recordReimbursementPayment(t.leaseId, t.userId, {
         amount: plan.extra, paidDate: t.date.toISOString().slice(0, 10), method: t.method, bankAccountId: t.bankAccountId ?? null,
         notes: `${t.notes} · ${usd(plan.extra)} over ${monthName(plan.month)}'s rent`, allocations: [], invoiceId: plan.openInvoiceId,
       });
+      refs.utilities.push(util.id);
       note = `${usd(plan.extra)} over ${monthName(plan.month)}'s rent went to utilities.`;
     }
   }
 
-  await db.incomingTransaction.update({ where: { id: t.txId }, data: { status: 'APPLIED', matchedLeaseId: t.leaseId, rentPaymentId: first?.id ?? null, reviewNote: note } });
+  await db.incomingTransaction.update({ where: { id: t.txId }, data: { status: 'APPLIED', matchedLeaseId: t.leaseId, rentPaymentId: first?.id ?? null, reviewNote: note, appliedRefsJson: refs as unknown as Prisma.InputJsonValue } });
 
   // Extra logged on its own: say so where the owner looks.
   // Utilities from a tenant who always pays them with the rent is no news.
@@ -203,11 +209,12 @@ export async function logIncomingUtilities(t: Omit<IncomingToLog, 'forMonth' | '
     const inv = await utilityInvoiceFor(t.leaseId, t.userId, t.amount);
     if (inv) { invoiceId = inv.invoiceId; label = inv.label; exact = inv.exact; }
   }
+  let util: { id: string };
   if (invoiceId) {
     const { payInvoice } = await import('./reimbursement');
-    await payInvoice(invoiceId, t.userId, { amount: t.amount, paidAt: t.date.toISOString().slice(0, 10), method: t.method, bankAccountId: t.bankAccountId ?? null, notes: t.notes });
+    util = await payInvoice(invoiceId, t.userId, { amount: t.amount, paidAt: t.date.toISOString().slice(0, 10), method: t.method, bankAccountId: t.bankAccountId ?? null, notes: t.notes });
   } else {
-    await recordReimbursementPayment(t.leaseId, t.userId, {
+    util = await recordReimbursementPayment(t.leaseId, t.userId, {
       amount: t.amount, paidDate: t.date.toISOString().slice(0, 10), method: t.method, bankAccountId: t.bankAccountId ?? null,
       notes: t.notes, allocations: [], invoiceId: null,
     });
@@ -215,7 +222,8 @@ export async function logIncomingUtilities(t: Omit<IncomingToLog, 'forMonth' | '
   const note = invoiceId
     ? `Applied to utilities — the ${label} invoice${replaced > 0.005 ? `, in place of the ${usd(replaced)} logged on it before` : exact ? ' (paid in full)' : ''}.`
     : 'Applied to utilities (no invoice: recorded on the lease\'s utility payments).';
-  await db.incomingTransaction.update({ where: { id: t.txId }, data: { status: 'APPLIED', matchedLeaseId: t.leaseId, rentPaymentId: null, reviewNote: note } });
+  const refs: AppliedRefs = { rent: [], utilities: [util.id], deposits: [] };
+  await db.incomingTransaction.update({ where: { id: t.txId }, data: { status: 'APPLIED', matchedLeaseId: t.leaseId, rentPaymentId: null, reviewNote: note, appliedRefsJson: refs as unknown as Prisma.InputJsonValue } });
   return { note };
 }
 
@@ -304,7 +312,7 @@ export async function depositHint(leaseId: string, userId: string, amount: numbe
 export async function logIncomingDeposit(t: Omit<IncomingToLog, 'choice'>, depositAmount: number | null): Promise<{ note: string }> {
   const deposit = r2(Math.min(t.amount, depositAmount != null && depositAmount > 0 ? depositAmount : t.amount));
   const rent = r2(t.amount - deposit);
-  await db.leaseDeposit.create({
+  const dep = await db.leaseDeposit.create({
     data: { leaseId: t.leaseId, amount: deposit, paidDate: t.date, method: t.method as any, bankAccountId: t.bankAccountId ?? null, notes: `${t.notes} · security deposit` },
   });
   let rentPaymentId: string | null = null, month = '';
@@ -315,6 +323,48 @@ export async function logIncomingDeposit(t: Omit<IncomingToLog, 'choice'>, depos
     rentPaymentId = p.id;
   }
   const note = rent > 0.005 ? `${usd(deposit)} security deposit · ${usd(rent)} rent for ${monthName(month)}.` : `${usd(deposit)} security deposit.`;
-  await db.incomingTransaction.update({ where: { id: t.txId }, data: { status: 'APPLIED', matchedLeaseId: t.leaseId, rentPaymentId, reviewNote: note } });
+  const refs: AppliedRefs = { rent: rentPaymentId ? [rentPaymentId] : [], utilities: [], deposits: [dep.id] };
+  await db.incomingTransaction.update({ where: { id: t.txId }, data: { status: 'APPLIED', matchedLeaseId: t.leaseId, rentPaymentId, reviewNote: note, appliedRefsJson: refs as unknown as Prisma.InputJsonValue } });
   return { note };
+}
+
+/** What applying an incoming payment recorded (incoming_transactions.appliedRefsJson). */
+export interface AppliedRefs { rent: string[]; utilities: string[]; deposits: string[] }
+
+/** Notes Sollux writes on what it logs from a transfer (routes/transactions.ts txInput, the bank feed, payment emails). */
+const LOGGED_FROM = /^(Matched from|Auto-logged|Logged from)\b/;
+
+/**
+ * Undo an applied incoming payment — applied to the wrong tenant, or not rent at all: everything it recorded is
+ * removed as if never logged (rent through deleteRentPayment, so back rent it paid is owed again; utility payments
+ * come off their invoices; a deposit part goes), and the transfer goes back to the list, unmatched, to be applied to
+ * the right tenant. A rent payment the owner had logged by hand, which the transfer was only linked to, is kept and
+ * unlinked. Applied before what it recorded was kept: the payment it names, and one paid ahead with it, by their notes.
+ * The tenant it was applied to (null when nothing was applied).
+ */
+export async function undoIncoming(userId: string, txId: string): Promise<{ leaseId: string | null; removed: number; kept: number } | null> {
+  const tx = await db.incomingTransaction.findFirst({ where: { id: txId, userId } });
+  if (!tx) return null;
+  if (tx.status !== 'APPLIED') return { leaseId: null, removed: 0, kept: 0 };
+  const { deleteRentPayment } = await import('./rentPaymentService');
+  const { deleteReimbursementPayment } = await import('./reimbursement');
+  let refs = tx.appliedRefsJson as AppliedRefs | null;
+  let kept = 0;
+  if (!refs) {
+    refs = { rent: [], utilities: [], deposits: [] };
+    const first = tx.rentPaymentId ? await db.rentPayment.findUnique({ where: { id: tx.rentPaymentId }, select: { id: true, leaseId: true, paidDate: true, notes: true } }) : null;
+    if (first && LOGGED_FROM.test(first.notes ?? '')) {
+      refs.rent.push(first.id);
+      // Paid ahead with it: logged at the same time, its notes the first one's and more.
+      const ahead = await db.rentPayment.findMany({ where: { leaseId: first.leaseId, paidDate: first.paidDate, id: { not: first.id }, notes: { startsWith: `${first.notes} · paid ahead` } }, select: { id: true } });
+      refs.rent.push(...ahead.map(a => a.id));
+    } else if (first) kept++;
+  }
+  let removed = 0;
+  for (const id of refs.rent) if (await deleteRentPayment(userId, id)) removed++;
+  for (const id of refs.utilities) { try { await deleteReimbursementPayment(id, userId); removed++; } catch { /* already gone */ } }
+  if (refs.deposits.length) removed += (await db.leaseDeposit.deleteMany({ where: { id: { in: refs.deposits }, lease: { unit: { property: { userId } } } } })).count;
+  await db.aIInsight.deleteMany({ where: { dedupeKey: `overpayment:${tx.id}` } }).catch(() => {});
+  await db.incomingTransaction.update({ where: { id: tx.id }, data: { status: 'UNMATCHED', matchedLeaseId: null, rentPaymentId: null, reviewNote: null, appliedRefsJson: Prisma.DbNull } });
+  return { leaseId: tx.matchedLeaseId, removed, kept };
 }

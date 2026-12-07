@@ -6,6 +6,7 @@ import { EXPENSE_CATEGORY_LABELS } from '../types';
 import { fmtMoney } from '../lib/money';
 import { fmtDate, todayISO } from '../lib/date';
 import { describeApiError } from '../lib/apiError';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Costs: what each property cost, every dollar under one type — utilities,
@@ -65,6 +66,7 @@ export default function CostsPage() {
     catch (e) { setError(describeApiError(e, 'Could not load the costs.')); }
   }, [period, pid]);
   useEffect(() => { void load(); }, [load]);
+  useDataRefresh(load);
 
   const names = useMemo(() => new Map((data?.properties ?? []).map(p => [p.id, p.name])), [data]);
   const val = (l: CostLine, m: string) => l.months[m]?.[measure] ?? 0;

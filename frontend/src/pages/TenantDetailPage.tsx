@@ -19,6 +19,7 @@ import LeaseSummary from '../components/tenant/LeaseSummary';
 import { usePhone, Screen, Section, Row, Sheet, Field, BarButton, Icon } from '../ios';
 import { openUrl } from '../lib/native';
 import { openFetched } from '../lib/native';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const money = (n?: number | string | null) =>
   n == null ? '—' : Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -78,6 +79,8 @@ export default function TenantDetailPage({ tenantId, onClose }: { tenantId?: str
   }
 
   useEffect(load, [id]);
+  // Changed elsewhere: the tenant's figures follow (the contact form being typed in is left alone).
+  useDataRefresh(() => { if (id) getTenant(id).then(t => setTenant(t as FullTenant)).catch(() => {}); });
 
   // For each lease, load property maintenance/improvements whose window overlaps the lease period.
   useEffect(() => {

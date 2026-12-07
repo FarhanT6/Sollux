@@ -7,7 +7,7 @@ import { todayISO, thisMonthISO } from '../../lib/date';
 import { fmtMoney } from '../../lib/money';
 import { bankAccountLabel } from '../../lib/bankAccountLabel';
 import { describeApiError } from '../../lib/apiError';
-import { monthRentDue } from '../../lib/rentDue';
+import { owedByMonth } from '../../lib/rentMonths';
 
 /**
  * Logging a rent payment, the same form wherever it is opened (rent roll,
@@ -36,28 +36,6 @@ const monthLabel = (ym: string) => {
   const [y, m] = ym.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 };
-/** The rent in effect in a month: the last change on or before it, else the rent before the first change, else today's (backend lib/rentCatchUp.ts rentInMonth). */
-function rentInMonth(lease: Lease, month: string): number {
-  const changes = [...(lease.rentChanges ?? [])].sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate));
-  const before = changes.filter(c => c.effectiveDate.slice(0, 7) <= month);
-  if (before.length) return Number(before[before.length - 1].newAmount);
-  if (changes.length && changes[0].previousAmount != null) return Number(changes[0].previousAmount);
-  return Number(lease.rentAmount);
-}
-
-/** Each month's rent, and what is still owed on it: less what is logged toward it (back rent paid with it left out). */
-function owedByMonth(lease: Lease, months: string[]): Map<string, { rent: number; owed: number }> {
-  const logged = new Map<string, number>();
-  for (const p of lease.rentPayments ?? []) {
-    const m = p.periodDate.slice(0, 7);
-    logged.set(m, (logged.get(m) ?? 0) + Number(p.amount) - Number(p.appliedToArrears || 0));
-  }
-  return new Map(months.map(m => {
-    const rent = monthRentDue({ ...lease, rentAmount: rentInMonth(lease, m) }, m);
-    return [m, { rent, owed: Math.max(0, Math.round((rent - (logged.get(m) ?? 0)) * 100) / 100) }];
-  }));
-}
-
 const monthOptions = (center: string) => monthsAround(center);
 
 export default function LogRentPaymentModal({ target, period, method: initialMethod, onClose, onSaved }: {
@@ -114,8 +92,8 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
   const [owed, setOwed] = useState<Map<string, { rent: number; owed: number }> | null>(null);
   const typed = useRef(false);
   useEffect(() => {
-    getLease(target.leaseId).then(l => setOwed(owedByMonth(l, months))).catch(() => setOwed(new Map()));
-  }, [target.leaseId, months]);
+    getLease(target.leaseId).then(l => setOwed(owedByMonth({ ...l, arrearsBalance: target.arrears }, months, thisMonth))).catch(() => setOwed(new Map()));
+  }, [target.leaseId, months, thisMonth, target.arrears]);
   const monthFacts = (m: string): { rent: number; owed: number } | null =>
     m === thisMonth && target.remainingThisMonth != null ? { rent: target.rent, owed: target.remainingThisMonth } : owed?.get(m) ?? null;
   const owedFor = (m: string) => monthFacts(m)?.owed ?? null;
@@ -128,7 +106,8 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
   }, [owed]);
   const pickMonth = (m: string) => {
     setForMonth(m);
-    if (kind === 'rent' && !allToArrears) setAmount(String(rentFor(m)));
+    // The amount follows the month picked — unless the owner typed one: picking November after typing $300 kept $300.
+    if (kind === 'rent' && !allToArrears && !typed.current) setAmount(String(rentFor(m)));
     else if (kind === 'deposit') setAmount(String(rentFor(m) + (parseFloat(deposit) || 0)));
     else if (kind === 'both' && !utilTyped.current) splitBoth(parseFloat(amount), m);
   };
@@ -143,7 +122,7 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
     if (!f) return null;
     if (f.rent <= 0.005) return `The lease had not started in ${monthLabel(forMonth)}.`;
     if (f.owed <= 0.005) return `${monthLabel(forMonth)} is already paid in full.`;
-    return f.owed < f.rent - 0.005 ? `${fmtMoney(f.rent - f.owed)} already logged for ${monthLabel(forMonth)}; ${fmtMoney(f.owed)} still owed.` : null;
+    return f.owed < f.rent - 0.005 ? `${fmtMoney(f.owed)} still owed for ${monthLabel(forMonth)}.` : null;
   })();
   const amt = parseFloat(amount);
   const extra = (kind === 'rent' || kind === 'credit') && !allToArrears && !recordOnly && amt > target.rent ? amt - target.rent : 0;

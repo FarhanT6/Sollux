@@ -5,6 +5,7 @@ import type { Property } from '../../types';
 import { accountStatus } from '../../lib/accountStatus';
 import { fmtMoney } from '../../lib/money';
 import AddPropertyModal from '../../components/property/AddPropertyModal';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 type Filter = 'all' | 'open' | 'late';
 const TONE: Record<string, string> = { green: 'ios-green', red: 'ios-red', amber: 'ios-tint', blue: '', gray: 'ios-muted' };
@@ -22,6 +23,7 @@ export default function UtilitiesScreen() {
 
   const load = useCallback(() => getProperties().then(setProperties).catch(() => setProperties([])), []);
   useEffect(() => { void load(); }, [load]);
+  useDataRefresh(load);
 
   const groups = useMemo(() => {
     const needle = q.trim().toLowerCase();

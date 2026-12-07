@@ -20,6 +20,7 @@ import AddUtilityModal from '../components/utility/AddUtilityModal';
 import StatementAuditDialog from '../components/utility/StatementAuditDialog';
 import { setUtilitiesPersonal } from '../api/client';
 import { openFetched } from '../lib/native';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const OTHER_LOANS = 'other-loans';
 
@@ -118,6 +119,7 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
     } catch (e) { setError(describeApiError(e, 'Could not load the bills.')); }
   }, [year]);
   useEffect(() => { void load(); }, [load]);
+  useDataRefresh(load);
 
   // Where the table is wider than the screen (a phone), open each property on this month, not January.
   useEffect(() => {

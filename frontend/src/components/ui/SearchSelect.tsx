@@ -4,8 +4,8 @@ export interface SearchOption { value: string; label: string }
 
 /**
  * A select you can type into: the list narrows to the options whose label
- * holds every word typed ("troy ramona" finds "Troy Arbar … — 2453 Ramona
- * Dr"). Arrow keys and Enter pick; Escape closes and keeps the choice.
+ * holds every word typed ("casey elm" finds "Casey Example … — 1200 Elm Grove
+ * Ln"). Arrow keys and Enter pick; Escape closes and keeps the choice.
  */
 export default function SearchSelect({ value, options, onChange, placeholder = 'Type to search…', emptyLabel, className }: {
   value: string;

@@ -3,6 +3,7 @@ import { getFinanceOverview, type FinanceOverview, type OverviewMonth, type Cost
 import { fmtMoney } from '../lib/money';
 import { todayISO } from '../lib/date';
 import { describeApiError } from '../lib/apiError';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Finances → Overview: what replaced the P&L, cash flow and budget pages.
@@ -79,6 +80,7 @@ export default function FinanceOverviewPage() {
     catch (e) { setError(describeApiError(e, 'Could not load the overview.')); }
   }, [year]);
   useEffect(() => { setData(null); void load(); }, [load]);
+  useDataRefresh(load);
 
   const thisMonth = todayISO().slice(0, 7);
   const shown = useMemo(() => (data?.properties ?? []).filter(p => pid === 'all' || p.id === pid), [data, pid]);
