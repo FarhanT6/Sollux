@@ -3,6 +3,7 @@ import NeedsYou from '../components/NeedsYou';
 import { SetupNudge } from '../components/SetupChecklist';
 import { markLoad } from '../lib/loadTiming';
 import { monthRentDue } from '../lib/rentDue';
+import { rentByDueDate, ordinalDay, pctOf } from '../lib/rentCollected';
 import { useEffect, useState, useCallback } from 'react';
 import { CategoryGlyph } from '../ios';
 import { Link } from 'react-router-dom';
@@ -394,6 +395,8 @@ function RentSummaryCard({ leases, payments }: { leases: Lease[]; payments: Rent
     .sort((a, b) => DUE_ORDER[a.due.state] - DUE_ORDER[b.due.state] || b.remaining - a.remaining);
 
   const pct = expected > 0 ? Math.round((collected / expected) * 100) : 0;
+  // The rent already due, apart from rent due later in the month (a lease due the 15th is not behind on the 7th).
+  const byDue = rentByDueDate(leases.map(l => ({ dueDay: l.rentDueDay, due: monthRentDue(l, ym), paid: paidByLease.get(l.id) ?? 0 })), ym, todayISO());
 
   return (
     <div className="mb-10">
@@ -412,6 +415,13 @@ function RentSummaryCard({ leases, payments }: { leases: Lease[]; payments: Rent
             <p className="text-xs text-gray-500 mb-1">Collected</p>
             <p className="text-xl font-semibold text-white leading-none">{money(collected)}</p>
             <p className="text-xs text-gray-500 mt-1">{pct}% of expected</p>
+            {byDue.split && (
+              <p className="text-xs text-amber-400 mt-0.5">
+                {byDue.dueSoFar.expected > 0
+                  ? `${pctOf(byDue.dueSoFar.collected, byDue.dueSoFar.expected)}% of what's due so far`
+                  : `None due until ${fmtDate(byDue.groups[0].dueOn, 'MMM d')}`}
+              </p>
+            )}
           </div>
           <div>
             <p className="text-xs text-gray-500 mb-1">Still owed this month</p>
@@ -427,6 +437,30 @@ function RentSummaryCard({ leases, payments }: { leases: Lease[]; payments: Rent
         <div className="h-1.5 rounded-full overflow-hidden mb-4" style={{ background: 'rgba(255,255,255,0.06)' }}>
           <div className="h-full rounded-full" style={{ width: `${Math.min(pct, 100)}%`, background: '#10b981' }} />
         </div>
+        {/* Each due date on its own: the rent already due, and what is in early of rent due later. */}
+        {byDue.split && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+            {byDue.groups.map(g => {
+              const p = pctOf(g.collected, g.expected);
+              return (
+                <div key={g.dueOn}>
+                  <div className="flex items-baseline justify-between gap-2 text-xs">
+                    <span className="text-gray-400">
+                      Due {ordinalDay(g.dueDay)}{g.arrived ? '' : ` · ${fmtDate(g.dueOn, 'MMM d')}`}
+                      <span className="text-gray-600"> · {g.leases} lease{g.leases === 1 ? '' : 's'}</span>
+                    </span>
+                    <span className={g.arrived ? 'text-white' : 'text-gray-500'}>
+                      {money(g.collected)} of {money(g.expected)}{g.arrived ? ` · ${p}%` : g.collected > 0 ? ' paid early' : ' · not due yet'}
+                    </span>
+                  </div>
+                  <div className="h-1 rounded-full overflow-hidden mt-1" style={{ background: 'rgba(255,255,255,0.06)' }}>
+                    <div className="h-full rounded-full" style={{ width: `${Math.min(p, 100)}%`, background: g.arrived ? '#10b981' : 'rgba(16,185,129,0.45)' }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
         {unpaid.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
             {(showAll ? unpaid : unpaid.slice(0, 8)).map(({ lease, remaining, due }) => {
