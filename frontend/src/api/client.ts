@@ -1670,6 +1670,8 @@ export interface ServiceNotice {
   provider: string | null; accountLast4: string | null; utilityAccountId: string | null; propertyId: string | null; property: string | null;
   noticeDate: string; cutoffDate: string | null; amountDemanded: number | null; summary: string | null;
   resolvedAt: string | null; resolvedReason: string | null;
+  /** A payment arrangement made since the notice whose down payment is still due (routes/serviceNotices.ts). */
+  arrangement?: { madeOn: string; downPayment: { amount: number; due: string } | null } | null;
 }
 export const getServiceNotices = (status: 'OPEN' | 'RESOLVED' | 'ALL' = 'OPEN') =>
   api.get<ServiceNotice[]>('/service-notices', { params: { status } }).then(r => r.data);

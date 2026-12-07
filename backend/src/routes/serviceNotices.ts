@@ -10,7 +10,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
-import { clearNoticeAlert, resolveIfPaid } from '../services/noticeTracker';
+import { clearNoticeAlert, resolveIfPaid, coveringPlan } from '../services/noticeTracker';
+import { downPaymentDue } from '../lib/planDownPayment';
 
 const router = Router();
 router.use(attachDbUser);
@@ -29,9 +30,17 @@ router.get('/', async (req, res, next) => {
       select: { id: true, providerName: true, propertyId: true, property: { select: { address: true, nickname: true } } },
     });
     const byId = new Map(accounts.map(a => [a.id, a]));
+    // An open notice answered by an arrangement whose down payment is still due: paying that keeps service on.
+    const arrangement = new Map<string, { madeOn: Date; downPayment: { amount: number; due: string } | null }>();
+    for (const n of notices) {
+      if (n.status !== 'OPEN') continue;
+      const plan = await coveringPlan(n);
+      if (plan) arrangement.set(n.id, { madeOn: plan.startDate, downPayment: downPaymentDue(plan) });
+    }
     res.json(notices.map(n => {
       const a = n.utilityAccountId ? byId.get(n.utilityAccountId) : null;
       return {
+        arrangement: arrangement.get(n.id) ?? null,
         id: n.id, kind: n.kind, status: n.status, provider: a?.providerName ?? n.provider, accountLast4: n.accountLast4,
         utilityAccountId: a ? n.utilityAccountId : null, propertyId: a?.propertyId ?? null, property: a ? (a.property.nickname || a.property.address) : null,
         noticeDate: n.noticeDate, cutoffDate: n.cutoffDate, amountDemanded: n.amountDemanded == null ? null : Number(n.amountDemanded),

@@ -12,6 +12,7 @@
  *    it demands, or a reinstatement notice arrives, or the owner marks it.
  */
 import { db } from '../config/db';
+import { downPaymentDue } from '../lib/planDownPayment';
 import type { ExtractedBillData } from './pdfImportService';
 import { emailConfigured, smsConfigured, sendAlertEmail, sendAlertSMS } from './notificationService';
 
@@ -92,9 +93,33 @@ export async function recordNotice(userId: string, utilityAccountId: string | nu
 }
 
 /** Closes a notice when payments on its account since the notice cover what it demands. */
+/**
+ * An active payment arrangement made since the notice: the provider agreed to take the balance in installments
+ * (SDG&E's "Need More Time To Pay", set up after a disconnection notice). Null when there is none.
+ */
+export async function coveringPlan(n: { utilityAccountId: string | null; noticeDate: Date }) {
+  if (!n.utilityAccountId) return null;
+  const plan = await db.paymentPlan.findUnique({ where: { utilityAccountId: n.utilityAccountId } });
+  if (!plan || plan.status !== 'ACTIVE' || plan.startDate.getTime() < n.noticeDate.getTime() - 3 * DAY) return null;
+  return plan;
+}
+
+const COVERED = 'Covered by the payment arrangement';
+
 export async function resolveIfPaid(noticeId: string): Promise<boolean> {
   const n = await db.serviceNotice.findUnique({ where: { id: noticeId } });
-  if (!n || n.status !== 'OPEN' || !n.utilityAccountId || n.amountDemanded == null) return false;
+  if (!n || n.status !== 'OPEN' || !n.utilityAccountId) return false;
+  // An arrangement made since the notice, its down payment paid (or none asked): the provider keeps service on while
+  // the installments are paid — the notice is answered, not still "pay $600.00 by the cut-off". With the down payment still
+  // due it stays open, and the list says that paying it is what keeps service on.
+  const plan = await coveringPlan(n);
+  if (plan && !downPaymentDue(plan)) {
+    const paid = plan.downPaymentPaidAt && Number(plan.downPayment ?? 0) > 0 ? `, its ${money(Number(plan.downPayment))} down payment paid ${fmt(plan.downPaymentPaidAt)}` : '';
+    await db.serviceNotice.update({ where: { id: n.id }, data: { status: 'RESOLVED', resolvedAt: new Date(), resolvedReason: `${COVERED} made ${fmt(plan.startDate)}${paid}` } });
+    await clearNoticeAlert(n.id);
+    return true;
+  }
+  if (n.amountDemanded == null) return false;
   const paid = await db.payment.aggregate({
     where: { utilityAccountId: n.utilityAccountId, status: { in: ['PAID', 'PARTIAL'] }, paymentDate: { gte: new Date(n.noticeDate.getTime() - 2 * DAY) } },
     _sum: { amount: true },
@@ -204,6 +229,17 @@ export async function reopenUncoveredNotices(utilityAccountId: string): Promise<
       OR: [{ cutoffDate: null }, { cutoffDate: { gte: new Date(Date.now() - 14 * DAY) } }] },
   });
   let reopened = 0;
+  // Closed as covered by an arrangement that no longer covers it (cancelled, removed, its down payment due again).
+  const covered = await db.serviceNotice.findMany({
+    where: { utilityAccountId, status: 'RESOLVED', resolvedReason: { startsWith: COVERED },
+      OR: [{ cutoffDate: null }, { cutoffDate: { gte: new Date(Date.now() - 14 * DAY) } }] },
+  });
+  for (const n of covered) {
+    const plan = await coveringPlan(n);
+    if (plan && !downPaymentDue(plan)) continue;
+    await db.serviceNotice.update({ where: { id: n.id }, data: { status: 'OPEN', resolvedAt: null, resolvedReason: null } });
+    reopened++;
+  }
   for (const n of closed) {
     const paid = await db.payment.aggregate({
       where: { utilityAccountId, status: { in: ['PAID', 'PARTIAL'] }, paymentDate: { gte: new Date(n.noticeDate.getTime() - 2 * DAY) } },

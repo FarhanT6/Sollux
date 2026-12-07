@@ -31,6 +31,15 @@ export async function applyPaymentToPlan(paymentId: string): Promise<number> {
   const plan = await db.paymentPlan.findUnique({ where: { utilityAccountId: payment.utilityAccountId } });
   if (!plan || plan.status !== 'ACTIVE') return 0;
   if (payment.status !== 'PAID' && payment.status !== 'PARTIAL') return 0;
+  // The down payment was marked paid by hand (Already paid, or on the plan card) and is logged as a payment now:
+  // this payment is that one — linked, so it shows in Payments and deleting it makes the down payment due again —
+  // not taken off the plan a second time.
+  const downAmt = Number(plan.downPayment ?? 0);
+  if (downAmt > 0 && plan.downPaymentDue && plan.downPaymentPaidAt && !plan.downPaymentPaymentId && Math.abs(Number(payment.amount) - downAmt) <= 1) {
+    await db.paymentPlan.update({ where: { id: plan.id }, data: { downPaymentPaymentId: payment.id, downPaymentPaidAt: payment.paymentDate } });
+    await db.payment.update({ where: { id: payment.id }, data: { planApplied: downAmt } });
+    return downAmt;
+  }
   const remaining = Number(plan.remainingBalance);
   if (remaining <= 0.005) return 0;
 
