@@ -10,6 +10,11 @@
  *
  * Record-only payments (catch-up's, `applyTo` HISTORY) take no part in today's balance but were paid at
  * the time, so the walk counts them; pending payments are not money received and get no figure.
+ *
+ * A past due the owner set by hand right after a payment (back_rent_adjustments) moved today's balance by its
+ * amount; the walk takes it back off just before that payment, so that payment reads the owner's figure, the ones
+ * after follow from it and the ones before stay as they were. Deleting a payment moves today's balance by what the
+ * balance held of it (rentPaymentService balanceHeldBy), so the rows from it on move and the rows before do not.
  */
 import { monthRentDue, type LeaseRent } from './rentDue';
 import { dueDateOf, addDaysIso } from './rentDueState';
@@ -22,6 +27,8 @@ export interface LedgerLease extends LeaseRent {
 }
 export interface LedgerPayment { id: string; amount: number; appliedToArrears: number; periodDate: Date; paidDate: Date; status: string; applyTo?: string | null; createdAt?: Date }
 export interface LedgerChange { effectiveDate: Date; previousAmount: number | null; newAmount: number }
+/** A past due set by hand: `amount` is what it moved the balance by, on the payment logged at `afterCreatedAt` on `onDate`. */
+export interface LedgerAdjustment { id: string; amount: number; onDate: Date; afterCreatedAt: Date }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const ym = (d: Date) => d.toISOString().slice(0, 7);
@@ -42,7 +49,7 @@ export function rentForMonth(lease: LeaseRent, changes: LedgerChange[], month: s
 
 export function pastDueAfterPayments(input: {
   lease: LedgerLease; payments: LedgerPayment[]; charges: { amount: number; periodDate: Date }[];
-  changes: LedgerChange[]; today: string;
+  changes: LedgerChange[]; today: string; adjustments?: LedgerAdjustment[];
 }): { now: number; byPayment: Map<string, number | null> } {
   const { lease, today } = input;
   const nowMonth = today.slice(0, 7);
@@ -77,8 +84,13 @@ export function pastDueAfterPayments(input: {
   // Rent that came due after `from` and by `to` (a payment on a due day is made after that day's rent is due).
   const dueBetween = (from: string, to: string) => events.filter(e => e.on > from && e.on <= to).reduce((s, e) => s + e.amount, 0);
 
-  const order = [...counted].sort((a, b) =>
-    day(a.paidDate).localeCompare(day(b.paidDate)) || (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0));
+  // Payments in the order made, each past due set by hand just before the payment it was set on (as a payment of
+  // minus its amount: before it the tenant owed that much less), so that payment's figure is the owner's.
+  type Step = { id: string; on: string; at: number; amount: number; adj: boolean };
+  const order: Step[] = [
+    ...counted.map(p => ({ id: p.id, on: day(p.paidDate), at: p.createdAt?.getTime() ?? 0, amount: p.amount, adj: false })),
+    ...(input.adjustments ?? []).map(a => ({ id: a.id, on: day(a.onDate), at: a.afterCreatedAt.getTime(), amount: -a.amount, adj: true })),
+  ].sort((a, b) => a.on.localeCompare(b.on) || a.at - b.at || Number(b.adj) - Number(a.adj));
   const byPayment = new Map<string, number | null>();
   for (const p of input.payments) if (p.status !== 'RECEIVED') byPayment.set(p.id, null);
   let after = now;
@@ -86,9 +98,9 @@ export function pastDueAfterPayments(input: {
   let laterAmount = 0;
   for (let i = order.length - 1; i >= 0; i--) {
     const p = order[i];
-    after = r2(after + laterAmount - dueBetween(day(p.paidDate), laterDay));
-    byPayment.set(p.id, after);
-    laterDay = day(p.paidDate);
+    after = r2(after + laterAmount - dueBetween(p.on, laterDay));
+    if (!p.adj) byPayment.set(p.id, after);
+    laterDay = p.on;
     laterAmount = p.amount;
   }
   return { now, byPayment };

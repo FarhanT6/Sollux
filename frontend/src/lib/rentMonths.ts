@@ -21,7 +21,7 @@ function rentInMonth(lease: Lease, month: string): number {
  * payments alone, a month whose rent was paid before Sollux had it, or logged to another month, read as owed in full
  * ("$1,100.00 of $1,500.00 left" on a month with $300 of back rent).
  */
-export function owedByMonth(lease: Pick<Lease, 'rentAmount' | 'rentPayments' | 'rentChanges' | 'startDate' | 'endDate' | 'firstMonthRent' | 'rentDueDay'> & { arrearsBalance?: number | string | null }, months: string[], thisMonth: string): Map<string, { rent: number; owed: number }> {
+export function owedByMonth(lease: Pick<Lease, 'rentAmount' | 'rentPayments' | 'rentChanges' | 'startDate' | 'endDate' | 'firstMonthRent' | 'proratedNextMonth' | 'rentDueDay'> & { arrearsBalance?: number | string | null }, months: string[], thisMonth: string): Map<string, { rent: number; owed: number }> {
   const logged = new Map<string, number>();
   for (const p of lease.rentPayments ?? []) {
     const m = p.periodDate.slice(0, 7);

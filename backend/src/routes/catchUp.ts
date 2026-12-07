@@ -143,7 +143,7 @@ async function rentCatchUp(userId: string, through: string, leaseIds?: string[])
   const leases = await db.lease.findMany({
     where: { status: 'ACTIVE', unit: { property: { userId } }, ...(leaseIds ? { id: { in: leaseIds } } : {}) },
     select: {
-      id: true, rentAmount: true, startDate: true, firstMonthRent: true, arrearsBalance: true, rentDueDay: true,
+      id: true, rentAmount: true, startDate: true, firstMonthRent: true, proratedNextMonth: true, arrearsBalance: true, rentDueDay: true,
       unit: { select: { unitLabel: true, property: { select: { nickname: true, address: true } } } },
       leaseTenants: { select: { tenant: { select: { fullName: true } } } },
       rentChanges: { select: { effectiveDate: true, previousAmount: true, newAmount: true } },

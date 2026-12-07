@@ -87,6 +87,13 @@ export function thisMonthISO(): string {
   return todayISO().slice(0, 7);
 }
 
+/** The first of the month `n` months after the one `iso` (YYYY-MM-DD or YYYY-MM) falls in, as YYYY-MM-DD — by text, no time zone shift. */
+export function addMonthsIso(iso: string, n: number): string {
+  const [y, m] = iso.slice(0, 7).split('-').map(Number);
+  const t = y * 12 + (m - 1) + n;
+  return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}-01`;
+}
+
 /** Last month in Pacific time, as YYYY-MM. */
 export function lastMonthISO(): string {
   const [y, m] = thisMonthISO().split('-').map(Number);

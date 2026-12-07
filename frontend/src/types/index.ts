@@ -191,8 +191,10 @@ export interface Lease {
   lateFeeAmount?: number | null;
   lateFeePercent?: number | null;
   lateFeeGraceDays?: number | null;
-  /** Rent for the start month when the lease starts partway through it; null = prorated by days. */
+  /** Rent for the part month (the start month, or the month after with proratedNextMonth); null = prorated by days. */
   firstMonthRent?: number | null;
+  /** The move-in month is charged in full and the part month is the month after it. */
+  proratedNextMonth?: boolean;
   /** Charge the late fee automatically when the month is late. */
   autoLateFee?: boolean;
   /** Where a payment goes first unless chosen on the payment. */

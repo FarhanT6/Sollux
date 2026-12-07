@@ -58,3 +58,22 @@ test('a month before a rent change asks the old rent', () => {
   assert.equal(rentForMonth(lease, changes, '2026-06', '2026-06-01'), 1400);
   assert.equal(rentForMonth(lease, changes, '2026-07', '2026-07-01'), 1500);
 });
+
+test('a past due set by hand on a payment: that payment and the ones after read from it, the ones before stay', () => {
+  const lease: LedgerLease = { rentAmount: 1000, startDate: d('2025-01-01'), rentDueDay: 1, lateFeeGraceDays: 0, arrearsBalance: 500, arrearsCaughtUpThrough: d('2026-11-01') };
+  const payments = [
+    pay('a', '2026-10-05', 600, '2026-10', { createdAt: d('2026-10-05') }),
+    pay('b', '2026-10-21', 400, '2026-10', { createdAt: d('2026-10-21') }),
+    pay('c', '2026-11-10', 900, '2026-11', { createdAt: d('2026-11-10') }),
+  ];
+  const before = pastDueAfterPayments({ lease, today: '2026-11-20', charges: [], changes: [], payments });
+  // The owner says that after b the tenant owed $300 more than Sollux had: the balance moved by +300.
+  const after = pastDueAfterPayments({
+    lease: { ...lease, arrearsBalance: 800 }, today: '2026-11-20', charges: [], changes: [], payments,
+    adjustments: [{ id: 'x', amount: 300, onDate: d('2026-10-21'), afterCreatedAt: d('2026-10-21') }],
+  });
+  assert.equal(after.byPayment.get('b'), before.byPayment.get('b')! + 300);
+  assert.equal(after.byPayment.get('c'), before.byPayment.get('c')! + 300);
+  assert.equal(after.byPayment.get('a'), before.byPayment.get('a'));
+  assert.equal(after.now, before.now + 300);
+});

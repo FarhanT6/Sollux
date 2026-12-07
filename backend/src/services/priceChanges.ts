@@ -47,7 +47,7 @@ export async function priceChanges(userId: string, opts: { propertyId?: string; 
     orderBy: { createdAt: 'asc' },
     select: {
       id: true, nickname: true, address: true, state: true, type: true, estimatedValue: true, landValue: true,
-      units: { select: { unitLabel: true, leases: { where: { status: 'ACTIVE' }, select: { id: true, rentAmount: true, startDate: true, firstMonthRent: true, rentDueDay: true, rentChanges: { select: { effectiveDate: true, previousAmount: true, newAmount: true } } } } } },
+      units: { select: { unitLabel: true, leases: { where: { status: 'ACTIVE' }, select: { id: true, rentAmount: true, startDate: true, firstMonthRent: true, proratedNextMonth: true, rentDueDay: true, rentChanges: { select: { effectiveDate: true, previousAmount: true, newAmount: true } } } } } },
       taxAssessments: { select: { taxYear: true, assessedValue: true, landValue: true, improvementValue: true, marketValue: true, annualTaxAmount: true, taxRate: true, baseYear: true, status: true, balanceOwed: true } },
       insurance: { where: { isPersonal: false }, select: { carrier: true, policyType: true, premiumAmount: true, premiumFrequency: true, termPremium: true, effectiveDate: true, expirationDate: true, dwellingLimit: true, liabilityLimit: true, deductible: true, isActive: true, utilityAccountId: true } },
       utilityAccounts: {

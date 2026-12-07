@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { db } from '../config/db';
 import type { RentPaymentMethod } from '@prisma/client';
-import { monthRentDue } from '../lib/rentDue';
+import { monthRentDue, type LeaseRent } from '../lib/rentDue';
 
 // How a rent payment is recorded, whether typed in by hand or applied from a
 // matched bank transaction. Both paths go through here so the arrears split
@@ -91,7 +91,7 @@ export async function splitPayment(
 ): Promise<Split> {
   const lease = await db.lease.findUnique({
     where: { id: leaseId },
-    select: { rentAmount: true, arrearsBalance: true, paymentsApplyTo: true, arrearsCaughtUpThrough: true, startDate: true, firstMonthRent: true },
+    select: { rentAmount: true, arrearsBalance: true, paymentsApplyTo: true, arrearsCaughtUpThrough: true, startDate: true, firstMonthRent: true, proratedNextMonth: true },
   });
   if (!lease || applyTo === 'HISTORY') return { toArrears: 0, settledRolled: 0 };
   const arrears = Math.max(0, Number(lease.arrearsBalance));
@@ -155,6 +155,78 @@ export function periodStartOf(date: Date): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
 }
 
+/** A rent payment as the balance rules read it. */
+export type HeldPayment = {
+  leaseId: string; amount: unknown; appliedToArrears: unknown; settledRolledRent?: unknown;
+  periodDate: Date; status: string; applyTo?: string | null; createdAt: Date;
+};
+
+/**
+ * What of a payment the back-rent balance holds now — what taking it away puts back on it. The part it paid down
+ * (appliedToArrears) and the rent it settled for a month already rolled in (settledRolledRent); and, for a payment
+ * logged before its month ended, the month's rent it covered: the month-end roll (accrueOverdueRent) put only the
+ * month's unpaid part on the balance, counting this payment as paid. Deleting a duplicate October payment in November
+ * put nothing back, so the past due stayed as if it had been paid. Read it before the payment is deleted or changed.
+ */
+export async function balanceHeldBy(p: HeldPayment): Promise<number> {
+  const settled = Number(p.settledRolledRent ?? 0);
+  const base = round2(Number(p.appliedToArrears) + settled);
+  if (p.status !== 'RECEIVED' || p.applyTo === 'HISTORY' || settled > 0) return base;
+  const toMonth = round2(Number(p.amount) - Number(p.appliedToArrears));
+  if (toMonth <= 0) return base;
+  const lease = await db.lease.findUnique({
+    where: { id: p.leaseId },
+    select: { arrearsCaughtUpThrough: true, rentAmount: true, startDate: true, firstMonthRent: true, proratedNextMonth: true },
+  });
+  if (!lease?.arrearsCaughtUpThrough) return base;
+  const period = periodStartOf(p.periodDate);
+  // Its month is not in the balance yet: it is this month's (or a later one's) rent, counted on its own.
+  if (period.getTime() > periodStartOf(lease.arrearsCaughtUpThrough).getTime()) return base;
+  // Logged after its month was rolled in: the roll ran without it, and what it settled is settledRolledRent.
+  if (p.createdAt.getTime() >= nextPeriod(period).getTime()) return base;
+  const asked = monthRentDue(lease, period) + await chargesFor(p.leaseId, period);
+  const credited = await creditedTo(p.leaseId, period);
+  const more = Math.max(0, asked - (credited - toMonth)) - Math.max(0, asked - credited);
+  return round2(base + Math.max(0, more));
+}
+
+/**
+ * The rent a lease asks for its months changed (the part month moved, its figure or the start date changed): the
+ * months already rolled into back rent were rolled at the old figure, so the balance moves by what each now leaves
+ * unpaid against what it left then. A month rolled in at $1,400 with $1,100 paid put $300 on the balance; at $1,100
+ * it puts nothing.
+ */
+export async function rerollChangedMonths(leaseId: string, before: LeaseRent): Promise<number> {
+  const lease = await db.lease.findUnique({
+    where: { id: leaseId },
+    select: { arrearsCaughtUpThrough: true, arrearsBalance: true, rentAmount: true, startDate: true, firstMonthRent: true, proratedNextMonth: true },
+  });
+  if (!lease?.arrearsCaughtUpThrough) return 0;
+  const caught = periodStartOf(lease.arrearsCaughtUpThrough).getTime();
+  // The months a part month can fall in: each start month and the one after it.
+  const months = new Set<number>();
+  for (const d of [before.startDate, lease.startDate]) {
+    if (!d) continue;
+    const start = periodStartOf(d);
+    months.add(start.getTime()); months.add(nextPeriod(start).getTime());
+  }
+  let delta = 0;
+  for (const t of months) {
+    if (t > caught) continue;
+    const period = new Date(t);
+    const charges = await chargesFor(leaseId, period);
+    const credited = await creditedTo(leaseId, period);
+    const was = Math.max(0, monthRentDue(before, period) + charges - credited);
+    const now = Math.max(0, monthRentDue(lease, period) + charges - credited);
+    delta += now - was;
+  }
+  delta = round2(delta);
+  if (Math.abs(delta) < 0.005) return 0;
+  const next = round2(Math.max(0, Number(lease.arrearsBalance) + delta));
+  await db.lease.update({ where: { id: leaseId }, data: { arrearsBalance: next } });
+  return delta;
+}
+
 /**
  * Re-apply a payment's arrears effect after it is edited. Changing the amount,
  * the period, or the pending/received status all change how much of it should
@@ -169,7 +241,7 @@ export async function repriceRentPayment(paymentId: string, next: {
 }): Promise<Split> {
   const existing = await db.rentPayment.findUnique({
     where: { id: paymentId },
-    select: { leaseId: true, appliedToArrears: true, settledRolledRent: true, applyTo: true },
+    select: { leaseId: true, amount: true, appliedToArrears: true, settledRolledRent: true, applyTo: true, periodDate: true, status: true, createdAt: true },
   });
   if (!existing) return { toArrears: 0, settledRolled: 0 };
   // Record only: the balance the owner keeps stands. A payment switched to it
@@ -177,8 +249,8 @@ export async function repriceRentPayment(paymentId: string, next: {
   // one switched away from it is applied fresh below (it took nothing off before).
   if ((next.applyTo !== undefined ? next.applyTo : existing.applyTo) === 'HISTORY') return { toArrears: 0, settledRolled: 0 };
 
-  // Reverse the old effect first, on whichever lease it applied to.
-  const previous = round2(Number(existing.appliedToArrears) + Number(existing.settledRolledRent));
+  // Reverse the old effect first, on whichever lease it applied to — what the month-end roll counted of it too.
+  const previous = await balanceHeldBy(existing);
   if (previous > 0) {
     await db.lease.update({
       where: { id: existing.leaseId },
@@ -204,7 +276,8 @@ export async function repriceRentPayment(paymentId: string, next: {
 
 
 /**
- * Delete a logged rent payment as if it had never been logged: back rent it paid down is owed again, a check still
+ * Delete a logged rent payment as if it had never been logged: back rent it paid down is owed again, and so is the
+ * month's rent it covered once that month was rolled into back rent (balanceHeldBy), a check still
  * on its way into the bank is no longer pending, a credit's property expense goes with it, and a bank transfer or
  * payment email it came from goes back to the review queue, unmatched (Unmatched, not Suggested: Sync now applies
  * Suggested rows it is sure of, and would log a deleted duplicate straight back). DELETE /api/rent-payments/:id and
@@ -213,11 +286,12 @@ export async function repriceRentPayment(paymentId: string, next: {
 export async function deleteRentPayment(userId: string, id: string): Promise<boolean> {
   const existing = await db.rentPayment.findFirst({ where: { id, lease: { unit: { property: { userId } } } } });
   if (!existing) return false;
+  // Read before it goes: what the balance holds of it (the month-end roll's count of it included).
+  const restored = await balanceHeldBy(existing);
   await db.rentPayment.delete({ where: { id } });
   const { dropFromPendingDeposit } = await import('./pendingMoney');
   await dropFromPendingDeposit(userId, `r:${existing.id}`, Number(existing.amount)).catch(() => {});
   if (existing.expenseId) await db.expense.deleteMany({ where: { id: existing.expenseId, userId } });
-  const restored = Number(existing.appliedToArrears) + Number(existing.settledRolledRent);
   if (restored > 0) await db.lease.update({ where: { id: existing.leaseId }, data: { arrearsBalance: { increment: restored } } });
   await db.incomingTransaction.updateMany({
     where: { rentPaymentId: existing.id },

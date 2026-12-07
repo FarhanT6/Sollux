@@ -9,6 +9,7 @@ import { homeToday } from '../lib/rentDueState';
 import { uploadDocument, getSignedDocumentUrl } from '../services/s3Service';
 import { extractLeaseTerms } from '../services/leaseExtract';
 import { assessLateFees, waiveCharge } from '../services/rentCharges';
+import { rerollChangedMonths } from '../services/rentPaymentService';
 
 const router = Router();
 
@@ -58,6 +59,8 @@ const LeaseSchema = z.object({
   paymentsApplyTo: z.enum(['CURRENT', 'ARREARS']).optional(),
   // Rent for the start month when the lease starts partway through it; null = prorated by days.
   firstMonthRent: z.number().min(0).optional().nullable(),
+  // The move-in month is charged in full and the part month is the month after it.
+  proratedNextMonth: z.boolean().optional(),
   // Commercial: business/entity on the lease.
   businessName: z.string().optional().nullable(),
   // The lease summary read from the agreement (leaseExtract LeaseDetails).
@@ -194,6 +197,11 @@ router.patch('/:id', async (req, res, next) => {
         rentChanges: { orderBy: { effectiveDate: 'desc' } },
       },
     });
+    // The part month moved or changed: months already rolled into back rent were rolled at the old figure.
+    if (rest.firstMonthRent !== undefined || rest.startDate !== undefined || rest.proratedNextMonth !== undefined) {
+      const moved = await rerollChangedMonths(existing.id, existing);
+      if (moved) (lease as { arrearsBalance: unknown }).arrearsBalance = Math.round(Math.max(0, Number(lease.arrearsBalance) + moved) * 100) / 100;
+    }
     // Turned on mid-month for a tenant who is already late: this month's fee now.
     if (lease.autoLateFee) await assessLateFees(new Date(), lease.id);
     res.json(lease);
@@ -224,18 +232,70 @@ router.get('/:id/rent-changes', async (req, res, next) => {
 // history's Past due column (lib/pastDueLedger.ts): walked back from today's balance.
 router.get('/:id/past-due-history', async (req, res, next) => {
   try {
-    const lease = await db.lease.findFirst({
-      where: { id: req.params.id, unit: { property: { userId: req.dbUserId! } } },
-      include: { rentPayments: true, rentCharges: true, rentChanges: true },
+    const h = await pastDueHistoryOf(req.params.id, req.dbUserId!);
+    if (!h) return res.status(404).json({ error: 'Lease not found' });
+    res.json({
+      now: h.r.now, byPayment: Object.fromEntries(h.r.byPayment),
+      adjustments: h.lease.backRentAdjustments.map(a => ({ id: a.id, amount: Number(a.amount), setTo: Number(a.setTo), afterPaymentId: a.afterPaymentId, onDate: a.onDate.toISOString().slice(0, 10), createdAt: a.createdAt })),
     });
-    if (!lease) return res.status(404).json({ error: 'Lease not found' });
-    const r = pastDueAfterPayments({
-      lease, today: homeToday(),
-      payments: lease.rentPayments.map(p => ({ id: p.id, amount: Number(p.amount), appliedToArrears: Number(p.appliedToArrears), periodDate: p.periodDate, paidDate: p.paidDate, status: p.status, applyTo: p.applyTo, createdAt: p.createdAt })),
-      charges: lease.rentCharges.map(c => ({ amount: Number(c.amount), periodDate: c.periodDate })),
-      changes: lease.rentChanges.map(c => ({ effectiveDate: c.effectiveDate, previousAmount: c.previousAmount == null ? null : Number(c.previousAmount), newAmount: Number(c.newAmount) })),
-    });
-    res.json({ now: r.now, byPayment: Object.fromEntries(r.byPayment) });
+  } catch (err) { next(err); }
+});
+
+/** The lease (the owner's) with what the walk needs, and the past due after each payment. */
+async function pastDueHistoryOf(leaseId: string, userId: string) {
+  const lease = await db.lease.findFirst({
+    where: { id: leaseId, unit: { property: { userId } } },
+    include: { rentPayments: true, rentCharges: true, rentChanges: true, backRentAdjustments: { orderBy: { createdAt: 'asc' } } },
+  });
+  if (!lease) return null;
+  const r = pastDueAfterPayments({
+    lease, today: homeToday(),
+    payments: lease.rentPayments.map(p => ({ id: p.id, amount: Number(p.amount), appliedToArrears: Number(p.appliedToArrears), periodDate: p.periodDate, paidDate: p.paidDate, status: p.status, applyTo: p.applyTo, createdAt: p.createdAt })),
+    charges: lease.rentCharges.map(c => ({ amount: Number(c.amount), periodDate: c.periodDate })),
+    changes: lease.rentChanges.map(c => ({ effectiveDate: c.effectiveDate, previousAmount: c.previousAmount == null ? null : Number(c.previousAmount), newAmount: Number(c.newAmount) })),
+    adjustments: lease.backRentAdjustments.map(a => ({ id: a.id, amount: Number(a.amount), onDate: a.onDate, afterCreatedAt: a.afterCreatedAt })),
+  });
+  return { lease, r };
+}
+
+// POST /:id/past-due-after — the past due right after one payment, as the owner knows it (Payment history → Set
+// past due here…): the back-rent balance moves by the difference, so that payment reads the owner's figure, the
+// ones after follow from it and the ones before stay. `save: false` previews.
+router.post('/:id/past-due-after', async (req, res, next) => {
+  try {
+    const body = z.object({ paymentId: z.string(), amount: z.number().min(0), save: z.boolean().default(false), note: z.string().max(300).optional().nullable() }).parse(req.body);
+    const h = await pastDueHistoryOf(req.params.id, req.dbUserId!);
+    if (!h) return res.status(404).json({ error: 'Lease not found' });
+    const pay = h.lease.rentPayments.find(p => p.id === body.paymentId);
+    const current = pay ? h.r.byPayment.get(pay.id) : null;
+    if (!pay || current == null) return res.status(400).json({ error: 'Pick a received payment to set the past due after.' });
+    const delta = Math.round((body.amount - current) * 100) / 100;
+    const balance = Math.round((Number(h.lease.arrearsBalance) + delta) * 100) / 100;
+    if (balance < -0.005) return res.status(400).json({ error: `That leaves back rent below zero today (${balance.toFixed(2)}): the payments since cover more than that.` });
+    if (body.save && Math.abs(delta) >= 0.005) {
+      await db.$transaction([
+        db.backRentAdjustment.create({ data: {
+          leaseId: h.lease.id, amount: delta, setTo: body.amount, afterPaymentId: pay.id,
+          onDate: new Date(`${pay.paidDate.toISOString().slice(0, 10)}T00:00:00.000Z`), afterCreatedAt: pay.createdAt, note: body.note ?? null,
+        } }),
+        db.lease.update({ where: { id: h.lease.id }, data: { arrearsBalance: Math.max(0, balance) } }),
+      ]);
+    }
+    res.json({ current, setTo: body.amount, delta, balanceNow: Math.max(0, balance), saved: body.save && Math.abs(delta) >= 0.005 });
+  } catch (err) { next(err); }
+});
+
+// DELETE /:id/past-due-after/:adjId — undo a past due set by hand: the balance moves back by what it moved.
+router.delete('/:id/past-due-after/:adjId', async (req, res, next) => {
+  try {
+    const a = await db.backRentAdjustment.findFirst({ where: { id: req.params.adjId, leaseId: req.params.id, lease: { unit: { property: { userId: req.dbUserId! } } } } });
+    if (!a) return res.status(404).json({ error: 'Not found' });
+    const lease = await db.lease.findUnique({ where: { id: a.leaseId }, select: { arrearsBalance: true } });
+    await db.$transaction([
+      db.backRentAdjustment.delete({ where: { id: a.id } }),
+      db.lease.update({ where: { id: a.leaseId }, data: { arrearsBalance: Math.max(0, Math.round((Number(lease?.arrearsBalance ?? 0) - Number(a.amount)) * 100) / 100) } }),
+    ]);
+    res.status(204).send();
   } catch (err) { next(err); }
 });
 
@@ -269,6 +329,8 @@ router.post('/:id/arrears-as-of', async (req, res, next) => {
         where: { id: lease.id },
         data: { arrearsBalance: result.balance, arrearsCaughtUpThrough: new Date(`${result.lastRolled ?? body.through}-01T00:00:00.000Z`) },
       });
+      // A figure for today replaces any past due set by hand on a payment: the history reads from this one now.
+      await db.backRentAdjustment.deleteMany({ where: { leaseId: lease.id } });
     }
     res.json({ ...result, current: Number(lease.arrearsBalance), saved: body.save });
   } catch (err) { next(err); }
