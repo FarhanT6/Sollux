@@ -252,7 +252,7 @@ async function pastDueHistoryOf(leaseId: string, userId: string) {
   const r = pastDueAfterPayments({
     lease, today: homeToday(),
     payments: lease.rentPayments.map(p => ({ id: p.id, amount: Number(p.amount), appliedToArrears: Number(p.appliedToArrears), periodDate: p.periodDate, paidDate: p.paidDate, status: p.status, applyTo: p.applyTo, createdAt: p.createdAt })),
-    charges: lease.rentCharges.map(c => ({ amount: Number(c.amount), periodDate: c.periodDate })),
+    charges: lease.rentCharges.map(c => ({ amount: Number(c.amount), periodDate: c.periodDate, kind: c.kind, chargedOn: c.chargedOn })),
     changes: lease.rentChanges.map(c => ({ effectiveDate: c.effectiveDate, previousAmount: c.previousAmount == null ? null : Number(c.previousAmount), newAmount: Number(c.newAmount) })),
     adjustments: lease.backRentAdjustments.map(a => ({ id: a.id, amount: Number(a.amount), onDate: a.onDate, afterCreatedAt: a.afterCreatedAt })),
   });

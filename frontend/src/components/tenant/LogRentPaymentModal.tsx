@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import MonthPicker, { monthsAround } from '../payments/MonthPicker';
 import { createRentPayment, getLease, getBankAccounts, getReimbursableItems, payUtilityInvoice, createReimbursementPayment, logSplitPayment, type OpenInvoice } from '../../api/client';
 import PaymentSplit, { emptySplit, splitProblem, splitParts, type SplitDraft } from '../payments/PaymentSplit';
+import ExtraChoice, { defaultExtra, extraSplit, type ExtraPick } from '../payments/ExtraChoice';
 import type { BankAccount, Lease, RentPaymentMethod } from '../../types';
 import { RENT_PAYMENT_METHODS, RENT_PAYMENT_METHOD_LABELS, BANK_LINKED_METHODS, CREDIT_REASONS, type CreditReason } from '../../types';
 import { todayISO, thisMonthISO } from '../../lib/date';
@@ -117,7 +118,12 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
     return f.owed < f.rent - 0.005 ? `${fmtMoney(f.owed)} still owed for ${monthLabel(forMonth)}.` : null;
   })();
   const amt = parseFloat(amount);
-  const extra = (kind === 'rent' || kind === 'credit') && !allToArrears && !recordOnly && amt > target.rent ? amt - target.rent : 0;
+  const extra = kind === 'credit' && !allToArrears && !recordOnly && amt > target.rent ? amt - target.rent : 0;
+  // Rent over what the month owes: the owner says what the extra is for (next month, back rent, utilities, a late
+  // fee, something else), and it is logged as a split. Not for money promised (pending) or logged for the record.
+  const [extraPick, setExtraPick] = useState<ExtraPick>(() => defaultExtra(target.arrears));
+  const monthOwed = monthFacts(forMonth)?.owed ?? target.rent;
+  const rentExtra = kind === 'rent' && !allToArrears && !recordOnly && !pending && amt > monthOwed + 0.005 ? Math.round((amt - monthOwed) * 100) / 100 : 0;
 
   async function save() {
     if (!(amt > 0)) { setErr(kind === 'credit' ? 'Enter the amount credited.' : 'Enter the amount received.'); return; }
@@ -125,6 +131,15 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
     setSaving(true); setErr(null);
     const note = [reference ? `Ref ${reference}` : null, notes || null].filter(Boolean).join(' · ') || null;
     const bank = bankAccountId && BANK_LINKED_METHODS.includes(method) ? bankAccountId : null;
+    if (rentExtra > 0) {
+      try {
+        await logSplitPayment({ leaseId: target.leaseId, amount: amt, paidDate, method, bankAccountId: bank, notes: note, parts: extraSplit(extraPick, Math.max(0, monthOwed), rentExtra, forMonth) });
+        onSaved();
+      } catch (e) {
+        setErr(describeApiError(e, 'The payment was not saved.'));
+      } finally { setSaving(false); }
+      return;
+    }
     if (kind === 'split') {
       const problem = splitProblem(split, amt);
       if (problem) { setErr(problem); setSaving(false); return; }
@@ -287,7 +302,13 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
           <input type="checkbox" checked={recordOnly} onChange={e => setRecordOnly(e.target.checked)} />
           Record only — leave back rent as it is
         </label>}
-        {(kind === 'rent' || kind === 'credit') && extra > 0.005 && <p className="text-xs text-gray-500">{fmtMoney(target.rent)} goes to {monthLabel(forMonth)}'s rent; the other {fmtMoney(extra)} pays down back rent.</p>}
+        {kind === 'credit' && extra > 0.005 && <p className="text-xs text-gray-500">{fmtMoney(target.rent)} goes to {monthLabel(forMonth)}'s rent; the other {fmtMoney(extra)} pays down back rent.</p>}
+        {rentExtra > 0 && (
+          <div>
+            <p className="text-xs text-gray-500 mb-1">{monthOwed > 0.005 ? `${fmtMoney(monthOwed)} goes to ${monthLabel(forMonth)}'s rent.` : `${monthLabel(forMonth)} is already paid.`}</p>
+            <ExtraChoice extra={rentExtra} arrears={target.arrears} value={extraPick} onChange={setExtraPick} />
+          </div>
+        )}
         </>}
 
         {kind !== 'credit' && <>

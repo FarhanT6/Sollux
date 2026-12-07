@@ -27,6 +27,8 @@ export interface LedgerLease extends LeaseRent {
 }
 export interface LedgerPayment { id: string; amount: number; appliedToArrears: number; periodDate: Date; paidDate: Date; status: string; applyTo?: string | null; createdAt?: Date }
 export interface LedgerChange { effectiveDate: Date; previousAmount: number | null; newAmount: number }
+/** A charge on a month: the late fee counts the day after the grace days; anything else from the day it was charged. */
+export interface LedgerCharge { amount: number; periodDate: Date; kind?: string | null; chargedOn?: Date | null }
 /** A past due set by hand: `amount` is what it moved the balance by, on the payment logged at `afterCreatedAt` on `onDate`. */
 export interface LedgerAdjustment { id: string; amount: number; onDate: Date; afterCreatedAt: Date }
 
@@ -48,7 +50,7 @@ export function rentForMonth(lease: LeaseRent, changes: LedgerChange[], month: s
 }
 
 export function pastDueAfterPayments(input: {
-  lease: LedgerLease; payments: LedgerPayment[]; charges: { amount: number; periodDate: Date }[];
+  lease: LedgerLease; payments: LedgerPayment[]; charges: LedgerCharge[];
   changes: LedgerChange[]; today: string; adjustments?: LedgerAdjustment[];
 }): { now: number; byPayment: Map<string, number | null> } {
   const { lease, today } = input;
@@ -56,7 +58,11 @@ export function pastDueAfterPayments(input: {
   const lastMonth = (() => { const [y, m] = nowMonth.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; })();
   const caught = lease.arrearsCaughtUpThrough ? ym(lease.arrearsCaughtUpThrough) : lastMonth;
   const counted = input.payments.filter(p => p.status === 'RECEIVED');
-  const chargeOf = (m: string) => input.charges.filter(c => ym(c.periodDate) === m).reduce((s, c) => s + c.amount, 0);
+  const isLate = (c: LedgerCharge) => !c.kind || c.kind === 'LATE_FEE';
+  const chargeOf = (m: string) => input.charges.filter(c => isLate(c) && ym(c.periodDate) === m).reduce((s, c) => s + c.amount, 0);
+  // Other charges (a pet fee, parking…) by the day each was charged, else the month's due day.
+  const otherOn = (c: LedgerCharge) => (c.chargedOn ? day(c.chargedOn) : dueDateOf(ym(c.periodDate), lease.rentDueDay));
+  const others = input.charges.filter(c => !isLate(c));
 
   // Today: the balance, plus each month after the last one rolled into it that has come due, less what
   // was paid toward those months (the part of a payment that went to the balance already came off it).
@@ -65,6 +71,7 @@ export function pastDueAfterPayments(input: {
     const dueOn = dueDateOf(m, lease.rentDueDay);
     if (dueOn <= today) now += monthRentDue(lease, new Date(`${m}-01T00:00:00.000Z`));
     if (addDaysIso(dueOn, (lease.lateFeeGraceDays ?? 0) + 1) <= today) now += chargeOf(m);
+    for (const c of others) if (ym(c.periodDate) === m && otherOn(c) <= today) now += c.amount;
   }
   for (const p of counted) if (p.applyTo !== 'HISTORY' && ym(p.periodDate) > caught) now -= p.amount - p.appliedToArrears;
   now = r2(now);
@@ -81,6 +88,7 @@ export function pastDueAfterPayments(input: {
     const feeOn = addDaysIso(dueOn, (lease.lateFeeGraceDays ?? 0) + 1);
     if (fee > 0 && feeOn <= today) events.push({ on: feeOn, amount: fee });
   }
+  for (const c of others) if (otherOn(c) <= today && ym(c.periodDate) >= start) events.push({ on: otherOn(c), amount: c.amount });
   // Rent that came due after `from` and by `to` (a payment on a due day is made after that day's rent is due).
   const dueBetween = (from: string, to: string) => events.filter(e => e.on > from && e.on <= to).reduce((s, e) => s + e.amount, 0);
 

@@ -302,11 +302,12 @@ export async function movePaidAheadToUtilities(): Promise<number> {
 // The owner says how much of it is deposit; the rest is rent for the month.
 
 /** What part of a transfer looks like a deposit: a lease started in the last 90 days with no deposit on record, paying more than the month still owes. */
-export async function depositHint(leaseId: string, userId: string, amount: number, period: Date): Promise<{ suggested: boolean; amount: number; rentDue: number }> {
+export async function depositHint(leaseId: string, userId: string, amount: number, period: Date): Promise<{ suggested: boolean; amount: number; rentDue: number; arrears: number }> {
   const lease = await db.lease.findUnique({ where: { id: leaseId }, select: { startDate: true, _count: { select: { deposits: true } } } });
   const plan = await planPayment(leaseId, userId, amount, period);
   const recent = !!lease?.startDate && Date.now() - lease.startDate.getTime() < 90 * 86_400_000;
-  return { suggested: recent && (lease?._count.deposits ?? 0) === 0 && plan.extra > 0.5, amount: plan.extra > 0.5 ? plan.extra : amount, rentDue: plan.due };
+  // rentDue and arrears also let Incoming payments ask what an overpayment is for (components/payments/ExtraChoice.tsx).
+  return { suggested: recent && (lease?._count.deposits ?? 0) === 0 && plan.extra > 0.5, amount: plan.extra > 0.5 ? plan.extra : amount, rentDue: plan.due, arrears: plan.arrears };
 }
 
 /** Records `depositAmount` of the transfer as the lease's security deposit and the rest as rent for the month, and marks it applied. */
