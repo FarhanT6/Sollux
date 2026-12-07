@@ -12,6 +12,7 @@ import { fmtDate } from '../lib/date';
 import { fileToPayload } from '../lib/files';
 import { describeApiError } from '../lib/apiError';
 import { openFetched } from '../lib/native';
+import LeasePicker from '../components/ui/LeasePicker';
 
 /**
  * Manager statements: upload the property manager's monthly owner
@@ -357,10 +358,6 @@ function Review({ draft, onCancel, onDone, redoNote }: { draft: ManagerStatement
     });
   });
   const propName = useMemo(() => new Map(properties.map(p => [p.id, p.nickname || p.address])), [properties]);
-  const leaseLabel = (l: Lease) => {
-    const names = (l as any).leaseTenants?.map((t: any) => t.tenant?.fullName).filter(Boolean).join(', ') || 'No tenant';
-    return `${names} · ${l.unit?.unitLabel ?? ''} · ${l.unit?.property?.nickname || l.unit?.property?.address || ''}${l.status !== 'ACTIVE' ? ' (ended)' : ''}`;
-  };
   const included = lines.filter(l => l.include && !l.recordedNow && l.kind !== 'OWNER_PAYMENT');
   const sum = (f: (l: ManagerDraftLine) => boolean) => included.filter(f).reduce((t, l) => t + l.amount, 0);
 
@@ -424,10 +421,7 @@ function Review({ draft, onCancel, onDone, redoNote }: { draft: ManagerStatement
                 </td>
                 <td className="px-2 py-2">
                   {l.kind === 'RENT' ? (
-                    <select className={input} value={l.leaseId ?? ''} onChange={e => set(i, { leaseId: e.target.value || null })}>
-                      <option value="">Choose the lease…</option>
-                      {leases.map(x => <option key={x.id} value={x.id}>{leaseLabel(x)}</option>)}
-                    </select>
+                    <LeasePicker className="min-w-[18rem]" leases={leases} value={l.leaseId ?? ''} emptyLabel="Choose the lease…" onChange={id => set(i, { leaseId: id || null })} />
                   ) : l.kind === 'LOAN_PAYMENT' ? (
                     <LoanChoice line={l} loans={loans} propName={propName} input={input} onChange={patch => set(i, patch)} />
                   ) : COST_KINDS.includes(l.kind) ? (

@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import DepositRead from '../components/income/DepositRead';
-import SearchSelect from '../components/ui/SearchSelect';
 import { format } from 'date-fns';
 import {
   getIncomingTransactions, syncIncomingTransactions, incomingEmailSyncState, matchIncomingTransaction,
-  applyIncomingTransaction, ignoreIncomingTransaction, unignoreIncomingTransaction, getLeases,
+  applyIncomingTransaction, ignoreIncomingTransaction, unignoreIncomingTransaction, undoIncomingTransaction, getLeases,
 } from '../api/client';
 import type { IncomingTransaction, IncomingTransactionStatus, Lease } from '../types';
 import { fmtDate } from '../lib/date';
+import LeasePicker from '../components/ui/LeasePicker';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const money = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
 
@@ -43,6 +44,7 @@ export default function IncomingPaymentsPage({ embedded }: { embedded?: boolean 
   };
 
   useEffect(() => { setLoading(true); load().finally(() => setLoading(false)); }, [filter]);
+  useDataRefresh(load);
 
   async function handleSync() {
     setSyncing(true);
@@ -82,10 +84,6 @@ export default function IncomingPaymentsPage({ embedded }: { embedded?: boolean 
     await matchIncomingTransaction(id, leaseId || null);
     load();
   }
-  const leaseOptions = useMemo(() => leases.map(l => ({
-    value: l.id,
-    label: `${l.leaseTenants?.map(lt => lt.tenant.fullName).join(', ') || l.unit?.unitLabel || 'Lease'} — ${l.unit?.property?.nickname || l.unit?.property?.address || ''}`,
-  })), [leases]);
   // The rent month each payment is applied to; starts at what Sollux reads from it.
   const [months, setMonths] = useState<Record<string, string>>({});
   // An overpayment with back rent or utilities owed: the plan the API answered with, until the owner chooses.
@@ -123,6 +121,18 @@ export default function IncomingPaymentsPage({ embedded }: { embedded?: boolean 
   }
   async function handleUnignore(id: string) {
     await unignoreIncomingTransaction(id);
+    load();
+  }
+  // Applied to the wrong tenant (or not rent): what it logged is removed, the sender's name saved on that lease is
+  // forgotten, and it comes back here unmatched to apply to the right one.
+  async function handleUndo(tx: IncomingTransaction) {
+    const who = tx.matchedLease?.leaseTenants.map(lt => lt.tenant.fullName).join(', ') || 'this tenant';
+    if (!confirm(`Undo this ${money(tx.amount)} payment? What it logged for ${who} is removed (their balance goes back to what it was), and it comes back here to apply to the right tenant.`)) return;
+    try {
+      const r = await undoIncomingTransaction(tx.id);
+      if (r.kept > 0) alert('It was linked to a payment you had logged by hand; that payment is kept — delete it on the tenant\'s payment history if it was wrong too.');
+      setFilter(f => (f === 'APPLIED' ? 'ALL' : f));
+    } catch (e: any) { alert(e?.response?.data?.error ?? 'Could not undo it.'); }
     load();
   }
 
@@ -207,18 +217,18 @@ export default function IncomingPaymentsPage({ embedded }: { embedded?: boolean 
                 {tx.status === 'APPLIED' ? (
                   <p className="text-xs text-emerald-500">
                     Applied to {tx.matchedLease?.leaseTenants.map(lt => lt.tenant.fullName).join(', ')} ({tx.matchedLease?.unit.property.nickname || tx.matchedLease?.unit.property.address})
+                    {' · '}<button onClick={() => void handleUndo(tx)} className="text-amber-400 hover:text-amber-300 font-medium" title="Applied to the wrong tenant, or not rent: remove what it logged and apply it again">Undo</button>
                   </p>
                 ) : tx.status === 'IGNORED' ? (
                   <p className="text-xs text-gray-600">Ignored · <button onClick={() => void handleUnignore(tx.id)} className="text-amber-400 hover:text-amber-300 font-medium">Undo</button></p>
                 ) : (
                   <>
-                    <SearchSelect
-                      className="flex-1 min-w-[14rem]"
+                    <LeasePicker
+                      className="flex-1 min-w-[16rem]"
+                      leases={leases}
                       value={tx.matchedLeaseId ?? ''}
                       onChange={v => handleMatch(tx.id, v)}
                       emptyLabel="— No tenant matched —"
-                      placeholder="Type a tenant or address…"
-                      options={leaseOptions}
                     />
                     <select className="field-input text-xs w-auto flex-shrink-0" value={kindOf(tx)} title="Rent, or paying back utilities (recorded on the lease's open utility invoice)"
                       onChange={e => setKinds(k => ({ ...k, [tx.id]: e.target.value as Kind }))}>

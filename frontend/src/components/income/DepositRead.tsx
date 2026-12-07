@@ -4,6 +4,7 @@ import type { Lease } from '../../types';
 import { fmtMoney } from '../../lib/money';
 import { fmtDate, fmtMoment } from '../../lib/date';
 import { describeApiError } from '../../lib/apiError';
+import LeasePicker from '../ui/LeasePicker';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const toBase64 = (f: File) => new Promise<string>((resolve, reject) => {
@@ -40,7 +41,6 @@ export default function DepositRead({ onClose, onRecorded }: { onClose: () => vo
     }))).catch(() => setAccounts([]));
     getLeases({ status: 'ACTIVE', view: 'rent' }).then(setLeases).catch(() => setLeases([]));
   }, []);
-  const leaseLabel = (l: Lease) => `${(l.leaseTenants ?? []).map((t: any) => t.tenant?.fullName).filter(Boolean).join(', ') || 'No tenant'} — ${l.unit?.property?.nickname || l.unit?.property?.address || ''}${l.unit?.unitLabel ? ` · ${l.unit.unitLabel}` : ''}`;
 
   async function read() {
     if (!files.length) { setErr('Add the screenshots or PDF of the deposit first.'); return; }
@@ -139,14 +139,11 @@ export default function DepositRead({ onClose, onRecorded }: { onClose: () => vo
                     </div>
                     <div className="mt-2 grid grid-cols-2 sm:grid-cols-[minmax(0,2fr)_auto_auto_auto] gap-2 items-end">
                       <label className="col-span-2 sm:col-span-1"><span className="block text-[11px] text-gray-500 mb-0.5">Tenant</span>
-                        <select className="input-dark text-xs w-full" value={r.leaseId ?? ''} onChange={e => {
-                          const l = leases.find(x => x.id === e.target.value);
+                        <LeasePicker leases={leases} value={r.leaseId ?? ''} emptyLabel="Not rent — leave it out" onChange={id => {
+                          const l = leases.find(x => x.id === id);
                           const rent = l ? r2(Math.min(r.amount, Number(l.rentAmount))) : 0;
-                          set(r.key, { leaseId: e.target.value || null, include: !!e.target.value, month: r.month ?? (draft.postDate ?? '').slice(0, 7), rent, utilities: r2(r.amount - rent), rentDue: 0, utilitiesOwed: 0 });
-                        }}>
-                          <option value="">Not rent — leave it out</option>
-                          {leases.map(l => <option key={l.id} value={l.id}>{leaseLabel(l)}</option>)}
-                        </select></label>
+                          set(r.key, { leaseId: id || null, include: !!id, month: r.month ?? (draft.postDate ?? '').slice(0, 7), rent, utilities: r2(r.amount - rent), rentDue: 0, utilitiesOwed: 0 });
+                        }} /></label>
                       <label><span className="block text-[11px] text-gray-500 mb-0.5">Rent for</span>
                         <input type="month" className="input-dark text-xs w-36" value={r.month ?? ''} onChange={e => set(r.key, { month: e.target.value })} disabled={!r.leaseId} /></label>
                       <label><span className="block text-[11px] text-gray-500 mb-0.5">Rent</span>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { updateRentPayment, deleteRentPayment, rentPaymentToUtilities, getBankAccounts, getPastDueHistory } from '../../api/client';
+import { updateRentPayment, deleteRentPayment, rentPaymentToUtilities, getBankAccounts, getPastDueHistory, getLeases } from '../../api/client';
+import LeasePicker, { type PickableLease } from '../ui/LeasePicker';
 import type { BankAccount, RentPayment, RentPaymentMethod } from '../../types';
 import { RENT_PAYMENT_METHOD_LABELS, BANK_LINKED_METHODS, creditLabel } from '../../types';
 import { fmtDate } from '../../lib/date';
@@ -128,6 +129,22 @@ function PaymentEditRow({ payment: p, onCancel, onSaved }: { payment: RentPaymen
   useEffect(() => { void loadAccounts().then(setAccounts); }, []);
   const bankLinked = BANK_LINKED_METHODS.includes(f.method);
   const [busy, setBusy] = useState(false);
+  // Logged on the wrong tenant: moved to the right one (its back rent comes off theirs, the first one's goes back).
+  const [moving, setMoving] = useState<PickableLease[] | null>(null);
+  async function startMove() {
+    setErr(null);
+    try { setMoving((await getLeases()).filter(l => l.id !== p.leaseId) as PickableLease[]); }
+    catch { setErr('Could not load the tenants.'); }
+  }
+  async function moveTo(leaseId: string) {
+    if (!leaseId || !moving) return;
+    const l = moving.find(x => x.id === leaseId);
+    const who = l?.leaseTenants?.map(t => t.tenant.fullName).join(', ') || 'that tenant';
+    if (!confirm(`Move this ${money(Number(p.amount))} payment to ${who}? It comes off this tenant's record (what it paid toward their back rent is owed again) and counts for ${who} instead.`)) return;
+    setBusy(true); setErr(null);
+    try { await updateRentPayment(p.id, { leaseId }); onSaved(); }
+    catch (e: any) { setErr(e?.response?.data?.error ?? 'Could not move that payment.'); setBusy(false); }
+  }
   const [err, setErr] = useState<string | null>(null);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF(x => ({ ...x, [k]: e.target.value }));
   const input = 'input-dark text-xs py-1 px-1.5';
@@ -209,8 +226,14 @@ function PaymentEditRow({ payment: p, onCancel, onSaved }: { payment: RentPaymen
         {p.method !== 'CREDIT' && (
           <button onClick={toUtilities} disabled={busy} className="text-sky-400 hover:text-sky-300 ml-3" title="The tenant paid utilities back with this, not rent">It was utilities</button>
         )}
+        <button onClick={() => (moving ? setMoving(null) : void startMove())} disabled={busy} className="text-amber-400 hover:text-amber-300 ml-3" title="Logged on the wrong tenant">{moving ? 'Keep it here' : 'Move to another tenant…'}</button>
         <button onClick={remove} disabled={busy} className="text-red-400 hover:text-red-300 ml-3">Delete</button>
         {err && <span className="text-red-400 ml-3 whitespace-normal">{err}</span>}
+        {moving && (
+          <div className="mt-2 max-w-xl whitespace-normal">
+            <LeasePicker leases={moving} value="" onChange={id => void moveTo(id)} emptyLabel="Choose the tenant it belongs to…" />
+          </div>
+        )}
       </td>
     </tr>
     </>

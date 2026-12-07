@@ -4,7 +4,8 @@ import { attachDbUser } from '../middleware/requireAuth';
 import { syncAllWatchedAccounts, CHANNEL_TO_METHOD, matchLease, matchPayer, extractCounterpartyName } from '../services/transactionMatchService';
 import { recordRentPayment } from '../services/rentPaymentService';
 import { findLoggedPayment, periodFor, rentMonthFor, sureOfSender, descriptorMemo } from '../services/p2pPaymentEmails';
-import { logIncomingRent, logIncomingUtilities, logIncomingDeposit, depositHint, autoLogIncoming, utilityInvoiceFor, leaseUtilityInvoices, memoSaysUtilities, type ExtraChoice } from '../services/incomingRent';
+import { learnSender, forgetSender } from '../services/payerNames';
+import { logIncomingRent, logIncomingUtilities, logIncomingDeposit, depositHint, autoLogIncoming, utilityInvoiceFor, leaseUtilityInvoices, memoSaysUtilities, undoIncoming, type ExtraChoice } from '../services/incomingRent';
 
 const router = Router();
 router.use(attachDbUser);
@@ -209,40 +210,20 @@ async function applySureSuggestions(userId: string): Promise<number> {
   return applied;
 }
 
-/**
- * Applying a payment teaches Sollux the sender: the name becomes one of the
- * lease's payment aliases, so the next payment from them is logged without
- * asking. A clean name only: an email's payer, or the name inside a bank
- * descriptor; the rest of a descriptor ("REF # 123") is not a name.
- */
-const LEARNED = 'Learned from a payment matched to this tenant';
-
-/** The sender's name in a transaction: an email's payer, or the name between FROM and ON in a bank descriptor ("ZELLE FROM JANE SAMPLE ON 10/01 REF # ..."). */
-function senderName(name: string | null, source: string | null): string | null {
-  const raw = source === 'email' ? name : /\bfrom\s+(.+?)\s+on\s+\d/i.exec(name ?? '')?.[1];
-  const clean = (raw ?? '').trim();
-  return !clean || /\d/.test(clean) || clean.split(/\s+/).length > 6 ? null : clean;
-}
-
-async function learnSender(leaseId: string, name: string | null, source: string | null) {
-  const clean = senderName(name, source);
-  if (!clean) return;
-  // Already recognised as this tenant (their own name or a saved payer): nothing to learn.
-  const already = await matchLease(clean, (await db.lease.findUnique({ where: { id: leaseId }, select: { unit: { select: { property: { select: { userId: true } } } } } }))?.unit.property.userId ?? '');
-  if (already?.leaseId === leaseId && already.exact) return;
-  // The sender is someone else's whole name — a manager or relative who is a
-  // tenant elsewhere, paying for this one. Saving it here would send all of
-  // their own rent to this lease; the memo's unit routes theirs (matchPayer).
-  if (already && already.leaseId !== leaseId && already.exact) return;
-  const known = await db.leasePaymentAlias.findFirst({ where: { leaseId, name: { equals: clean, mode: 'insensitive' } }, select: { id: true } });
-  if (!known) await db.leasePaymentAlias.create({ data: { leaseId, name: clean, note: LEARNED } }).catch(() => {});
-}
-
-/** Undo learnSender when a payment is moved off a tenant it was wrongly matched to. Names the owner typed are kept. */
-async function forgetSender(leaseId: string, name: string | null, source: string | null) {
-  const clean = senderName(name, source);
-  if (clean) await db.leasePaymentAlias.deleteMany({ where: { leaseId, note: LEARNED, name: { equals: clean, mode: 'insensitive' } } });
-}
+// POST /:id/undo — applied by mistake (the wrong tenant, or not rent): what it logged is removed, the sender's name
+// learned for that tenant is forgotten (or their next payment would go there again), and it is back in the list,
+// unmatched, to apply to the right tenant.
+router.post('/:id/undo', async (req, res, next) => {
+  try {
+    const tx = await db.incomingTransaction.findFirst({ where: { id: req.params.id, userId: req.dbUserId! } });
+    if (!tx) return res.status(404).json({ error: 'Transaction not found' });
+    if (tx.status !== 'APPLIED') return res.status(400).json({ error: 'Not applied' });
+    const r = await undoIncoming(req.dbUserId!, tx.id);
+    if (r?.leaseId) await forgetSender(r.leaseId, tx.name, tx.source);
+    const updated = await db.incomingTransaction.findUniqueOrThrow({ where: { id: tx.id } });
+    res.json({ ...updated, removed: r?.removed ?? 0, kept: r?.kept ?? 0 });
+  } catch (err) { next(err); }
+});
 
 // POST /:id/ignore — not rent, don't ask again
 router.post('/:id/ignore', async (req, res, next) => {

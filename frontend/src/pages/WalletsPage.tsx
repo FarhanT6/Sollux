@@ -9,6 +9,7 @@ import { describeApiError } from '../lib/apiError';
 import { bankAccountLabel } from '../lib/bankAccountLabel';
 import { Link } from 'react-router-dom';
 import { moneyPicture, BANKING_PAGE } from '../lib/moneyPicture';
+import LeasePicker from '../components/ui/LeasePicker';
 
 /**
  * Cash, checks & apps: what's sitting in cash, checks not yet deposited, Venmo,
@@ -250,10 +251,7 @@ function WalletDetail({ w, all, banks, properties, cats, onChange }: { w: Wallet
           </select>
         </div>
         {form.type === 'RENT' && <div className="md:col-span-3"><span className={label}>Tenant</span>
-          <select className={input} value={leaseId} onChange={e => setLeaseId(e.target.value)}>
-            <option value="">{leases ? (leases.length ? 'Choose…' : 'No active leases') : 'Loading…'}</option>
-            {leases?.map(l => <option key={l.id} value={l.id}>{leaseLabel(l)}</option>)}
-          </select></div>}
+          <LeasePicker leases={leases ?? []} value={leaseId} onChange={setLeaseId} emptyLabel={leases ? (leases.length ? 'Choose…' : 'No active leases') : 'Loading…'} /></div>}
         {(form.type === 'TO_BANK' || form.type === 'FROM_BANK') && <div className="md:col-span-2"><span className={label}>Bank account</span>
           <select className={input} value={form.bankAccountId} onChange={e => setForm({ ...form, bankAccountId: e.target.value })}>
             <option value="">— Not recorded —</option>{banks.map(b => <option key={b.id} value={b.id}>{bankAccountLabel(b)}</option>)}

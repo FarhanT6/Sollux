@@ -678,6 +678,9 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     // account asks for until it is logged (then the installments, on the bills).
     const suite = acct(P.storefront, 'SDG&E', 'Suite 100');
     await db.paymentPlan.create({ data: { utilityAccountId: suite.id, totalAmount: 612.4, remainingBalance: 612.4, monthlyAmount: 41.12, downPayment: 120, downPaymentDue: addDays(TODAY, 10), startDate: addDays(TODAY, -1), description: 'Need more time to pay: down payment, then 12 installments on the bills', status: 'ACTIVE' } });
+    // An arrangement the provider cancelled for missed installments: kept as history, what it still deferred owed again.
+    const apts = acct(P.storefront, 'SDG&E', 'Apartments');
+    await db.paymentPlan.create({ data: { utilityAccountId: apts.id, totalAmount: 480, remainingBalance: 320, monthlyAmount: 40, startDate: addMonths(TODAY, -5), status: 'CANCELLED', cancelledAt: addDays(TODAY, -12), cancelledBy: 'PROVIDER', cancelReason: 'missed the two installments before', description: 'Arrears in 12 installments' } });
     const cox = acct(P.storefront, 'Cox Business');
     const coxBill = cox.statements[cox.statements.length - 3];
     if (coxBill) {
@@ -692,9 +695,13 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     if (lateBill) { await db.payment.create({ data: { utilityAccountId: bw.id, statementId: lateBill.id, amount: 6.15, paymentDate: addDays(lateBill.dueDate, 6), paymentMethod: 'CARD', status: 'PAID', lateFeeAdded: 6.15, feesAddedJson: [{ kind: 'late', amount: 6.15 }] as unknown as Prisma.InputJsonValue, feeAmount: 2.95, notes: 'The late fee, paid on its own' } }); }
     c.bump('payments', 5);
     scn('payments', 'Payments that aren’t one payment for one bill',
-      'SDG&E at Seaview: one payment split across two bills. SoCalGas: a payment arrangement with an extra installment toward it. SDG&E Suite 100: an arrangement just made whose $120.00 down payment is due in ten days — it asks for the down payment, not an installment, until a payment of it is logged (deleting that payment makes it due again). Cox Business: an autopay that failed and was paid again. AT&T at home: autopay scheduled. City of Brawley: paid by card with a convenience fee each time, and a late fee logged on its own.',
+      'SDG&E at Seaview: one payment split across two bills. SoCalGas: a payment arrangement with an extra installment toward it. SDG&E Suite 100: an arrangement just made whose $120.00 down payment is due in ten days — it asks for the down payment, not an installment, until a payment of it is logged (deleting that payment makes it due again). SDG&E Apartments: an arrangement SDG&E cancelled for missed installments — kept as history with who ended it and when, the $320.00 it still deferred owed again (Reinstate puts it back); an active plan’s card has Cancelled… for this, and says so when the newest bill stops billing the installment. Cox Business: an autopay that failed and was paid again. AT&T at home: autopay scheduled. City of Brawley: paid by card with a convenience fee each time, and a late fee logged on its own.',
       'The accounts named; Log payment on any of them');
   }
+
+  scn('mistakes-undone', 'A payment put on the wrong tenant, and choosing tenants',
+    'Finances → Income → Incoming payments: an applied transfer has Undo — what it logged goes, the tenant owes what they did, the sender’s name learned for them is forgotten, and it waits to be applied to the right tenant. A rent payment’s Edit (payment history) has Move to another tenant…. Log payment’s month list owes no more in the months before this one than the lease’s back rent (the newest of them first), and a typed amount is kept when a month is picked. Every tenant picker (3-day notice, Incoming payments, bank deposits, manager statements, Cash, checks & apps) is the property first, then its tenants. A change made in one tab shows in the others, and in the menu, without a refresh.',
+    'Finances → Income → Incoming payments; Tenants & rent → a tenant’s Log payment and payment history; 3-day notices');
 
   // ── 23. Where you can save ──────────────────────────────────────────────────────────────────────
   scn('savings', 'Money leaking out in small ways',

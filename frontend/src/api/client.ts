@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { toast } from '../lib/toast';
 import { markLoad, markFirstAsked } from '../lib/loadTiming';
+import { dataChanged } from '../lib/dataChanged';
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || '/api',
@@ -30,8 +31,17 @@ api.interceptors.request.use(async (config) => {
 // A 401 is usually a session token that went stale while the app sat in the
 // background: get a fresh one and try once more. Only when there is no
 // session at all does the owner need to sign in again.
+// Writes that change nothing the app shows: a draft drawn, a file read before it is saved, the app's own telemetry.
+const NOT_A_CHANGE = /^\/?(telemetry|speed)|\/preview\b|[?&]preview=|\/(read|plan)$|\/ai\/agent\b|\/audit-requests/;
+
 api.interceptors.response.use(
-  res => { markLoad('firstAnswer'); return res; },
+  res => {
+    markLoad('firstAnswer');
+    // A save, payment or delete went through: what is on screen elsewhere loads again (lib/dataChanged.ts).
+    const method = (res.config.method ?? 'get').toLowerCase();
+    if (method !== 'get' && method !== 'head' && !NOT_A_CHANGE.test(String(res.config.url ?? ''))) dataChanged();
+    return res;
+  },
   async err => {
     const cfg = err.config as (typeof err.config & { _retried?: boolean }) | undefined;
     if (err.response?.status === 401 && cfg && !cfg._retried) {
@@ -1254,6 +1264,10 @@ export const updatePaymentPlan = (utilityAccountId: string, data: {
   status?: string; description?: string;
   /** The down payment still due was paid outside a logged payment: off the plan now. */
   downPaymentPaid?: boolean;
+  /** Ended before it was paid off: by the owner, or the provider (missed installments); on a date (YYYY-MM-DD). */
+  cancel?: { by: 'OWNER' | 'PROVIDER'; reason?: string | null; on?: string | null };
+  /** A cancelled plan back in force. */
+  reinstate?: boolean;
 }) => api.patch(`/utilities/${utilityAccountId}/payment-plan`, data).then(r => r.data);
 export const deletePaymentPlan = (utilityAccountId: string) =>
   api.delete(`/utilities/${utilityAccountId}/payment-plan`);
@@ -1370,6 +1384,9 @@ export const ignoreIncomingTransaction = (id: string) =>
   api.post<IncomingTransaction>(`/transactions/${id}/ignore`).then(r => r.data);
 export const unignoreIncomingTransaction = (id: string) =>
   api.post<IncomingTransaction>(`/transactions/${id}/unignore`).then(r => r.data);
+// Applied by mistake: what it logged is removed and it is back in the list, unmatched (routes/transactions.ts /undo).
+export const undoIncomingTransaction = (id: string) =>
+  api.post<IncomingTransaction & { removed: number; kept: number }>(`/transactions/${id}/undo`).then(r => r.data);
 
 // Outgoing transactions (hardware-store expenses, utility bill payments)
 export const getOutgoingTransactions = (opts: { status?: IncomingTransactionStatus | IncomingTransactionStatus[]; matchType?: string; days?: number } = {}) =>

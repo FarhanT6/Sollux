@@ -12,6 +12,7 @@ import { useModules, type ModuleKey } from '../../lib/modules';
 import { watchForNewBuild, reloadIfStale } from '../../lib/appVersion';
 import { PageLoading, prefetchPages } from '../../lib/lazyPage';
 import { sectionOf } from './Section';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 function Ico({ d, children, size = 16 }: { d?: string; children?: React.ReactNode; size?: number }) {
   return (
@@ -120,6 +121,8 @@ export default function AppLayout() {
   const { signOut } = useClerk();
   const location = useLocation();
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
+  // The menu's counts follow changes made anywhere (lib/dataChanged.ts), not only a page refresh.
+  useDataRefresh(() => getDashboardSummary().then(setSummary).catch(() => {}));
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [themeChoice, setThemeChoice] = useThemeChoice();
   // A phone screen built on the iOS layer draws its own navigation bar.

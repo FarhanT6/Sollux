@@ -14,6 +14,7 @@ import { fmtDate } from '../lib/date';
 import RentRemindersPanel from '../components/tenant/RentRemindersPanel';
 import LogRentPaymentModal from '../components/tenant/LogRentPaymentModal';
 import ArrearsAsOfDialog from '../components/tenant/ArrearsAsOfDialog';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
@@ -56,8 +57,9 @@ export default function RentPage({ embedded }: { embedded?: boolean } = {}) {
   const [loading,      setLoading]      = useState(true);
   const [activeTab,       setActiveTab]       = useState<'overview' | 'delinquency'>('overview');
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  // quiet: reloaded after a change made elsewhere — what is on screen stays until the new figures are in.
+  const load = useCallback(async (quiet?: unknown) => {
+    if (quiet !== true) setLoading(true);
     try {
       const [b, d] = await Promise.all([
         getBudgetMonthly(year, month, false),
@@ -70,6 +72,7 @@ export default function RentPage({ embedded }: { embedded?: boolean } = {}) {
   }, [year, month]);
 
   useEffect(() => { load(); }, [load]);
+  useDataRefresh(() => load(true));
 
 
   return (

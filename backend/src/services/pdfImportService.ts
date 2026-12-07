@@ -2483,6 +2483,10 @@ export async function syncPaymentPlanFromBill(utilityAccountId: string, ex: Extr
     select: { id: true },
   });
   if (newer) return;
+  // A plan marked cancelled is not switched back on by a bill from before the cancellation (read again, or late);
+  // a bill after it that prints an arrangement is a new one.
+  const current = await db.paymentPlan.findUnique({ where: { utilityAccountId }, select: { status: true, cancelledAt: true } });
+  if (current?.status === 'CANCELLED' && current.cancelledAt && billDate <= current.cancelledAt) return;
   const installment = plan.installment ?? ex.paymentPlanAmount ?? 0;
   const original = plan.original ?? plan.remaining;
   const parts: string[] = [];
@@ -2499,6 +2503,7 @@ export async function syncPaymentPlanFromBill(utilityAccountId: string, ex: Extr
       : null,
     description: parts.join(' · '),
     status: plan.remaining <= 0.005 ? 'COMPLETED' as const : 'ACTIVE' as const,
+    cancelledAt: null, cancelledBy: null, cancelReason: null,
   };
   await db.paymentPlan.upsert({
     where: { utilityAccountId },

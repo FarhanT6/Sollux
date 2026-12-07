@@ -4,6 +4,7 @@ import { createNotice, getNoticeDraft, previewNoticePdf, type NoticeContent, typ
 import type { Lease } from '../../types';
 import { fmtMoney } from '../../lib/money';
 import { describeApiError as apiError } from '../../lib/apiError';
+import LeasePicker from '../ui/LeasePicker';
 
 /**
  * A 3-day notice being written: Sollux fills it in from the lease (who it is to, the premises, each
@@ -80,16 +81,9 @@ export default function NoticeComposer({ leases, leaseId: initialLease, onCancel
         <p className="text-sm text-white font-medium">New 3-day notice</p>
         <button onClick={onCancel} className="text-xs text-gray-500 hover:text-gray-300">Cancel</button>
       </div>
-      <label className={label}>Lease
-        <select value={leaseId} onChange={e => setLeaseId(e.target.value)} className={field}>
-          <option value="">Choose the tenant…</option>
-          {leases.map(l => {
-            const prop = l.unit?.property;
-            const tenants = l.leaseTenants?.map(lt => lt.tenant.fullName).join(', ');
-            return <option key={l.id} value={l.id}>{tenants || 'No tenant'} · {prop?.nickname || prop?.address}{l.unit?.unitLabel ? ` · ${l.unit.unitLabel}` : ''}</option>;
-          })}
-        </select>
-      </label>
+      <div className={label}>Tenant
+        <LeasePicker className="mt-1" leases={leases} value={leaseId} onChange={setLeaseId} />
+      </div>
       {loading && <p className="text-xs text-gray-500 mt-3">Filling in the notice…</p>}
       {err && <p className="text-xs text-red-400 mt-3">{err}</p>}
 

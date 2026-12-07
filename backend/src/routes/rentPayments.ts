@@ -3,7 +3,8 @@ import { pendingForRentCheck, dropFromPendingDeposit } from '../services/pending
 import { z } from 'zod';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
-import { recordRentPayment, repriceRentPayment } from '../services/rentPaymentService';
+import { recordRentPayment, repriceRentPayment, deleteRentPayment } from '../services/rentPaymentService';
+import { learnSender, forgetSender } from '../services/payerNames';
 import { CREDIT_REASONS, CREDIT_REASON, type CreditReason } from '../lib/rentCredits';
 
 const router = Router();
@@ -181,6 +182,16 @@ router.patch('/:id', async (req, res, next) => {
       }
       if (payment.status === 'RECEIVED') await pendingForRentCheck(req.dbUserId!, { id: payment.id, method: payment.method, bankAccountId: payment.bankAccountId, paidDate: payment.paidDate, depositedAt: payment.depositedAt, amount: Number(payment.amount) }).catch(() => null);
     }
+    // Moved to another tenant (logged on the wrong one): the transfer it came from follows it, and the sender's name
+    // Sollux learned for the first tenant goes to the right one — or their next payment would be logged there again.
+    if (leaseId !== existing.leaseId) {
+      const txs = await db.incomingTransaction.findMany({ where: { rentPaymentId: existing.id, userId: req.dbUserId! }, select: { id: true, name: true, source: true } });
+      for (const t of txs) {
+        await db.incomingTransaction.update({ where: { id: t.id }, data: { matchedLeaseId: leaseId } });
+        await forgetSender(existing.leaseId, t.name, t.source);
+        await learnSender(leaseId, t.name, t.source);
+      }
+    }
     // The expense recorded with a credit follows its amount and date.
     if (existing.expenseId && (amount !== Number(existing.amount) || data.paidDate)) {
       await db.expense.updateMany({ where: { id: existing.expenseId, userId: req.dbUserId! }, data: { amount, ...(data.paidDate ? { date: data.paidDate } : {}) } });
@@ -202,35 +213,7 @@ router.post('/:id/utilities', async (req, res, next) => {
 
 router.delete('/:id', async (req, res, next) => {
   try {
-    const existing = await db.rentPayment.findFirst({
-      where: { id: req.params.id, lease: { unit: { property: { userId: req.dbUserId! } } } },
-    });
-    if (!existing) return res.status(404).json({ error: 'Payment not found' });
-    await db.rentPayment.delete({ where: { id: req.params.id } });
-    // A check still on its way into the bank is no longer pending.
-    await dropFromPendingDeposit(req.dbUserId!, `r:${existing.id}`, Number(existing.amount)).catch(() => {});
-    // A credit's property expense goes with it.
-    if (existing.expenseId) await db.expense.deleteMany({ where: { id: existing.expenseId, userId: req.dbUserId! } });
-    // Put back whatever this payment knocked off the balance, or deleting a
-    // mistaken payment would permanently understate what the tenant owes.
-    const restored = Number(existing.appliedToArrears) + Number(existing.settledRolledRent);
-    if (restored > 0) {
-      await db.lease.update({
-        where: { id: existing.leaseId },
-        data: { arrearsBalance: { increment: restored } },
-      });
-    }
-
-    // If a bank transaction created this payment, send it back to the review
-    // queue, unmatched. Otherwise deleting a wrongly auto-logged payment would
-    // strand the transaction as APPLIED, pointing at a payment that no longer
-    // exists. Unmatched, not Suggested: Sync now applies Suggested rows it is
-    // sure of, and would log a deleted duplicate straight back.
-    await db.incomingTransaction.updateMany({
-      where: { rentPaymentId: existing.id },
-      data: { status: 'UNMATCHED', matchedLeaseId: null, rentPaymentId: null },
-    });
-
+    if (!(await deleteRentPayment(req.dbUserId!, req.params.id))) return res.status(404).json({ error: 'Payment not found' });
     res.status(204).send();
   } catch (err) { next(err); }
 });

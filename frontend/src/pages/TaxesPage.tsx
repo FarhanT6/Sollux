@@ -16,6 +16,7 @@ import { fmtMoney } from '../lib/money';
 import { filesToPayload } from '../lib/files';
 import { describeApiError } from '../lib/apiError';
 import { usePhone, Screen, Section, Row, Segmented, Sheet } from '../ios';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Property taxes for every property: which years are on file and which are
@@ -114,6 +115,7 @@ function PropertyTaxTab() {
     } finally { setLoading(false); }
   }
   useEffect(() => { void load(); }, []);
+  useDataRefresh(load);
 
   // The three newest tax years on file are the grid's columns.
   const years = useMemo(() => [...new Set(taxes.map(t => t.taxYear))].sort((a, b) => yearKey(b) - yearKey(a) || b.localeCompare(a)).slice(0, 3), [taxes]);

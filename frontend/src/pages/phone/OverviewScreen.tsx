@@ -13,6 +13,7 @@ import { fmtDate, todayISO, localMonthKey, monthKey } from '../../lib/date';
 import { monthRentDue } from '../../lib/rentDue';
 import { countdown, KIND } from '../../components/UrgentNotices';
 import AskSollux from '../../components/AskSollux';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 const daysUntil = (iso: string) => Math.round((Date.parse(iso.slice(0, 10)) - Date.parse(todayISO())) / 86400000);
 
@@ -38,6 +39,7 @@ export default function OverviewScreen() {
     getRentPayments({ since: `${localMonthKey(new Date())}-01` }).then(setPayments).catch(() => setPayments([])),
   ]), []);
   useEffect(() => { void load(); }, [load]);
+  useDataRefresh(load);
 
   // Rent this month: what each lease owes for the month vs what went toward it.
   const ym = localMonthKey(new Date());

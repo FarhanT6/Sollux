@@ -737,6 +737,11 @@ model PaymentPlan {
   downPaymentPaidAt    DateTime?
   // The payment logged as the down payment: deleting it makes it due again.
   downPaymentPaymentId String?
+  // Ended before it was paid off (status CANCELLED): when, by whom — OWNER (stopped it) or PROVIDER (cancelled it,
+  // missed installments) — and the owner's words. What it deferred is owed with the bills again.
+  cancelledAt          DateTime?
+  cancelledBy          String?
+  cancelReason         String?
   startDate        DateTime
   endDate          DateTime?
   description      String?
@@ -2014,6 +2019,8 @@ model IncomingTransaction {
   matchedLease       Lease?      @relation(fields: [matchedLeaseId], references: [id], onDelete: SetNull)
   status             String      @default("UNMATCHED") // UNMATCHED | SUGGESTED | APPLIED | IGNORED
   rentPaymentId      String? // set once applied, for traceability
+  // What applying it recorded — { rent: [ids], utilities: [ids], deposits: [ids] } — so Undo removes exactly that.
+  appliedRefsJson    Json?
   // Why it waits for the owner, or what was done with an overpayment (services/incomingRent.ts).
   reviewNote         String?
   createdAt          DateTime    @default(now())
