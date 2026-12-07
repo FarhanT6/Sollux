@@ -126,8 +126,11 @@ export default function BillPicker({ statements, payments, amount, value, onChan
   value: BillPickerValue;
   onChange: (v: BillPickerValue) => void;
   className?: string;
-  /** An active payment arrangement on the account: offered as its own choice (fee: charged with each installment). */
-  plan?: { installment: number; fee?: number | null; agreement?: string | null } | null;
+  /**
+   * An active payment arrangement on the account: offered as its own choice (fee: charged with each installment;
+   * downPayment: the down payment still due, which is what it asks for first).
+   */
+  plan?: { installment: number; fee?: number | null; agreement?: string | null; downPayment?: { amount: number; due: string } | null } | null;
   /** The owner said the extra is a late fee not billed yet: the form adds it as a late fee. */
   onLateFee?: (amount: number) => void;
 }) {
@@ -157,23 +160,26 @@ export default function BillPicker({ statements, payments, amount, value, onChan
   const planBill = sorted.find(st => Number(st.paymentPlanAmount ?? 0) > 0 && !paidMap.get(st.id));
   const PLAN = '__plan__';
   // The arrangement as its own part of a split: when no bill bills the installment inside it (SDG&E's does: pay that bill).
-  const planDue = plan ? Number((plan.installment + Number(plan.fee ?? 0)).toFixed(2)) : 0;
-  const planPart = !!plan && !planBill;
-  const planWords = plan ? `${money(plan.installment)} installment${Number(plan.fee ?? 0) > 0 ? ` + ${money(Number(plan.fee))} fee` : ''}` : '';
+  // A down payment still due is what the arrangement takes first (no fee on it); a bill billing installments comes after.
+  const down = plan?.downPayment ?? null;
+  const planDue = plan ? Number((down ? down.amount : plan.installment + Number(plan.fee ?? 0)).toFixed(2)) : 0;
+  const planPart = !!plan && (!planBill || !!down);
+  const planWords = !plan ? '' : down ? `${money(down.amount)} down payment` : `${money(plan.installment)} installment${Number(plan.fee ?? 0) > 0 ? ` + ${money(Number(plan.fee))} fee` : ''}`;
 
   if (!value.split) {
     return (
       <div className={className}>
         <select value={value.towardPlan ? PLAN : value.statementId}
-          onChange={e => onChange(e.target.value === PLAN ? { ...value, statementId: planBill?.id ?? '', towardPlan: true } : { ...value, statementId: e.target.value, towardPlan: false })}
+          onChange={e => onChange(e.target.value === PLAN ? { ...value, statementId: down ? '' : planBill?.id ?? '', towardPlan: true } : { ...value, statementId: e.target.value, towardPlan: false })}
           className="input-dark text-xs w-full">
           <option value="">— Not against a specific bill —</option>
-          {plan && <option value={PLAN}>Payment arrangement{plan.agreement ? ` ${plan.agreement}` : ''} — {money(plan.installment)} installment{planBill ? ` (billed on ${billMonthLabel(planBill)})` : ''}</option>}
+          {plan && <option value={PLAN}>Payment arrangement{plan.agreement ? ` ${plan.agreement}` : ''} — {down ? `${money(down.amount)} down payment (due ${fmtDate(down.due, 'MMM d')})` : `${money(plan.installment)} installment${planBill ? ` (billed on ${billMonthLabel(planBill)})` : ''}`}</option>}
           {sorted.map(st => <option key={st.id} value={st.id}>{describe(st)}</option>)}
         </select>
         {value.towardPlan && (
           <p className="text-xs text-sky-400 mt-1">
-            {planBill ? `Pays the installment billed on ${billMonthLabel(planBill)}; the arrangement's balance follows the next bill.` : 'The whole payment comes off the arrangement\'s remaining balance.'}
+            {down ? `Pays the arrangement's ${money(down.amount)} down payment; the installments come after it.`
+              : planBill ? `Pays the installment billed on ${billMonthLabel(planBill)}; the arrangement's balance follows the next bill.` : 'The whole payment comes off the arrangement\'s remaining balance.'}
           </p>
         )}
         {(() => {
@@ -185,7 +191,7 @@ export default function BillPicker({ statements, payments, amount, value, onChan
           // With an arrangement, money beyond the bill goes to it on its own (less its fee): say so, not "late fee or credit".
           if (planPart) return (
             <p className="text-xs mt-1 text-sky-400">
-              The other {money(over)} goes to the payment arrangement{Math.abs(over - planDue) <= 0.01 ? ` (this month's ${planWords})` : ''}.{' '}
+              The other {money(over)} goes to the payment arrangement{Math.abs(over - planDue) <= (down ? 1 : 0.01) ? ` (${down ? 'its' : 'this month\'s'} ${planWords})` : ''}.{' '}
               {sorted.length > 1 && <button type="button" className="text-amber-400 hover:text-amber-300 underline"
                 onClick={() => onChange({ statementId: '', split: true, alloc: allocateAcrossBills(sorted, amount, [st.id, PLAN_PART], payments, planDue) })}>Show it as a split</button>}
             </p>

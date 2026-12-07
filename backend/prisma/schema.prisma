@@ -726,8 +726,17 @@ model PaymentPlan {
   // (Seabreeze's $30 monitoring fee). Part of what is paid each month, never
   // part of what is owed on the plan.
   installmentFee   Decimal?          @db.Decimal(10, 2)
-  // Paid up front when the arrangement was made; off the balance from day one.
+  // Paid up front when the arrangement was made; off the balance from day one —
+  // unless it has a due date and is not paid yet.
   downPayment      Decimal?          @db.Decimal(10, 2)
+  // When the down payment is due (SDG&E's "$120.00 Down Payment · Due: Jan 9"
+  // on an arrangement made before it is paid). Until it is paid it is part of
+  // what is left on the plan and what this month asks for. None: paid when
+  // the plan was entered (as every plan before this field).
+  downPaymentDue       DateTime?
+  downPaymentPaidAt    DateTime?
+  // The payment logged as the down payment: deleting it makes it due again.
+  downPaymentPaymentId String?
   startDate        DateTime
   endDate          DateTime?
   description      String?

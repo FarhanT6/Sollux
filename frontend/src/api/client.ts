@@ -1246,10 +1246,14 @@ export const getPaymentPlan = (utilityAccountId: string) =>
   api.get(`/utilities/${utilityAccountId}/payment-plan`).then(r => r.data).catch(() => null);
 export const createPaymentPlan = (utilityAccountId: string, data: {
   totalAmount: number; monthlyAmount: number; installmentFee?: number | null; downPayment?: number | null; startDate: string; description?: string; installmentsMade?: number;
+  /** When the down payment is due (YYYY-MM-DD), and whether it is paid already: unpaid, it stays on the plan until a payment pays it. */
+  downPaymentDue?: string | null; downPaymentPaid?: boolean;
 }) => api.post(`/utilities/${utilityAccountId}/payment-plan`, data).then(r => r.data);
 export const updatePaymentPlan = (utilityAccountId: string, data: {
   applyPayment?: number; remainingBalance?: number; monthlyAmount?: number; installmentFee?: number | null;
   status?: string; description?: string;
+  /** The down payment still due was paid outside a logged payment: off the plan now. */
+  downPaymentPaid?: boolean;
 }) => api.patch(`/utilities/${utilityAccountId}/payment-plan`, data).then(r => r.data);
 export const deletePaymentPlan = (utilityAccountId: string) =>
   api.delete(`/utilities/${utilityAccountId}/payment-plan`);
@@ -1444,7 +1448,7 @@ export interface AccountPriority {
   balanceToCurrent: number;
   currentCharges: number;
   pastDue: number;
-  paymentPlan: { monthlyAmount: number; installmentFee: number; remainingBalance: number; endDate: string | null; description: string | null } | null;
+  paymentPlan: { monthlyAmount: number; installmentFee: number; remainingBalance: number; endDate: string | null; description: string | null; downPaymentDue?: { amount: number; due: string } | null } | null;
   onPlan: number;
   installmentBilled: boolean;
   totalAccountBalance: number | null;

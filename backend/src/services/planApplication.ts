@@ -1,6 +1,7 @@
 import { db } from '../config/db';
 import { allocateAccountPayments } from '../lib/paymentAllocation';
 import { syncLoanFromComponents } from './loanComponents';
+import { downPaymentDue, paysDownPayment } from '../lib/planDownPayment';
 
 /**
  * Apply a payment to the account's payment plan.
@@ -17,7 +18,7 @@ import { syncLoanFromComponents } from './loanComponents';
 export async function applyPaymentToPlan(paymentId: string): Promise<number> {
   const payment = await db.payment.findUnique({
     where: { id: paymentId },
-    select: { id: true, utilityAccountId: true, amount: true, status: true, statementId: true, planApplied: true, towardPlan: true },
+    select: { id: true, utilityAccountId: true, amount: true, status: true, statementId: true, planApplied: true, towardPlan: true, paymentDate: true },
   });
   if (!payment) return 0;
 
@@ -33,6 +34,23 @@ export async function applyPaymentToPlan(paymentId: string): Promise<number> {
   const remaining = Number(plan.remainingBalance);
   if (remaining <= 0.005) return 0;
 
+  // The down payment still due: a payment of its amount pays it (SDG&E's $120.00 down by its date, logged on its own
+  // or against the latest bill), whatever the bill — before the installment rules below, which would take part of it
+  // as an installment.
+  const down = downPaymentDue(plan);
+  const markDown = async (applied: number) => {
+    const left = Number((remaining - applied).toFixed(2));
+    await db.paymentPlan.update({
+      where: { id: plan.id },
+      data: { remainingBalance: left, status: left <= 0.005 ? 'COMPLETED' : 'ACTIVE', downPaymentPaidAt: payment.paymentDate, downPaymentPaymentId: payment.id },
+    });
+    await db.payment.update({ where: { id: payment.id }, data: { planApplied: applied } });
+    return applied;
+  };
+  if (down && paysDownPayment(down.amount, { amount: Number(payment.amount) })) {
+    return markDown(Number(Math.min(down.amount, remaining).toFixed(2)));
+  }
+
   // The bill this payment answers: the one it is logged against, else the
   // newest. Its own charge is what the payment had to cover first.
   const bill = payment.statementId
@@ -44,6 +62,10 @@ export async function applyPaymentToPlan(paymentId: string): Promise<number> {
   if (bill && Number(bill.paymentPlanAmount ?? 0) > 0) return 0;
   // Logged as an installment: all of it comes off the plan (less its fee).
   if (payment.towardPlan) {
+    // The down payment is paid first, with no installment fee on it.
+    if (down && paysDownPayment(down.amount, { amount: Number(payment.amount), towardPlan: Number(payment.amount) })) {
+      return markDown(Number(Math.min(Number(payment.amount), remaining).toFixed(2)));
+    }
     const applied = Number(Math.min(Math.max(0, Number(payment.amount) - Number(plan.installmentFee ?? 0)), remaining).toFixed(2));
     if (applied <= 0) return 0;
     const left = Number((remaining - applied).toFixed(2));
@@ -54,6 +76,10 @@ export async function applyPaymentToPlan(paymentId: string): Promise<number> {
   if (!bill) return 0;
 
   const charge = Math.max(0, Number(bill.amountDue ?? 0));
+  // The bill and the down payment in one payment: what is beyond the bill is the down payment (no fee on it).
+  if (down && paysDownPayment(down.amount, { amount: Number(payment.amount), towardPlan: Number((Number(payment.amount) - charge).toFixed(2)) })) {
+    return markDown(Number(Math.min(Number(payment.amount) - charge, remaining).toFixed(2)));
+  }
   const fee = Number(plan.installmentFee ?? 0);
   const excess = Number((Number(payment.amount) - charge - fee).toFixed(2));
   // Less than a dollar over is rounding, not an installment.
@@ -165,6 +191,10 @@ export async function unapplyPaymentFromPlan(paymentId: string): Promise<void> {
   if (!plan) return;
   await db.paymentPlan.update({
     where: { id: plan.id },
-    data: { remainingBalance: Number((Number(plan.remainingBalance) + previously).toFixed(2)), status: plan.status === 'COMPLETED' ? 'ACTIVE' : plan.status },
+    data: {
+      remainingBalance: Number((Number(plan.remainingBalance) + previously).toFixed(2)), status: plan.status === 'COMPLETED' ? 'ACTIVE' : plan.status,
+      // The payment that paid the down payment is gone: it is due again.
+      ...(plan.downPaymentPaymentId === paymentId ? { downPaymentPaidAt: null, downPaymentPaymentId: null } : {}),
+    },
   });
 }

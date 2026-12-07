@@ -674,6 +674,10 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     if (planBill) await db.payment.create({ data: { utilityAccountId: gas.id, amount: 165, paymentDate: addDays(planBill.dueDate, 4), paymentMethod: 'ONLINE', status: 'PAID', towardPlan: true, bankAccountId: B.operating.id, notes: 'An extra installment toward the payment arrangement' } });
     const planStart = gas.statements.find(s => s.statementDate >= addMonths(firstOf(TODAY), -8));
     if (planStart) await db.paymentPlan.create({ data: { utilityAccountId: gas.id, totalAmount: 990, remainingBalance: 330, monthlyAmount: 165, startDate: planStart.statementDate, endDate: addMonths(planStart.statementDate, 6), description: 'Past-due balance in six installments', status: 'ACTIVE' } });
+    // An arrangement made before its down payment is paid: the down payment is due in ten days, and it is what the
+    // account asks for until it is logged (then the installments, on the bills).
+    const suite = acct(P.storefront, 'SDG&E', 'Suite 100');
+    await db.paymentPlan.create({ data: { utilityAccountId: suite.id, totalAmount: 612.4, remainingBalance: 612.4, monthlyAmount: 41.12, downPayment: 120, downPaymentDue: addDays(TODAY, 10), startDate: addDays(TODAY, -1), description: 'Need more time to pay: down payment, then 12 installments on the bills', status: 'ACTIVE' } });
     const cox = acct(P.storefront, 'Cox Business');
     const coxBill = cox.statements[cox.statements.length - 3];
     if (coxBill) {
@@ -688,7 +692,7 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     if (lateBill) { await db.payment.create({ data: { utilityAccountId: bw.id, statementId: lateBill.id, amount: 6.15, paymentDate: addDays(lateBill.dueDate, 6), paymentMethod: 'CARD', status: 'PAID', lateFeeAdded: 6.15, feesAddedJson: [{ kind: 'late', amount: 6.15 }] as unknown as Prisma.InputJsonValue, feeAmount: 2.95, notes: 'The late fee, paid on its own' } }); }
     c.bump('payments', 5);
     scn('payments', 'Payments that aren’t one payment for one bill',
-      'SDG&E at Seaview: one payment split across two bills. SoCalGas: a payment arrangement with an extra installment toward it. Cox Business: an autopay that failed and was paid again. AT&T at home: autopay scheduled. City of Brawley: paid by card with a convenience fee each time, and a late fee logged on its own.',
+      'SDG&E at Seaview: one payment split across two bills. SoCalGas: a payment arrangement with an extra installment toward it. SDG&E Suite 100: an arrangement just made whose $120.00 down payment is due in ten days — it asks for the down payment, not an installment, until a payment of it is logged (deleting that payment makes it due again). Cox Business: an autopay that failed and was paid again. AT&T at home: autopay scheduled. City of Brawley: paid by card with a convenience fee each time, and a late fee logged on its own.',
       'The accounts named; Log payment on any of them');
   }
 

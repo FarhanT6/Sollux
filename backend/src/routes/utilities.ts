@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { downPaymentDue } from '../lib/planDownPayment';
 import { nextBillExpected } from '../services/nextFetch';
 import { websiteFor, isLookupPage, isLookupAccount, lookupStartFor } from '../lib/providerDirectory';
 import { allocateAccountPayments } from '../lib/paymentAllocation';
@@ -613,8 +614,11 @@ const PaymentPlanSchema = z.object({
   monthlyAmount:  z.number().positive(),
   // Charged with each installment; paid every month, never off the balance.
   installmentFee: z.number().min(0).optional().nullable(),
-  // Paid up front; off the balance from the start.
+  // Paid up front; off the balance from the start — unless it is due on a date and not paid yet.
   downPayment:    z.number().min(0).optional().nullable(),
+  // When the down payment is due (YYYY-MM-DD), and whether it has been paid already.
+  downPaymentDue: z.string().regex(/^\d{4}-\d{2}-\d{2}/).optional().nullable(),
+  downPaymentPaid: z.boolean().optional(),
   startDate:      z.string(),        // ISO date string
   description:    z.string().optional(),
   // Installments already made before the plan was entered here, so the
@@ -650,13 +654,26 @@ router.post('/:id/payment-plan', async (req, res, next) => {
     if (!account) return res.status(404).json({ error: 'Not found' });
 
     const body = PaymentPlanSchema.parse(req.body);
-    const remaining = Math.max(0, Number((body.totalAmount - (body.downPayment ?? 0) - (body.installmentsMade ?? 0) * body.monthlyAmount).toFixed(2)));
+    const existing = await db.paymentPlan.findUnique({ where: { utilityAccountId: req.params.id } });
+    // A down payment due on a date and not paid yet stays on the plan until a payment pays it
+    // (services/planApplication.ts); with no due date it was paid when the plan was made, as before.
+    const down = body.downPayment ?? 0;
+    const downDue = down > 0 && body.downPaymentDue ? new Date(`${body.downPaymentDue.slice(0, 10)}T00:00:00.000Z`) : null;
+    const downPaid = down <= 0 || !downDue || body.downPaymentPaid === true;
+    const remaining = Math.max(0, Number((body.totalAmount - (downPaid ? down : 0) - (body.installmentsMade ?? 0) * body.monthlyAmount).toFixed(2)));
+    // Marked unpaid again: the payment that had paid it no longer did.
+    if (!downPaid && existing?.downPaymentPaymentId) {
+      await db.payment.updateMany({ where: { id: existing.downPaymentPaymentId, utilityAccountId: req.params.id }, data: { planApplied: null } });
+    }
     const fields = {
       totalAmount:      body.totalAmount,
       remainingBalance: remaining,
       monthlyAmount:    body.monthlyAmount,
       installmentFee:   body.installmentFee ?? null,
       downPayment:      body.downPayment ?? null,
+      downPaymentDue:   downDue,
+      downPaymentPaidAt: downDue && downPaid ? existing?.downPaymentPaidAt ?? new Date() : null,
+      downPaymentPaymentId: downDue && downPaid ? existing?.downPaymentPaymentId ?? null : null,
       startDate:        new Date(body.startDate),
       description:      body.description,
       status:           remaining <= 0 ? 'COMPLETED' as const : 'ACTIVE' as const,
@@ -679,11 +696,15 @@ router.patch('/:id/payment-plan', async (req, res, next) => {
     const plan = await db.paymentPlan.findUnique({ where: { utilityAccountId: req.params.id } });
     if (!plan) return res.status(404).json({ error: 'No payment plan' });
 
-    const { applyPayment, remainingBalance, status, monthlyAmount, installmentFee, description } = req.body;
+    const { applyPayment, remainingBalance, status, monthlyAmount, installmentFee, description, downPaymentPaid } = req.body;
 
     let newRemaining = Number(plan.remainingBalance);
+    // The down payment still due, marked paid by hand (a payment not logged here): off the plan from now.
+    const down = downPaymentPaid === true ? downPaymentDue(plan) : null;
 
-    if (typeof applyPayment === 'number' && applyPayment > 0) {
+    if (down) {
+      newRemaining = Math.max(0, Number((newRemaining - down.amount).toFixed(2)));
+    } else if (typeof applyPayment === 'number' && applyPayment > 0) {
       newRemaining = Math.max(0, newRemaining - applyPayment);
     } else if (typeof remainingBalance === 'number') {
       newRemaining = Math.max(0, remainingBalance);
@@ -700,6 +721,7 @@ router.patch('/:id/payment-plan', async (req, res, next) => {
         ...(typeof monthlyAmount === 'number' ? { monthlyAmount } : {}),
         ...(installmentFee !== undefined ? { installmentFee: typeof installmentFee === 'number' ? installmentFee : null } : {}),
         ...(description !== undefined ? { description } : {}),
+        ...(down ? { downPaymentPaidAt: new Date() } : {}),
       },
     });
     res.json(updated);
