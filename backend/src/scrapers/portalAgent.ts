@@ -476,7 +476,23 @@ export function filedWords(r: IntakeResult): string {
   return `a file Sollux could not save (${r.error.slice(0, 120)})`;
 }
 
-export async function capturePdf(ctx: BrowserContext, page: Page, action: () => Promise<void>, remoteFiles?: () => Promise<Buffer[]>, late?: (pdfs: Buffer[]) => Promise<void>): Promise<Buffer | null> {
+/**
+ * A tab that is a bill laid out as a web page, not a PDF on its way (Imperial County's MPTS "View current tax bill"
+ * opens RollCatCS.aspx, the bill in HTML): plenty of text with amounts in it. A "Preparing your invoice…" tab, which
+ * does turn into a download, has neither.
+ */
+export async function isBillPage(p: Page): Promise<boolean> {
+  return p.evaluate(() => {
+    if (document.contentType && document.contentType !== 'text/html') return false;
+    const text = document.body?.innerText ?? '';
+    const amounts = text.match(/\$?\d{1,3}(,\d{3})*\.\d{2}\b/g) ?? [];
+    return text.length > 1200 && amounts.length >= 3 && /tax bill|property tax|amount due|total due|statement|invoice/i.test(text);
+  }).catch(() => false);
+}
+
+export async function capturePdf(ctx: BrowserContext, page: Page, action: () => Promise<void>, remoteFiles?: () => Promise<Buffer[]>, late?: (pdfs: Buffer[]) => Promise<void>,
+  /** The click opened the bill as a web page: handed over while it is open, and the wait for a PDF ends. */
+  onBillPage?: (p: Page) => Promise<void>): Promise<Buffer | null> {
   let got: Buffer | null = null;
   const onDownload = async (d: Download) => {
     try { const p = await d.path(); if (p) { const b = await fs.promises.readFile(p); if (b.subarray(0, 1024).includes('%PDF-')) got = b; } } catch { /* ignore */ }
@@ -507,6 +523,10 @@ export async function capturePdf(ctx: BrowserContext, page: Page, action: () => 
     await action();
     let deadline = Date.now() + 20000;
     let polled = Date.now();
+    // The tab the click opened is dealt with once. Before, every pass of this loop took it up again and, on the
+    // owner's computer, pushed the deadline another 90 s out — a tab that never gave a PDF (a bill laid out as a
+    // page) kept the run waiting with no end, out of reach of Cancel.
+    let tabSeen = false;
     while (!got && Date.now() < deadline) {
       // On the owner's computer Chrome saves the PDF there, and the connector
       // sends it up (a "View/Print" that builds the PDF on the spot, which no
@@ -517,8 +537,9 @@ export async function capturePdf(ctx: BrowserContext, page: Page, action: () => 
         if (pdf) { got = pdf; break; }
       }
       await page.waitForTimeout(500);
-      const np = await Promise.race([newPage, new Promise<null>(r => setTimeout(() => r(null), 10))]);
+      const np = tabSeen ? null : await Promise.race([newPage, new Promise<null>(r => setTimeout(() => r(null), 10))]);
       if (np && !got) {
+        tabSeen = true;
         // On the owner's computer a tab that builds the PDF ("Preparing your
         // invoice…") can take a minute before Chrome downloads it: wait for it,
         // and do not close the tab before then (that cancels the download).
@@ -543,6 +564,12 @@ export async function capturePdf(ctx: BrowserContext, page: Page, action: () => 
           }
           const res = got ? null : await ctx.request.get(url).catch(() => null);
           if (res && (res.headers()['content-type'] ?? '').includes('pdf')) { const b = Buffer.from(await res.body()); if (b.subarray(0, 1024).includes('%PDF-')) got = b; }
+          // The bill itself as a page: no PDF is coming. Waiting 90 s (and 45 more after) for one made each click on
+          // Imperial County's View current tax bill cost over two minutes, and a lookup ran past five.
+          if (!got && onBillPage && await isBillPage(np)) {
+            await onBillPage(np).catch(() => {});
+            deadline = Math.min(deadline, Date.now() + 3000);
+          }
         }
         // Left open until the end: a pop-up closed now would cancel a download still arriving.
         popups.push(np);

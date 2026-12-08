@@ -7,15 +7,44 @@
 /** Where to start, when Sollux knows the county's tax site. Keyed "ST:county" in lower case. */
 const COUNTY_SITES: Record<string, string> = {
   'ca:san diego': 'https://www.sdttc.com/',
-  'ca:imperial': 'https://treasurer-taxcollector.imperialcounty.org/',
   'ca:riverside': 'https://countytreasurer.org/',
   'ca:san bernardino': 'https://www.sbcountyatc.gov/',
   'fl:brevard': 'https://brevard.county-taxes.com/public',
 };
 
-export function startUrlFor(state: string | null | undefined, county: string | null | undefined, apn: string, city?: string | null): string {
+/**
+ * Counties whose tax search is on MPTS (Megabyte, mptsweb.com), by its code in the address. The treasurer's own
+ * home page only links there (Pay Taxes Online → search → tax details), which cost a lookup several pages and tabs;
+ * the parcel's Tax Details page opens straight from its number.
+ */
+const MPTS_COUNTIES: Record<string, string> = { 'ca:imperial': 'imperial' };
+
+/** The fiscal year a California tax bill is for, by its first year: July 1 on. */
+export const taxYearStart = (today: string) => { const [y, m] = today.split('-').map(Number); return m >= 7 ? y : y - 1; };
+
+function mptsPages(code: string, apn: string, today: string): { main: string | null; search: string } {
+  const digits = apn.replace(/\D/g, '');
+  const asmt = digits.length === 12 ? digits : digits.length === 9 ? `${digits}000` : null;
+  const base = `https://common2.mptsweb.com/MBC/${code}/tax`;
+  return { main: asmt ? `${base}/main/${asmt}/${taxYearStart(today)}/0000` : null, search: `${base}/search` };
+}
+
+/** What the agent is told about a county's tax site it would otherwise have to work out page by page. */
+export function siteNoteFor(state: string | null | undefined, county: string | null | undefined, apn: string, today: string): string {
+  const key = `${String(state ?? '').trim().toLowerCase()}:${String(county ?? '').trim().toLowerCase().replace(/\s+county$/, '')}`;
+  const code = MPTS_COUNTIES[key];
+  if (!code) return '';
+  const { main, search } = mptsPages(code, apn, today);
+  return `This county's tax site is MPTS (mptsweb.com).${main ? ` The parcel's Tax Details page is ${main} (open now); if it does not show the parcel,` : ''} search by the parcel number at ${search}.
+Its tabs: TAXES (the current year's installments — amount, due, paid or not), ASSESSMENT INFO (the values on the roll), TAX CODE INFO, and PAY DEFAULTED TAXES (a default number, whether a pay plan is in effect, the annual payment and the balance — report it in defaults: status PLAN when a pay plan is in effect, payPlan.installment the annual payment, payPlan.balance the balance; the default date is printed on the bill).
+VIEW CURRENT TAX BILL opens the bill as a page in a new tab: call download_bill on it once — you are given its text — and never click it again. The year is in the Tax Details page's address (…/${main ? taxYearStart(today) : 'YEAR'}/0000): an earlier year may open by changing it; if not, use the site's own links.`;
+}
+
+export function startUrlFor(state: string | null | undefined, county: string | null | undefined, apn: string, city?: string | null, today = new Date().toISOString().slice(0, 10)): string {
   const st = String(state ?? '').trim().toLowerCase();
   const co = String(county ?? '').trim().toLowerCase().replace(/\s+county$/, '');
+  const mpts = MPTS_COUNTIES[`${st}:${co}`];
+  if (mpts) { const pages = mptsPages(mpts, apn, today); return pages.main ?? pages.search; }
   const known = COUNTY_SITES[`${st}:${co}`];
   if (known) return known;
   // Most Florida tax collectors are on Grant Street's county-taxes.com.
