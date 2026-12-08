@@ -20,7 +20,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import { Prisma } from '@prisma/client';
 import fs from 'fs';
 import { db } from '../config/db';
-import { describe, tickCaptcha, captchaPassed, capturePdf } from '../scrapers/portalAgent';
+import { describe, tickCaptcha, captchaPassed, capturePdf, pageAsPdf } from '../scrapers/portalAgent';
 import { createHash } from 'crypto';
 import { uploadDocument } from './s3Service';
 import { refLocator } from '../scrapers/portalRecipe';
@@ -29,7 +29,8 @@ import { BaseScraperProvider } from '../scrapers/base';
 import { connectorFor, filesUrlFor } from './connector';
 import { meteredCreate, paramsFor, PRIMARY_MODEL } from '../ai/models';
 import { withAiContext, costOf, checkBudget } from '../ai/meter';
-import { startUrlFor, cleanReport, sameStreetAddress, sameTaxYear, type LookupReport } from '../lib/taxLookupReport';
+import { startUrlFor, siteNoteFor, cleanReport, sameStreetAddress, sameTaxYear, type LookupReport } from '../lib/taxLookupReport';
+import { homeToday } from '../lib/rentDueState';
 import { SANDIEGO_ADDRAPN, inSanDiegoCounty, streetParts, pickFields, whereFor, candidatesFrom, addressLabel, nearbyWhere, nearbyCandidates } from '../lib/sanGisParcels';
 
 export { startUrlFor, cleanReport };
@@ -417,8 +418,8 @@ For each year you report, say in readFrom where on the site you read it (the cur
 Work in this order and report early rather than late: the current bill first, then defaulted / prior years, then values. Rules: read only. Never pay, never start a payment or checkout, never enroll, never sign in, never enter anything but the parcel number. Prefer official county pages and the vendors they link to; ignore paid aggregators and ads. Human checks: a "protected by reCAPTCHA" badge or a check you cannot see is not a block — fill in the search and press it (Begin Search / Search). Only a visible "I'm not a robot" / "Verify you are human" checkbox is: call tick_captcha, then press the search. Never report a captcha before you have pressed the search; if the search is still refused after that, try the county's other official search once, then report found false and say why.
 When done, call report once with the parcel number and everything the pages showed — never estimate a figure the page did not show.
 What Sollux already has for this parcel:
-${onFile}`;
-  const out = await browse(p.userId, startUrlFor(p.state, p.county, p.apn ?? '', p.city), system, TOOLS.find(t => t.name === 'report')!, READ, say, cancelled);
+${onFile}${(() => { const note = siteNoteFor(p.state, p.county, p.apn ?? '', homeToday()); return note ? `\n\n${note}` : ''; })()}`;
+  const out = await browse(p.userId, startUrlFor(p.state, p.county, p.apn ?? '', p.city, homeToday()), system, TOOLS.find(t => t.name === 'report')!, READ, say, cancelled);
   run.steps = out.steps; run.costUsd = out.costUsd; run.cloudBecause = out.cloudBecause; run.bills = out.bills;
   if (!out.input) { run.error = out.error ?? 'The tax search did not finish.'; return run; }
   run.report = cleanReport(out.input);
@@ -662,7 +663,19 @@ async function browse(userId: string, start: string, system: string, finishTool:
               if (bills.length >= MAX_BILL_PDFS) { content = `${MAX_BILL_PDFS} bill PDFs kept already — carry on reading and report.`; break; }
               if (waiting.includes(year) || bills.some(b => sameTaxYear(b.taxYear, year))) { content = await after(`The ${year} bill was asked for already${waiting.includes(year) ? ' and is still coming down — it is kept when it arrives' : ' and is kept'}: do not click it again. Carry on.`); break; }
               say(`downloading the ${year} tax bill`);
-              let pdf = await capturePdf(ctx, page, () => refLocator(page, Number(i.ref)).click({ timeout: 10000 }), remoteFiles, cameLate);
+              // A bill that opens as a web page (Imperial County's MPTS: View current tax bill opens the bill in HTML):
+              // kept as a PDF of the page and read from its text, at once — no PDF is coming to wait for.
+              let billPage: { pdf: Buffer | null; text: string } | null = null;
+              let pdf = await capturePdf(ctx, page, () => refLocator(page, Number(i.ref)).click({ timeout: 10000 }), remoteFiles, cameLate, async tab => {
+                const text = await tab.evaluate(() => document.body?.innerText ?? '').catch(() => '');
+                billPage = { pdf: await pageAsPdf(tab), text: text.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').slice(0, 12_000) };
+              });
+              const asPage = billPage as { pdf: Buffer | null; text: string } | null;
+              if (!pdf && asPage) {
+                if (asPage.pdf) keep(asPage.pdf, year);
+                content = await after(`The ${year} bill opened as a page, not a PDF${asPage.pdf ? ': kept a PDF of it' : ''}. Do not click it again. Its text:\n\n${asPage.text}\n\nRead the ${year} figures from it, then carry on.`);
+                break;
+              }
               // On the owner's computer a large bill (San Diego's run to 4 MB) can take longer than the click waits:
               // wait for it here rather than have the agent click again (each click is another download).
               for (const until = Date.now() + (remoteFiles ? 45_000 : 0); !pdf && Date.now() < until;) {

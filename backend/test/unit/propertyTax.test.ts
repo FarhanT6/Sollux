@@ -91,3 +91,19 @@ test('each year the lookup reads keeps where on the site it was read', async () 
   ] });
   assert.deepEqual(r.years!.map(y => [y.readFrom, y.pageUrl]), [['current bill page', 'https://county.example.gov/bill?apn=1234567800'], ['defaulted bill', null]]);
 });
+
+test('Imperial County starts on the parcel’s MPTS Tax Details page, for the fiscal year under way', async () => {
+  const { startUrlFor, siteNoteFor, taxYearStart } = await import('../../src/lib/taxLookupReport');
+  assert.equal(taxYearStart('2026-12-08'), 2026);
+  assert.equal(taxYearStart('2027-03-01'), 2026);
+  assert.equal(taxYearStart('2027-07-01'), 2027);
+  // A made-up parcel number, with and without its last three digits.
+  assert.equal(startUrlFor('CA', 'Imperial County', '012-345-678-000', null, '2026-12-08'), 'https://common2.mptsweb.com/MBC/imperial/tax/main/012345678000/2026/0000');
+  assert.equal(startUrlFor('CA', 'Imperial', '012-345-678', null, '2027-02-01'), 'https://common2.mptsweb.com/MBC/imperial/tax/main/012345678000/2026/0000');
+  // No parcel number to open it by: the county's search.
+  assert.equal(startUrlFor('CA', 'Imperial', '', null, '2026-12-08'), 'https://common2.mptsweb.com/MBC/imperial/tax/search');
+  const note = siteNoteFor('CA', 'Imperial', '012-345-678-000', '2026-12-08');
+  assert.match(note, /PAY DEFAULTED TAXES/);
+  assert.match(note, /never click it again/);
+  assert.equal(siteNoteFor('CA', 'San Diego', '123', '2026-12-08'), '');
+});
