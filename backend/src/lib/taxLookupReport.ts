@@ -150,3 +150,61 @@ export function houseNumberRange(address: string): { from: number; to: number } 
   const from = Number(m[1]), to = m[2] ? Number(m[2]) : from;
   return { from, to: to > from && to - from <= 40 ? to : from };
 }
+
+
+/**
+ * The fields read from a tax bill PDF the lookup downloaded (services/documentReader.ts `tax_bill`), as a year of the
+ * report. A lookup that downloaded the bills but reported no figures from the site (Imperial County's MPTS: the agent
+ * clicked eight bills and reported nothing) saved nothing — the bills had no year to go on — so the bills themselves
+ * are read and their years added.
+ */
+export function yearFromBill(f: Record<string, any>): LookupYear | null {
+  const taxYear = typeof f.taxYear === 'string' ? f.taxYear.trim() : '';
+  if (!taxYear || !/(19|20)\d{2}/.test(taxYear)) return null;
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const s = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const status = ['UNPAID', 'PAID', 'PARTIALLY_PAID', 'DELINQUENT'].includes(f.status) ? f.status : null;
+  return {
+    taxYear, annualTaxAmount: n(f.annualTaxAmount), status,
+    installment1Amount: n(f.installment1Amount), installment1Due: s(f.installment1Due), installment1Delinquent: s(f.installment1Delinquent), installment1Paid: s(f.installment1Paid),
+    installment2Amount: n(f.installment2Amount), installment2Due: s(f.installment2Due), installment2Delinquent: s(f.installment2Delinquent), installment2Paid: s(f.installment2Paid),
+    billNumber: s(f.billNumber), assessedValue: n(f.assessedValue), landValue: n(f.landValue), improvementValue: n(f.improvementValue), marketValue: n(f.marketValue),
+    exemptionsValue: n(f.exemptionsValue), exemptionsNote: s(f.exemptionsNote), baseYear: s(f.baseYear), taxRate: n(f.taxRate),
+    specialAssessments: Array.isArray(f.specialAssessments) ? f.specialAssessments : null,
+    penaltiesOwed: n(f.penaltiesOwed), balanceOwed: n(f.balanceOwed),
+    readFrom: "the county's tax bill PDF",
+  };
+}
+
+/**
+ * The report with what the bills read add: a year the site gave is filled where it left a figure out (the site's
+ * own figures stand — it knows of a payment made since the bill); a year only a bill gave is added; an earlier unpaid
+ * year a bill warns about is added as a default when the site gave none for it (on a plan when the bill says so).
+ */
+export function mergeBillYears(report: LookupReport | null, reads: Record<string, any>[]): { report: LookupReport; fromBills: number } {
+  const out: LookupReport = { ...(report ?? { found: false }), years: [...(report?.years ?? [])], defaults: [...(report?.defaults ?? [])] };
+  let fromBills = 0;
+  for (const f of reads) {
+    const y = yearFromBill(f);
+    if (!y) continue;
+    const i = out.years!.findIndex(x => sameTaxYear(x.taxYear, y.taxYear));
+    if (i < 0) { out.years!.push(y); fromBills++; }
+    else {
+      const have = out.years![i] as unknown as Record<string, unknown>;
+      const filled = { ...have };
+      let any = false;
+      for (const [k, v] of Object.entries(y)) if (v != null && (have[k] == null || (Array.isArray(have[k]) && !(have[k] as unknown[]).length)) && k !== 'readFrom') { filled[k] = v; any = true; }
+      if (any) { out.years![i] = filled as unknown as LookupYear; if (have.annualTaxAmount == null && y.annualTaxAmount != null) fromBills++; }
+    }
+    for (const d of Array.isArray(f.priorYearsDelinquent) ? f.priorYearsDelinquent : []) {
+      if (!d?.taxYear || out.defaults!.some(x => sameTaxYear(x.taxYear, d.taxYear) || (d.defaultNumber && x.defaultNumber === d.defaultNumber))) continue;
+      out.defaults!.push({
+        taxYear: String(d.taxYear), status: d.onPlan ? 'PLAN' : 'OPEN', defaultNumber: d.defaultNumber ?? null, defaultDate: d.defaultDate ?? null,
+        amountToRedeem: typeof d.amount === 'number' ? d.amount : null, certificateHolder: d.certificateHolder ?? null,
+        notes: "From the county's tax bill" + (d.onPlan ? ': an installment plan for it is in effect.' : '.'),
+      });
+    }
+  }
+  if (out.years!.some(y => y.annualTaxAmount != null || y.installment1Amount != null) || out.defaults!.length) out.found = true;
+  return { report: out, fromBills };
+}

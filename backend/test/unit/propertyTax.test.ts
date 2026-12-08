@@ -107,3 +107,24 @@ test('Imperial County starts on the parcel’s MPTS Tax Details page, for the fi
   assert.match(note, /never click it again/);
   assert.equal(siteNoteFor('CA', 'San Diego', '123', '2026-12-08'), '');
 });
+
+test('bills the lookup downloaded add their years when the site gave none, and fill what it left out', async () => {
+  const { mergeBillYears } = await import('../../src/lib/taxLookupReport');
+  // The site reported nothing; three copies of one bill and a prior year's bill were read.
+  const bill = { taxYear: '2026-2027', annualTaxAmount: 2400.5, installment1Amount: 1200.25, installment2Amount: 1200.25, status: 'UNPAID', landValue: 50000, improvementValue: 100000,
+    priorYearsDelinquent: [{ taxYear: '2020-2021', defaultNumber: 'DEF000000001', defaultDate: '2021-06-30', amount: null, onPlan: true }] };
+  const r = mergeBillYears({ found: true, notes: 'Bills downloaded.' }, [bill, bill, { ...bill, taxYear: '2025-2026', annualTaxAmount: 2350, priorYearsDelinquent: null }]);
+  assert.equal(r.report.found, true);
+  assert.deepEqual(r.report.years!.map(y => [y.taxYear, y.annualTaxAmount, y.readFrom]), [['2026-2027', 2400.5, "the county's tax bill PDF"], ['2025-2026', 2350, "the county's tax bill PDF"]]);
+  assert.equal(r.fromBills, 2);
+  assert.deepEqual(r.report.defaults!.map(d => [d.taxYear, d.status, d.defaultNumber]), [['2020-2021', 'PLAN', 'DEF000000001']]);
+
+  // The site's own figures stand; the bill fills only what the site left out.
+  const site = { found: true, years: [{ taxYear: '2026-27', annualTaxAmount: 2400.5, status: 'PAID' as const, installment1Paid: '2026-11-30' }] };
+  const m = mergeBillYears(site, [bill]);
+  assert.equal(m.report.years!.length, 1);
+  assert.deepEqual([m.report.years![0].status, m.report.years![0].installment1Paid, m.report.years![0].landValue], ['PAID', '2026-11-30', 50000]);
+  assert.equal(m.fromBills, 0);
+  // Nothing read: still not found.
+  assert.equal(mergeBillYears(null, [{ taxYear: null }]).report.found, false);
+});
