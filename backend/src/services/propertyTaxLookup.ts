@@ -29,7 +29,7 @@ import { BaseScraperProvider } from '../scrapers/base';
 import { connectorFor, filesUrlFor } from './connector';
 import { meteredCreate, paramsFor, PRIMARY_MODEL } from '../ai/models';
 import { withAiContext, costOf, checkBudget } from '../ai/meter';
-import { startUrlFor, siteNoteFor, cleanReport, sameStreetAddress, sameTaxYear, type LookupReport } from '../lib/taxLookupReport';
+import { startUrlFor, siteNoteFor, cleanReport, sameStreetAddress, sameTaxYear, mergeBillYears, type LookupReport } from '../lib/taxLookupReport';
 import { homeToday } from '../lib/rentDueState';
 import { SANDIEGO_ADDRAPN, inSanDiegoCounty, streetParts, pickFields, whereFor, candidatesFrom, addressLabel, nearbyWhere, nearbyCandidates } from '../lib/sanGisParcels';
 
@@ -198,6 +198,18 @@ export async function lookupPropertyTax(propertyId: string, onProgress?: (t: str
     if (await cancelled()) return { ok: false, report: null, error: 'Cancelled.', steps, costUsd };
     const run = await readTaxes(p, t => onProgress?.(`Reading the tax bill · ${t}`), cancelled);
     run.steps += steps; run.costUsd += costUsd;
+    // The bills it downloaded are read for their years and figures: a lookup that downloaded eight bills but reported
+    // nothing from the site saved nothing (the bills had no year to go on).
+    if (run.bills?.length && run.error !== 'Cancelled.' && !(await cancelled())) {
+      const got = await readLookupBills(p, run.bills, run.report, t => onProgress?.(`Reading the tax bill · ${t}`));
+      run.bills = got.bills;
+      run.costUsd += got.costUsd;
+      if (got.reads.length) {
+        const merged = mergeBillYears(run.report, got.reads);
+        run.report = { ...merged.report, apn: merged.report.apn ?? p.apn };
+        if (run.report.found && !run.ok) { run.ok = true; run.error = undefined; }
+      }
+    }
     if (run.report?.found) run.saved = await saveReport(p.id, { ...run.report, apn: run.report.apn ?? p.apn });
     // The bills downloaded go on their years (once a year exists): never over a bill already there.
     if (run.bills?.length) run.billPdfs = await saveBillPdfs(p.userId, p.id, run.bills);
@@ -690,7 +702,13 @@ async function browse(userId: string, start: string, system: string, finishTool:
                 break;
               }
               const kept = keep(pdf, year);
-              content = await after(kept === year ? `Kept the ${year} tax bill PDF (${Math.round(pdf.length / 1024)} KB). Carry on.` : `That is the same PDF as the ${kept} bill already kept — not kept again.`);
+              // Its text, so the figures are read from the bill now (the agent cannot open a PDF): a lookup that kept
+              // eight bills and saw none of them reported no figures at all.
+              const { layoutText } = await import('./pdfForms');
+              const billText = kept === year ? (await layoutText(pdf).catch(() => '')).replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').slice(0, 12_000) : '';
+              content = await after(kept === year
+                ? `Kept the ${year} tax bill PDF (${Math.round(pdf.length / 1024)} KB).${billText.length > 200 ? ` Its text:\n\n${billText}\n\nRead the year it is for and its figures from it (report that year, whatever you called it), then carry on.` : ' Carry on.'}`
+                : `That is the same PDF as the ${kept} bill already kept — not kept again.`);
               break;
             }
             case 'tick_captcha': {
@@ -759,6 +777,44 @@ function present<T extends Record<string, unknown>>(o: T): Partial<T> {
  * Put each downloaded tax bill PDF on its tax year (the year's "bill" in Sollux, read through a signed URL)
  * — only on a year on file that has none, so a bill the owner uploaded is never replaced. How many were put.
  */
+/**
+ * The tax bill PDFs a lookup downloaded, read with the same reader as + Year → upload (documentReader `tax_bill`): the
+ * year each is for (it goes on that year, whatever year the agent called it) and its figures. Copies of one bill — a
+ * county site that builds a fresh PDF on each click — are read once, by their text without the time it was printed.
+ * A bill for another parcel is dropped. Returns what was read, the bills to keep, and what the reads cost.
+ */
+async function readLookupBills(p: Prop, bills: { taxYear: string; pdf: Buffer }[], report: LookupReport | null, say: (t: string) => void): Promise<{ reads: Record<string, any>[]; bills: { taxYear: string; pdf: Buffer }[]; costUsd: number }> {
+  const { readDocument } = await import('./documentReader');
+  const { layoutText } = await import('./pdfForms');
+  const startedAt = new Date();
+  const apn = (p.apn ?? '').replace(/\D/g, '');
+  const read = new Map<string, string>(); // a bill's text → the year it read as
+  const reads: Record<string, any>[] = [];
+  const kept: { taxYear: string; pdf: Buffer }[] = [];
+  for (const [i, b] of bills.entries()) {
+    say(`reading the bills it downloaded · ${i + 1} of ${bills.length}`);
+    const text = (await layoutText(b.pdf).catch(() => '')).replace(/\b\d{1,2}:\d{2}(:\d{2})?\s*[AP]M\b/gi, '').replace(/\s+/g, ' ').trim();
+    const twin = text.length > 200 ? read.get(text) : undefined;
+    if (twin) { kept.push({ ...b, taxYear: twin }); continue; }
+    // The agent read this year's figures (from the bill's text, or the site): nothing to pay for again.
+    if (report?.years?.some(y => sameTaxYear(y.taxYear, b.taxYear) && y.annualTaxAmount != null)) { kept.push(b); if (text.length > 200) read.set(text, b.taxYear); continue; }
+    try {
+      const { fields } = await withAiContext({ userId: p.userId, source: 'tax-lookup' }, () => readDocument('tax_bill', [{ name: `tax-bill-${i + 1}.pdf`, data: b.pdf.toString('base64') }], p.userId));
+      const billApn = String(fields.apn ?? '').replace(/\D/g, '');
+      if (billApn.length >= 9 && apn.length >= 9 && billApn.slice(0, 9) !== apn.slice(0, 9)) continue; // another parcel's bill
+      const year = typeof fields.taxYear === 'string' && fields.taxYear.trim() ? fields.taxYear.trim() : b.taxYear;
+      if (text.length > 200) read.set(text, year);
+      kept.push({ ...b, taxYear: year });
+      reads.push({ ...fields, taxYear: year });
+    } catch (err) {
+      console.warn('[TaxLookup] a downloaded bill was not read:', err instanceof Error ? err.message : err);
+      kept.push(b);
+    }
+  }
+  const spent = await db.aiUsage.aggregate({ where: { userId: p.userId, feature: 'read-tax_bill', createdAt: { gte: startedAt } }, _sum: { costUsd: true } }).catch(() => null);
+  return { reads, bills: kept, costUsd: Number(spent?._sum.costUsd ?? 0) };
+}
+
 export async function saveBillPdfs(userId: string, propertyId: string, bills: { taxYear: string; pdf: Buffer }[]): Promise<number> {
   const years = await db.taxAssessment.findMany({ where: { propertyId }, select: { id: true, taxYear: true, documentS3Key: true } });
   let put = 0;

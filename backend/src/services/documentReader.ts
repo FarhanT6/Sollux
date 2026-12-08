@@ -75,7 +75,7 @@ Return ONLY valid JSON, no markdown:
   "specialAssessments": [{ "name": "as printed, e.g. 'CFD 2004-1 Mello-Roos' or 'Vector Control'", "amount": number — the annual amount, "phone": "the agency phone if printed, or null", "cfd": true when it is a Mello-Roos / Community Facilities District / CDD charge }] or null — every fixed charge, direct assessment and special assessment listed,
   "penaltiesOwed": number or null — delinquent penalties and costs shown as owing,
   "balanceOwed": number or null — the total amount shown as still owing, if the bill or statement prints one,
-  "priorYearsDelinquent": [{ "taxYear": "as printed", "defaultNumber": "default / redemption / certificate number or null", "amount": number or null, "certificateHolder": "or null" }] or null — any earlier unpaid years the bill warns about,
+  "priorYearsDelinquent": [{ "taxYear": "as printed — for a California default with only a default date printed, the fiscal year that ended then (default date 06/30/2021 → '2020-2021')", "defaultNumber": "default / redemption / certificate number or null", "defaultDate": "YYYY-MM-DD or null", "amount": number or null, "certificateHolder": "or null", "onPlan": true when the bill says an installment / payment plan for them is in effect }] or null — any earlier unpaid years the bill warns about,
   "notes": "anything unusual, or null"
 }
 A bill with a single annual amount (Florida, Texas, West Virginia) reports it as installment1 and leaves installment2 null.`,
@@ -356,7 +356,7 @@ export function shape(kind: ReadKind, d: any): Record<string, any> {
         : null,
       priorYearsDelinquent: Array.isArray(d.priorYearsDelinquent)
         ? d.priorYearsDelinquent.filter((y: any) => y && str(y.taxYear)).slice(0, 20)
-          .map((y: any) => ({ taxYear: str(y.taxYear)!, defaultNumber: str(y.defaultNumber), amount: num(y.amount), certificateHolder: str(y.certificateHolder) }))
+          .map((y: any) => ({ taxYear: str(y.taxYear)!, defaultNumber: str(y.defaultNumber), defaultDate: day(y.defaultDate), amount: num(y.amount), certificateHolder: str(y.certificateHolder), onPlan: y.onPlan === true }))
         : null,
     };
   }
