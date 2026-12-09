@@ -56,6 +56,7 @@ export function openBalanceOf(s: any): number | null {
  */
 export function arrearsPaidSince(s: any, payments: any[] = [], statements: any[] = []): number {
   if (!s?.statementDate) return 0;
+  payments = asOfNewestBill(statements, payments);
   const since = new Date(s.statementDate).getTime();
   const issued = new Map(statements.map(x => [x.id, new Date(x.statementDate).getTime()]));
   return payments
@@ -81,8 +82,9 @@ export function arrearsPaidSince(s: any, payments: any[] = [], statements: any[]
  * logged "not against a specific bill" used to change nothing but the
  * total paid.
  */
-export function unlinkedPaidSince(s: any, payments: any[] = []): number {
+export function unlinkedPaidSince(s: any, payments: any[] = [], statements?: any[]): number {
   if (!s?.statementDate) return 0;
+  payments = asOfNewestBill(statements, payments);
   const since = new Date(s.statementDate).getTime() - 86400000;
   return payments
     .filter(p => !p.statementId && p.status !== 'FAILED' && p.status !== 'PENDING' && new Date(p.paymentDate).getTime() >= since)
@@ -101,7 +103,7 @@ export function unlinkedPaidSince(s: any, payments: any[] = []): number {
 export function paidSinceSplit(s: any, payments: any[] = [], statements: any[] = []): { towardArrears: number; towardCharge: number; total: number } {
   const carried = s?.pastDueCarried != null ? Math.max(0, Number(s.pastDueCarried)) : 0;
   const older = arrearsPaidSince(s, payments, statements);
-  const unlinked = unlinkedPaidSince(s, payments);
+  const unlinked = unlinkedPaidSince(s, payments, statements);
   const fromOlder = Math.min(carried, older);
   const fromUnlinked = Math.min(carried - fromOlder, unlinked);
   const towardArrears = Number((fromOlder + fromUnlinked).toFixed(2));
@@ -120,6 +122,7 @@ export function liveCarriedOf(s: any, payments: any[] = [], statements: any[] = 
 // may not yet have posted on the provider's API. Sums all payments dated on/after
 // the statement date; if the sum covers the open balance, treat as paid.
 export function isStatementPaid(s: any, payments: any[] = [], priorSettled = false, statements: any[] = []): boolean {
+  payments = asOfNewestBill(statements, payments);
   // What this bill still needs: its own charge, plus what it carried in —
   // unless the bill that balance came from is already settled, in which
   // case the carried figure is stale and only the charge counts. Paying
@@ -183,6 +186,75 @@ export function isUpcoming(s: any): boolean {
 export function newestIssued<T extends { statementDate?: string | null }>(statements: T[]): T | null {
   const sorted = [...(statements ?? [])].sort((a, b) => new Date(b.statementDate ?? 0).getTime() - new Date(a.statementDate ?? 0).getTime());
   return sorted.find(s => !isUpcoming(s)) ?? sorted[0] ?? null;
+}
+
+/**
+ * Payments as the newest bill stands. Every rule here takes a payment dated before a bill as already on
+ * it — counted in the balance it carried. A payment made in the days before a bill prints often is not:
+ * the provider had not received it yet. A water bill carried the past due the owner had
+ * paid the day before its date, and Owed now, every bill's Owed now and what to pay this month stayed
+ * as they were. The bill says what it counted: the payments received it printed, else what
+ * the bill before asked less what it carried in. Payments in its cycle (from the bill before) beyond
+ * that are not on it, newest first, and count as paid since it: they are moved to its date (a part of one
+ * when only a part is missing). Nothing moves when the bill gives neither figure. The same rule is
+ * `notOnBill` in backend/src/lib/notOnBill.ts. Idempotent: what it returns comes back unchanged.
+ */
+const AS_OF_BILL = new WeakSet<any[]>();
+const asOfBillMemo = new WeakMap<any[], WeakMap<any[], any[]>>();
+export function asOfNewestBill(statements: any[] | undefined, payments: any[] | undefined): any[] {
+  const pays = payments ?? [];
+  if (!pays.length || !statements?.length || AS_OF_BILL.has(pays)) return pays;
+  const hit = asOfBillMemo.get(pays)?.get(statements);
+  if (hit) return hit;
+  const out = movePaymentsNotOnBill(statements, pays);
+  if (out !== pays) AS_OF_BILL.add(out);
+  if (!asOfBillMemo.has(pays)) asOfBillMemo.set(pays, new WeakMap());
+  asOfBillMemo.get(pays)!.set(statements, out);
+  return out;
+}
+
+/** What the newest bill counted of the money paid in its cycle: its printed payments received, else what the bill before asked less what this one carried in. */
+export function countedByBill(latest: any, prior: any | undefined, payments: any[] = []): number | null {
+  if (latest?.amountPaid != null) return Math.max(0, Number(latest.amountPaid));
+  if (!prior || latest?.pastDueCarried == null) return null;
+  const before = printedTotalOf(prior, payments);
+  if (before == null) return null;
+  return Math.max(0, Number((before - Number(latest.pastDueCarried)).toFixed(2)));
+}
+
+function movePaymentsNotOnBill(statements: any[], payments: any[]): any[] {
+  const issued = statements.filter(s => s?.statementDate && !isUpcoming(s))
+    .sort((a, b) => new Date(b.statementDate).getTime() - new Date(a.statementDate).getTime());
+  const latest = issued[0];
+  if (!latest) return payments;
+  const at = new Date(latest.statementDate).getTime();
+  const from = issued[1] ? new Date(issued[1].statementDate).getTime() : at - 35 * 86400000;
+  const inCycle = payments
+    .filter(p => p.status !== 'FAILED' && p.status !== 'PENDING' && p.paymentDate)
+    .filter(p => { const t = new Date(p.paymentDate).getTime(); return t >= from && t < at; })
+    .sort((a, b) => new Date(b.paymentDate).getTime() - new Date(a.paymentDate).getTime());
+  if (!inCycle.length) return payments;
+  const counted = countedByBill(latest, issued[1], payments);
+  if (counted == null) return payments;
+  let left = Number((inCycle.reduce((t, p) => t + towardBills(p), 0) - counted).toFixed(2));
+  if (left <= 0.005) return payments;
+  const moved = new Map<any, number>();
+  for (const p of inCycle) {
+    if (left <= 0.005) break;
+    const take = Math.min(towardBills(p), left);
+    if (take <= 0.005) continue;
+    moved.set(p, Number(take.toFixed(2)));
+    left = Number((left - take).toFixed(2));
+  }
+  if (!moved.size) return payments;
+  return payments.flatMap(p => {
+    const m = moved.get(p);
+    if (m == null) return [p];
+    const asOfBill = { ...p, paymentDate: latest.statementDate, notOnBill: true };
+    if (m >= towardBills(p) - 0.005) return [asOfBill];
+    // Only a part is missing from the bill: that part moves; its fees stay with the rest.
+    return [{ ...p, amount: Number((Number(p.amount ?? 0) - m).toFixed(2)) }, { ...asOfBill, amount: m, feesAddedJson: null, lateFeeAdded: null }];
+  });
 }
 
 export function computeResolvedByFutureCheckpoint(statements: any[]): Set<string> {
@@ -283,6 +355,12 @@ export function owedByBillWithMarks(statements: any[], payments: any[]): Map<str
 }
 
 export function runningBalanceOwed(statements: any[], payments: any[]): Map<string, number> | null {
+  return runningBalance(statements, payments)?.owed ?? null;
+}
+
+/** runningBalanceOwed, with what is left of the balance once the bills given have taken their charges (older bills not loaded). */
+function runningBalance(statements: any[], payments: any[]): { owed: Map<string, number>; left: number } | null {
+  payments = asOfNewestBill(statements, payments);
   const issued = statements.filter(s => s?.statementDate && !isUpcoming(s))
     .sort((a, b) => new Date(b.statementDate).getTime() - new Date(a.statementDate).getTime());
   if (!issued.length || issued[0].amountDue == null) return null;
@@ -305,7 +383,7 @@ export function runningBalanceOwed(statements: any[], payments: any[]): Map<stri
     owed.set(s.id, Number(take.toFixed(2)));
     left -= take;
   }
-  return owed;
+  return { owed, left: Number(left.toFixed(2)) };
 }
 
 /**
@@ -341,6 +419,7 @@ function printedPaidNotLogged(s: any, prior: any, payments: any[]): number {
  * API returns them.
  */
 export function computePaidMap(statements: any[], payments: any[], resolvedByFuture: Set<string>, upcomingLeft?: Map<string, number>): Map<string, boolean> {
+  payments = asOfNewestBill(statements, payments);
   const paid = new Map<string, boolean>();
   // A dollar pays one bill. Payments tied to a bill go to that bill only;
   // the rest are a pool, drawn down oldest bill first, so a payment that
@@ -557,10 +636,24 @@ export function accountView(statements: any[], payments: any[] = []): AccountVie
   const sorted = [...(statements ?? [])].filter(s => !isUpcoming(s)).sort((a, b) => new Date(b.statementDate).getTime() - new Date(a.statementDate).getTime());
   const latest = sorted[0] ?? null;
   if (!latest) return { latest: null, isPaid: false, priorSettled: false, pastDue: 0, credit: 0, current: 0, owed: 0 };
+  // Payments the newest bill did not count are paid since it (asOfNewestBill).
+  payments = asOfNewestBill(statements, payments);
   const resolved = computeResolvedByFutureCheckpoint(sorted);
   const paid = computePaidMap(sorted, payments, resolved);
   const isPaid = paid.get(latest.id) ?? false;
   const priorSettled = sorted[1] ? (paid.get(sorted[1].id) ?? false) : false;
+  // An account billed on a running balance: what each bill still owes, as the account page reads it. Money filed
+  // against no bill that settled the older bills was taken off twice here — the carried balance dropped because
+  // they read settled, and the money off the newest bill's charge as well — so a property card read $0.00.
+  // Only when the bills given hold the whole balance: a card that loads the newest bill or six would lose older arrears.
+  const byBill = (runningBalance(sorted, payments)?.left ?? 1) <= 0.01 ? owedByBillWithMarks(sorted, payments) : null;
+  if (byBill) {
+    const owedAll = Number([...byBill.values()].reduce((t, v) => t + v, 0).toFixed(2));
+    const own = byBill.get(latest.id) ?? 0;
+    const carriedIn = latest.pastDueCarried != null ? Number(latest.pastDueCarried) : 0;
+    return { latest, isPaid, priorSettled, pastDue: Number((owedAll - own).toFixed(2)), credit: carriedIn < 0 ? -carriedIn : 0,
+      current: Number(latest.amountDue ?? 0) - deferredOf(latest), owed: owedAll };
+  }
   const carried = liveCarriedOf(latest, payments, sorted);
   // Only the part of the charge not deferred to a true-up is payable now.
   const current = Number(latest.amountDue ?? 0) - deferredOf(latest);

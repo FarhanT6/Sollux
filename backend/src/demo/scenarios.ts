@@ -935,6 +935,27 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       `${P.brawley.nickname} → Documents, Tax`);
   }
 
+  // ── 35. The past due paid the day before the bill printed ───────────────────────────────────────
+  // A water account nothing was paid on for three months: the newest bill carries all three. The owner paid that
+  // past due, split across the three bills, the day before the newest bill's date — so the bill could not show
+  // it. Owed now is the newest bill alone and the three are paid; it used to stay at the whole total.
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.orchard.id, providerName: 'Quail Run Water District (demo)', providerSlug: 'gmail-fallback', category: 'WATER', accountNumber: '0000-4412', billingCadence: 'MONTHLY', serviceLabel: 'ADU meter' } });
+    const bills: [number, number, number, number][] = [[-93, 300, 0, 280], [-63, 320, 300, 0], [-33, 340, 620, 0], [-2, 310, 960, 0]];
+    const made: { id: string }[] = [];
+    for (const [d, amountDue, pastDueCarried, amountPaid] of bills) {
+      made.push(await db.statement.create({ data: { utilityAccountId: a.id, statementDate: addDays(TODAY, d), dueDate: addDays(TODAY, d + 21), amountDue, pastDueCarried, amountPaid, balance: amountDue + pastDueCarried, chargesExcludingFees: amountDue, sourceType: 'MANUAL', rawDataJson: { source: 'pdf_import', demo: true, paymentsReceived: amountPaid } as Prisma.InputJsonValue } }));
+      c.bump('statements');
+    }
+    for (const [k, amount] of [[2, 340], [1, 320], [0, 300]] as [number, number][]) {
+      await db.payment.create({ data: { utilityAccountId: a.id, statementId: made[k].id, amount, paymentDate: addDays(TODAY, -3), paymentMethod: 'ONLINE', status: 'PAID', bankAccountId: B.operating.id, notes: 'The past due, paid the day before the newest bill printed' } });
+      c.bump('payments');
+    }
+    scn('paid-before-bill', 'The past due paid the day before the bill printed',
+      'The newest Quail Run Water bill carries $960.00 past due that the owner paid, split across the three bills in it, the day before the bill’s date. The bill printed no payment received and carried it all, so it did not count that money: Owed now is the bill’s own $310.00, the three bills read Paid, and what to pay this month is $310.00.',
+      `${P.orchard.nickname} → Bills → Quail Run Water District`);
+  }
+
   return out;
 }
 
