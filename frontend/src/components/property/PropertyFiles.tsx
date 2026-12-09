@@ -1,0 +1,203 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { getPropertyFiles, openPropertyFile, confirmScannedDocument, deleteDocument, type PropertyFile } from '../../api/client';
+import { DOCUMENT_CATEGORY_LABELS, type DocumentCategory } from '../../types';
+import { fmtDate } from '../../lib/date';
+import { openFetched } from '../../lib/native';
+import { describeApiError } from '../../lib/apiError';
+import { useDataRefresh } from '../../lib/dataChanged';
+import DriveButton from '../DriveButton';
+
+/**
+ * Every file Sollux holds for a property (GET /api/properties/:id/files):
+ * the documents uploaded for it and, wherever else they were filed, its tax
+ * bills, its accounts' bills and notices, leases and 3-day notices, receipts,
+ * repair paperwork and photos, policies, legal papers and tax forms. The tab
+ * used to list only the uploads, so a property with years of bills on file
+ * read "No documents yet". Files of one account or one kind are grouped, the
+ * newest few shown, and each says the tab its record lives on.
+ */
+
+/** The drawers, in the order they are listed; the uploaded categories after them. */
+const ORDER = ['TAX', 'UTILITY', 'INSURANCE', 'HOA', 'LOAN', 'LEASE', 'LEGAL', 'EXPENSE_RECEIPT', 'MAINTENANCE',
+  'APPLICATION', 'IDENTITY', 'SCREENING', 'CONTRACT', 'COURT_FILING', 'CORRESPONDENCE', 'OTHER'];
+const LABEL: Record<string, string> = {
+  ...DOCUMENT_CATEGORY_LABELS, UTILITY: 'Utility bills', LOAN: 'Loans', LEASE: 'Leases',
+  EXPENSE_RECEIPT: 'Receipts & invoices', MAINTENANCE: 'Repairs & maintenance', OTHER: 'Other',
+};
+/** What an upload can be filed as from here. */
+const UPLOAD_AS: DocumentCategory[] = ['INSURANCE', 'MAINTENANCE', 'TAX', 'EXPENSE_RECEIPT', 'UTILITY', 'LEGAL', 'HOA', 'LEASE', 'OTHER'];
+const KIND: Record<PropertyFile['kind'], string> = {
+  document: 'Uploaded', 'tax-bill': 'Tax bill', 'tax-document': 'Tax form', statement: 'Bill', 'service-notice': 'Notice', lease: 'Lease',
+  'rent-notice': '3-day notice', expense: 'Receipt', repair: 'Repair', 'repair-photo': 'Photo', policy: 'Policy', compliance: 'Citation',
+  legal: 'Legal', 'manager-statement': 'Manager',
+};
+/** A group shows this many before "Show all". */
+const FEW = 3;
+
+export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: string; onGoTab?: (tab: string) => void }) {
+  const [files, setFiles] = useState<PropertyFile[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [filter, setFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [uploadAs, setUploadAs] = useState<DocumentCategory>('INSURANCE');
+  const [uploading, setUploading] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const navigate = useNavigate();
+
+  const load = () => getPropertyFiles(propertyId).then(r => { setFiles(r.files); setFailed(false); }).catch(() => setFailed(true));
+  useEffect(() => { setFiles(null); void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [propertyId]);
+  useDataRefresh(load);
+
+  async function view(f: PropertyFile) {
+    setNote(null);
+    if (f.kind === 'rent-notice') { navigate(`/notices/${f.ref.split(':')[1]}`); return; }
+    try {
+      await openFetched(async () => {
+        const r = await openPropertyFile(propertyId, f.ref);
+        if (!r.url) throw new Error('no link');
+        return r.url;
+      });
+    } catch (e) { setNote(describeApiError(e, `Could not open ${f.title}.`)); }
+  }
+  async function remove(f: PropertyFile) {
+    if (!f.uploaded || !confirm(`Delete ${f.title}?`)) return;
+    await deleteDocument(f.ref.split(':')[1]);
+    setFiles(prev => (prev ?? []).filter(x => x.ref !== f.ref));
+  }
+  async function upload(file: File) {
+    setUploading(true); setNote(null);
+    try {
+      const base64: string = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve((reader.result as string).split(',')[1]);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      await confirmScannedDocument({ fileData: base64, filename: file.name, propertyId, category: uploadAs, title: file.name, pageCount: 1 });
+      await load();
+    } catch (err: any) {
+      setNote(err?.response?.status === 413 ? 'That file is too large to upload. Try a smaller PDF or compress it.' : describeApiError(err, 'Upload failed. Please try again.'));
+    } finally { setUploading(false); }
+  }
+
+  const counts = useMemo(() => {
+    const c: Record<string, number> = {};
+    for (const f of files ?? []) c[f.category] = (c[f.category] ?? 0) + 1;
+    return c;
+  }, [files]);
+  const drawers = ORDER.filter(c => counts[c]);
+  const q = search.trim().toLowerCase();
+  const shown = (files ?? []).filter(f => (!filter || f.category === filter)
+    && (!q || `${f.title} ${f.detail ?? ''} ${f.group ?? ''} ${KIND[f.kind]}`.toLowerCase().includes(q)));
+
+  // One drawer: its loose files, then each group (an account, the tax bills) with its newest few.
+  const drawer = (cat: string, list: PropertyFile[]) => {
+    const groups = new Map<string, PropertyFile[]>();
+    const loose: PropertyFile[] = [];
+    for (const f of list) {
+      if (f.group) { if (!groups.has(f.group)) groups.set(f.group, []); groups.get(f.group)!.push(f); } else loose.push(f);
+    }
+    return (
+      <div key={cat} className="mb-5">
+        {!filter && <p className="section-label">{LABEL[cat] ?? cat} · {list.length}</p>}
+        <div className="space-y-2">
+          {loose.map(row)}
+          {[...groups.entries()].map(([g, fs]) => {
+            const key = `${cat}|${g}`;
+            const all = open[key] || !!q || fs.length <= FEW + 1;
+            return (
+              <div key={key} className="card p-3">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <p className="text-sm font-semibold text-white">{g}</p>
+                  <span className="text-xs text-gray-500">{fs.length} file{fs.length === 1 ? '' : 's'}{fs[0]?.tab && onGoTab ? <> · <button onClick={() => onGoTab(fs[0].tab!)} className="text-amber-400 hover:text-amber-300">{fs[0].tab} tab</button></> : null}</span>
+                </div>
+                <div>
+                  {(all ? fs : fs.slice(0, FEW)).map(f => line(f))}
+                </div>
+                {fs.length > FEW + 1 && !q && (
+                  <button onClick={() => setOpen(o => ({ ...o, [key]: !o[key] }))} className="text-xs text-gray-400 hover:text-white mt-1">
+                    {open[key] ? 'Show fewer' : `Show all ${fs.length}`}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+  // A file inside a group: one line.
+  const line = (f: PropertyFile) => (
+    <div key={f.ref} className="flex items-center gap-3 py-1.5 text-sm" style={{ borderTop: '1px solid rgba(255,255,255,0.05)' }}>
+      <span className="flex-1 min-w-0">
+        <span className="text-gray-200">{f.title}</span>
+        {f.detail && <span className="block text-xs text-gray-500 truncate">{f.detail}</span>}
+      </span>
+      <span className="text-xs text-gray-500 w-24 text-right shrink-0">{f.date ? fmtDate(f.date) : ''}</span>
+      <button onClick={() => void view(f)} className="text-xs text-amber-400 hover:text-amber-300 w-10 text-right shrink-0">View</button>
+    </div>
+  );
+  // A file on its own: a card.
+  const row = (f: PropertyFile) => (
+    <div key={f.ref} className="card p-3 flex items-center justify-between gap-3">
+      <div className="min-w-0">
+        <div className="flex items-center gap-2 mb-0.5 flex-wrap">
+          <p className="text-sm font-semibold text-white">{f.title}</p>
+          <span className="pill pill-gray">{KIND[f.kind]}</span>
+        </div>
+        <p className="text-xs text-gray-500">
+          {[f.date ? fmtDate(f.date) : null, f.detail].filter(Boolean).join(' · ')}
+          {f.tab && onGoTab && <> · <button onClick={() => onGoTab(f.tab!)} className="text-amber-400/80 hover:text-amber-300">{f.tab} tab</button></>}
+        </p>
+      </div>
+      <div className="flex gap-3 flex-shrink-0">
+        <button onClick={() => void view(f)} className="text-xs text-amber-400 hover:text-amber-300">View</button>
+        {f.uploaded && <button onClick={() => void remove(f)} className="text-xs text-red-500 hover:text-red-400">Delete</button>}
+      </div>
+    </div>
+  );
+
+  return (
+    <div>
+      <div className="card p-3 mb-4 flex items-center gap-2 flex-wrap">
+        <span className="text-xs text-gray-400">Add a document:</span>
+        <select value={uploadAs} onChange={e => setUploadAs(e.target.value as DocumentCategory)} className="input-dark text-xs">
+          {UPLOAD_AS.map(c => <option key={c} value={c}>{DOCUMENT_CATEGORY_LABELS[c]}</option>)}
+        </select>
+        <label className="btn btn-primary text-xs cursor-pointer">
+          {uploading ? 'Uploading…' : '+ Import file'}
+          <input type="file" accept="application/pdf,image/*" className="hidden" disabled={uploading}
+            onChange={e => { const f = e.target.files?.[0]; if (f) void upload(f); e.target.value = ''; }} />
+        </label>
+        <DriveButton disabled={uploading} onFiles={fs => void upload(fs[0])} className="btn text-xs disabled:opacity-50" />
+        <span className="text-xs text-gray-600">or scan from the <Link to="/scan" className="text-amber-400 hover:text-amber-300">Scan</Link> page</span>
+      </div>
+      <div className="flex items-center gap-2 mb-4 flex-wrap">
+        <select value={filter} onChange={e => setFilter(e.target.value)} className="input-dark text-xs">
+          <option value="">All files ({files?.length ?? 0})</option>
+          {drawers.map(c => <option key={c} value={c}>{LABEL[c] ?? c} ({counts[c]})</option>)}
+        </select>
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search: SDG&E, 2024, lease…" className="input-dark text-xs flex-1 min-w-[10rem]" />
+      </div>
+      {note && <p className="text-xs text-red-400 mb-3">{note}</p>}
+
+      {failed ? (
+        <div className="card p-4 flex items-center justify-between gap-3 text-sm">
+          <span className="text-gray-300">Couldn't load the files.</span>
+          <button onClick={() => void load()} className="btn text-xs">Try again</button>
+        </div>
+      ) : files == null ? <p className="text-sm text-gray-500">Loading…</p>
+      : shown.length === 0 ? (
+        <div className="text-center py-12 text-gray-500 text-sm">
+          {q ? `Nothing matches "${search.trim()}".` : filter ? `No ${(LABEL[filter] ?? filter).toLowerCase()} files.`
+            : 'No files for this property yet. Bills, tax bills, leases and receipts show here once they are in Sollux; or import one above.'}
+        </div>
+      ) : (filter ? [filter] : drawers).map(c => {
+        const list = shown.filter(f => f.category === c);
+        return list.length ? drawer(c, list) : null;
+      })}
+    </div>
+  );
+}

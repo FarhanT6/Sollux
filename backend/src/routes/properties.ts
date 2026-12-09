@@ -195,6 +195,27 @@ router.post('/:id/report', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// GET /api/properties/:id/files — every file Sollux holds for the property (services/propertyFiles.ts).
+router.get('/:id/files', async (req, res, next) => {
+  try {
+    const owned = await db.property.findFirst({ where: { id: req.params.id, userId: req.dbUserId! }, select: { id: true } });
+    if (!owned) return res.status(404).json({ error: 'Property not found' });
+    const { listPropertyFiles, countByCategory } = await import('../services/propertyFiles');
+    const files = await listPropertyFiles(req.dbUserId!, owned.id);
+    res.json({ files, counts: countByCategory(files) });
+  } catch (err) { next(err); }
+});
+
+// GET /api/properties/:id/files/open?ref= — a signed link to one of them (a 3-day notice: its id, drawn when opened).
+router.get('/:id/files/open', async (req, res, next) => {
+  try {
+    const { openPropertyFile } = await import('../services/propertyFiles');
+    const opened = await openPropertyFile(req.dbUserId!, req.params.id, String(req.query.ref ?? ''));
+    if (!opened) return res.status(404).json({ error: 'That file is not on this property.' });
+    res.json(opened);
+  } catch (err) { next(err); }
+});
+
 router.get('/:id', async (req, res, next) => {
   try {
     const property = await db.property.findFirst({
