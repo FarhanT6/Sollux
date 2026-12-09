@@ -1281,7 +1281,7 @@ export default function UtilityDetailPage() {
   // bills since the newest bill was printed; a credit is kept as printed.
   // Money paid since the newest bill that was filed against no bill pays
   // the running balance: its arrears first, then the bill's own charge.
-  const unlinkedSince = latestStmt ? unlinkedPaidSince(latestStmt, payments) : 0;
+  const unlinkedSince = latestStmt ? unlinkedPaidSince(latestStmt, payments, statements) : 0;
   const latestCarriedRaw = latestStmt?.pastDueCarried != null ? liveCarriedOf(latestStmt, payments, statements) : null;
   const latestCarried = latestCarriedRaw != null && latestCarriedRaw > 0 ? Math.max(0, Number((latestCarriedRaw - unlinkedSince).toFixed(2))) : latestCarriedRaw;
   const latestPastDue = latestCarried != null && (latestCarried < 0 || !priorToLatestPaid)

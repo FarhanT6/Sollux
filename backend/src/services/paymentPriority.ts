@@ -1,5 +1,6 @@
 import { db } from '../config/db';
 import { downPaymentDue } from '../lib/planDownPayment';
+import { notOnBill } from '../lib/notOnBill';
 import { normaliseLabel, isFeeLikeCharge } from './chargeAnalytics';
 
 /**
@@ -157,12 +158,12 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
           id: true, statementDate: true, dueDate: true, amountDue: true,
           pastDueCarried: true, penaltiesFees: true, amountPaid: true, paymentPlanAmount: true, paidOverride: true,
           penaltyDate: true, amountAfterDueDate: true, isDownPayment: true,
-          trueUpDeferred: true, trueUpBalance: true, trueUpDate: true,
+          trueUpDeferred: true, trueUpBalance: true, trueUpDate: true, carriedFee: true,
         },
       },
       payments: {
         orderBy: { paymentDate: 'desc' }, take: 24,
-        select: { amount: true, paymentDate: true, statementId: true },
+        select: { amount: true, paymentDate: true, statementId: true, status: true, lateFeeAdded: true, feesAddedJson: true },
       },
       paymentPlan: { select: { monthlyAmount: true, installmentFee: true, remainingBalance: true, endDate: true, description: true, status: true, downPayment: true, downPaymentDue: true, downPaymentPaidAt: true, startDate: true } },
     },
@@ -184,9 +185,12 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
 
     // Payments recorded after the statement reduce what is actually owed. The
     // statement is a snapshot; payments since are the correction.
+    // …and so do payments made before it printed that it did not count (lib/notOnBill.ts): the owner paid the
+    // past due the day before the bill printed, and this month still asked for it.
     const paidSince = account.payments
       .filter(p => p.paymentDate > latest.statementDate)
-      .reduce((t, p) => t + num(p.amount), 0);
+      .reduce((t, p) => t + num(p.amount), 0)
+      + notOnBill(latest, statements[1] ?? null, account.payments);
     const statementPaid = num(latest.amountPaid);
 
     let balanceToCurrent = Math.max(0, currentCharges + pastDue - paidSince - statementPaid);
@@ -216,6 +220,9 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
       ? (installmentBilled ? num(plan.remainingBalance) : Math.min(Math.max(pastDue, 0), num(plan.remainingBalance)))
       : 0;
     const pastDueOffPlan = plan && !installmentBilled ? Math.max(0, pastDue - onPlan) : pastDue;
+    // What of it is still owed: money paid since the bill goes to the oldest charges first. "$960.00 past due" stayed
+    // beside "$310.00 to pay" once the past due was paid.
+    const pastDueStill = pastDueOffPlan > 0 ? Math.max(0, Math.round((pastDueOffPlan - paidSince) * 100) / 100) : pastDueOffPlan;
     // The plan's per-installment fee is paid each month with the
     // installment; it never comes off the balance.
     const planFee = plan && !installmentBilled && onPlan > 0 ? num(plan.installmentFee) : 0;
@@ -333,7 +340,7 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
       } else {
         reasons.push('Not enough billing history to know whether this provider charges late fees');
       }
-      if (pastDueOffPlan > 0) reasons.push(`Already carrying ${pastDueOffPlan.toFixed(2)} from earlier periods`);
+      if (pastDueStill > 0) reasons.push(`Already carrying ${pastDueStill.toFixed(2)} from earlier periods`);
       if (pastDue < -0.005) reasons.push(`A ${Math.abs(pastDue).toFixed(2)} credit is applied to this bill`);
     } else if (balanceToCurrent > 0 && plan) {
       reasons.push('Current, as long as the plan instalment is paid with this month\'s bill');
@@ -353,7 +360,7 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
       category: account.category,
       balanceToCurrent,
       currentCharges,
-      pastDue: pastDueOffPlan,
+      pastDue: pastDueStill,
       paymentPlan: plan ? { monthlyAmount: num(plan.monthlyAmount), installmentFee: num(plan.installmentFee), remainingBalance: num(plan.remainingBalance), endDate: plan.endDate?.toISOString() ?? null, description: plan.description, downPaymentDue: down } : null,
       onPlan,
       installmentBilled,
