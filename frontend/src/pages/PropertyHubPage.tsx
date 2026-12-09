@@ -7,15 +7,15 @@ import { format } from 'date-fns';
 import {
   deleteLeaseAgreement,
   getProperty, getLeases, getLoans, getExpenses, getInsurancePolicies,
-  getTaxAssessments, getImprovements, getPropertyPnL, getRentPayments,
+  getImprovements, getPropertyPnL, getRentPayments,
   createRentPayment, waiveRentCharge, getReimbursableItems, getReimbursementPayments, createReimbursementPayment, deleteReimbursementPayment, createExpense, createImprovement, createInsurancePolicy,
-  createTaxAssessment, createLoan, deleteLoan,
+  createLoan, deleteLoan,
   updateExpense, deleteExpense, updateInsurancePolicy, deleteInsurancePolicy,
-  updateTaxAssessment, deleteTaxAssessment, updateImprovement, deleteImprovement,
+  updateImprovement, deleteImprovement,
   updateLease, updateProperty, lookupPropertyByAddress,
   createLease, getLease, deleteLease, getTenants, createTenant, deleteTenant, getUnits, createUnit,
   updateUnit, deleteUnit,
-  getDocuments, getDocumentUrl, deleteDocument, confirmScannedDocument, downloadRentRoll, downloadT12,
+  getDocuments, getDocumentUrl, deleteDocument, downloadRentRoll, downloadT12,
   getT12Manifest, RENT_ROLL_COLUMNS,
   getRentChanges, addRentChange, deleteRentChange, uploadLeaseDocument,
   getLeaseDocuments, addLeaseDocument, getLeaseDocumentViewUrl, deleteLeaseDocument, extractLeaseTerms, extractLeaseTermsFromFile,
@@ -31,7 +31,7 @@ import { monthRentDue, autoProrated } from '../lib/rentDue';
 import { chargeLabel } from '../lib/rentChargeKinds';
 import LeaseSummary from '../components/tenant/LeaseSummary';
 import type {
-  Property, Lease, Loan, Expense, InsurancePolicy, TaxAssessment,
+  Property, Lease, Loan, Expense, InsurancePolicy,
   Improvement, PropertyPnL, Tenant, Unit, Document, DocumentCategory, PropertyType, RentChange, ScheduledRentIncrease, LeaseUtilityCharge,
   TurnoverReport, UnitTurnover, BankAccount, RentPaymentMethod,
 } from '../types';
@@ -48,6 +48,8 @@ import DriveButton from '../components/DriveButton';
 import TenantDetailPage from './TenantDetailPage';
 import PropertyHubScreen from './phone/PropertyHubScreen';
 import PropertyStrategy from '../components/property/PropertyStrategy';
+import PropertyFiles from '../components/property/PropertyFiles';
+import PropertyTaxes from '../components/taxes/PropertyTaxes';
 import AddressInput from '../components/AddressInput';
 import { openFetched } from '../lib/native';
 
@@ -159,9 +161,7 @@ export default function PropertyHubPage() {
   const [loans, setLoans]   = useState<Loan[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [policies, setPolicies] = useState<InsurancePolicy[]>([]);
-  const [taxes, setTaxes]       = useState<TaxAssessment[]>([]);
   const [improvements, setImprovements] = useState<Improvement[]>([]);
-  const [documents, setDocuments] = useState<Document[]>([]);
   const [turnover, setTurnover] = useState<TurnoverReport | null>(null);
   const [pnl, setPnl] = useState<PropertyPnL | null>(null);
   const [showEditProperty, setShowEditProperty] = useState(false);
@@ -213,12 +213,8 @@ export default function PropertyHubPage() {
       p = getExpenses({ propertyId: id }).then(setExpenses);
     } else if (activeTab === 'Insurance') {
       p = getInsurancePolicies({ propertyId: id }).then(setPolicies);
-    } else if (activeTab === 'Tax') {
-      p = getTaxAssessments({ propertyId: id }).then(setTaxes);
     } else if (activeTab === 'Repairs') {
       p = getImprovements({ propertyId: id }).then(setImprovements);
-    } else if (activeTab === 'Documents') {
-      p = getDocuments({ propertyId: id }).then(setDocuments);
     }
     p?.catch(fail);
   }, [id, property?.id, activeTab, tabRetry]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -280,14 +276,16 @@ export default function PropertyHubPage() {
       {activeTab === 'Expenses' && <ExpensesTab propertyId={id!} expenses={expenses} setExpenses={setExpenses} />}
       {activeTab === 'Insurance' && <InsuranceTab propertyId={id!} policies={policies} setPolicies={setPolicies} />}
       {activeTab === 'Repairs' && <MaintenanceTab propertyId={id!} items={improvements} setItems={setImprovements} />}
-      {activeTab === 'Tax' && <TaxTab propertyId={id!} taxes={taxes} setTaxes={setTaxes} />}
+      {/* The property's taxes as the Taxes page has them: parcel, lookup, unpaid years, each year's breakdown and bill. */}
+      {activeTab === 'Tax' && <PropertyTaxes propertyId={id!} />}
       {activeTab === 'Legal' && (
         <>
           <LegalPage embedded propertyId={id!} />
           <Fold title="Compliance"><div className="px-6 py-5"><CompliancePage propertyId={id!} /></div></Fold>
         </>
       )}
-      {activeTab === 'Documents' && <DocumentsTab propertyId={id!} documents={documents} setDocuments={setDocuments} />}
+      {/* Every file Sollux holds for the property, wherever it was filed. */}
+      {activeTab === 'Documents' && <PropertyFiles propertyId={id!} onGoTab={t => { if ((TABS as readonly string[]).includes(t)) setTab(t as Tab); }} />}
     </>
   );
   const modals = (
@@ -4119,134 +4117,6 @@ function MaintenanceTab({ propertyId, items, setItems }: {
   );
 }
 
-// ─── Tax ───────────────────────────────────────────────────────────────────────
-
-const EMPTY_TAX_FORM = { taxYear: new Date().getFullYear().toString(), assessedValue: '', annualTaxAmount: '', installment1Due: '', installment2Due: '', installment1Paid: '', installment2Paid: '', status: 'UNPAID', notes: '' };
-
-function TaxTab({ propertyId, taxes, setTaxes }: {
-  propertyId: string; taxes: TaxAssessment[]; setTaxes: (t: TaxAssessment[]) => void;
-}) {
-  const [formMode, setFormMode] = useState<'closed' | 'new' | TaxAssessment>('closed');
-  const [form, setForm] = useState(EMPTY_TAX_FORM);
-  const [saving, setSaving] = useState(false);
-
-  const sorted = [...taxes].sort((a, b) => b.taxYear.localeCompare(a.taxYear));
-
-  function openNew() {
-    setForm(EMPTY_TAX_FORM);
-    setFormMode('new');
-  }
-
-  function openEdit(t: TaxAssessment) {
-    setForm({
-      taxYear: t.taxYear, assessedValue: t.assessedValue != null ? String(t.assessedValue) : '',
-      annualTaxAmount: String(t.annualTaxAmount),
-      installment1Due: t.installment1Due?.slice(0, 10) ?? '', installment2Due: t.installment2Due?.slice(0, 10) ?? '',
-      installment1Paid: t.installment1Paid?.slice(0, 10) ?? '', installment2Paid: t.installment2Paid?.slice(0, 10) ?? '',
-      status: t.status, notes: t.notes ?? '',
-    });
-    setFormMode(t);
-  }
-
-  async function save() {
-    if (!form.annualTaxAmount) return;
-    setSaving(true);
-    try {
-      const payload = {
-        propertyId,
-        taxYear: form.taxYear,
-        assessedValue: form.assessedValue ? parseFloat(form.assessedValue) : undefined,
-        annualTaxAmount: parseFloat(form.annualTaxAmount),
-        installment1Due: form.installment1Due || undefined,
-        installment2Due: form.installment2Due || undefined,
-        installment1Paid: form.installment1Paid || undefined,
-        installment2Paid: form.installment2Paid || undefined,
-        notes: form.notes || undefined,
-        status: form.status as any,
-      };
-      if (formMode !== 'new' && formMode !== 'closed') {
-        await updateTaxAssessment(formMode.id, payload);
-      } else {
-        await createTaxAssessment(payload);
-      }
-      const updated = await getTaxAssessments({ propertyId });
-      setTaxes(updated);
-      setFormMode('closed');
-    } finally { setSaving(false); }
-  }
-
-  async function remove() {
-    if (formMode === 'new' || formMode === 'closed') return;
-    if (!confirm('Delete this tax assessment?')) return;
-    await deleteTaxAssessment(formMode.id);
-    setTaxes(taxes.filter(t => t.id !== formMode.id));
-    setFormMode('closed');
-  }
-
-  const statusColor: Record<string, string> = {
-    PAID: 'pill-green', UNPAID: 'pill-red', PARTIALLY_PAID: 'pill-amber', DELINQUENT: 'pill-red',
-  };
-  const isEditing = formMode !== 'new' && formMode !== 'closed';
-
-  return (
-    <div>
-      <div className="flex items-center justify-between mb-4">
-        <p className="text-xs text-gray-500">{taxes.length} assessment{taxes.length !== 1 ? 's' : ''}</p>
-        <button onClick={() => formMode === 'closed' ? openNew() : setFormMode('closed')} className="btn text-xs">+ Add assessment</button>
-      </div>
-
-      {formMode !== 'closed' && (
-        <div className="card p-4 mb-4 grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="col-span-4 text-xs font-medium text-gray-400 mb-1">{isEditing ? 'Edit tax assessment' : 'New tax assessment'}</div>
-          <input placeholder="Tax year *" value={form.taxYear} onChange={e => setForm(f => ({ ...f, taxYear: e.target.value }))} className="input-dark text-sm" />
-          <input type="number" placeholder="Annual tax *" value={form.annualTaxAmount} onChange={e => setForm(f => ({ ...f, annualTaxAmount: e.target.value }))} className="input-dark text-sm" />
-          <input type="number" placeholder="Assessed value" value={form.assessedValue} onChange={e => setForm(f => ({ ...f, assessedValue: e.target.value }))} className="input-dark text-sm" />
-          <select value={form.status} onChange={e => setForm(f => ({ ...f, status: e.target.value }))} className="input-dark text-sm">
-            {['UNPAID', 'PARTIALLY_PAID', 'PAID', 'DELINQUENT'].map(s => <option key={s} value={s}>{s}</option>)}
-          </select>
-          <input type="date" placeholder="Install. 1 due" value={form.installment1Due} onChange={e => setForm(f => ({ ...f, installment1Due: e.target.value }))} className="input-dark text-sm" />
-          <input type="date" placeholder="Install. 1 paid" value={form.installment1Paid} onChange={e => setForm(f => ({ ...f, installment1Paid: e.target.value }))} className="input-dark text-sm" />
-          <input type="date" placeholder="Install. 2 due" value={form.installment2Due} onChange={e => setForm(f => ({ ...f, installment2Due: e.target.value }))} className="input-dark text-sm" />
-          <input type="date" placeholder="Install. 2 paid" value={form.installment2Paid} onChange={e => setForm(f => ({ ...f, installment2Paid: e.target.value }))} className="input-dark text-sm" />
-          <input placeholder="Notes" value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} className="input-dark text-sm col-span-4" />
-          <div className="col-span-4 flex gap-2 justify-end">
-            {isEditing && <button onClick={remove} className="text-xs text-red-400 hover:text-red-300 mr-auto">Delete</button>}
-            <button onClick={() => setFormMode('closed')} className="btn text-xs">Cancel</button>
-            <button onClick={save} disabled={saving || !form.annualTaxAmount} className="btn btn-primary text-xs">{saving ? '…' : 'Save'}</button>
-          </div>
-        </div>
-      )}
-
-      {sorted.length === 0 ? (
-        <div className="text-center py-12 text-gray-500 text-sm">No tax assessments recorded</div>
-      ) : (
-        <div className="space-y-3">
-          {sorted.map(t => (
-            <div key={t.id} onClick={() => openEdit(t)} className="card p-4 cursor-pointer hover:bg-white/[0.02]">
-              <div className="flex items-start justify-between">
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <p className="text-sm font-semibold text-white">Tax year {t.taxYear}</p>
-                    <span className={`pill ${statusColor[t.status] ?? 'pill-gray'}`}>{t.status}</span>
-                  </div>
-                  {t.assessedValue && <p className="text-xs text-gray-500">Assessed at {money(Number(t.assessedValue))}</p>}
-                  <div className="text-xs text-gray-500 mt-1 space-y-0.5">
-                    {t.installment1Due && <p>Installment 1: {fmtDate(t.installment1Due)}{t.installment1Paid ? ` · paid ${fmtDate(t.installment1Paid)}` : ''}</p>}
-                    {t.installment2Due && <p>Installment 2: {fmtDate(t.installment2Due)}{t.installment2Paid ? ` · paid ${fmtDate(t.installment2Paid)}` : ''}</p>}
-                  </div>
-                  {t.notes && <p className="text-xs text-gray-600 mt-1">{t.notes}</p>}
-                </div>
-                <p className="text-base font-semibold text-white flex-shrink-0 ml-4">{money(Number(t.annualTaxAmount))}/yr</p>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-      <ScannedDocuments propertyId={propertyId} category="TAX" />
-    </div>
-  );
-}
-
 // ─── Scanned documents (from the Scan page) ──────────────────────────────────
 
 function ScannedDocuments({ propertyId, category }: { propertyId: string; category: DocumentCategory }) {
@@ -4284,105 +4154,6 @@ function ScannedDocuments({ propertyId, category }: { propertyId: string; catego
           </div>
         ))}
       </div>
-    </div>
-  );
-}
-
-const PROPERTY_DOC_CATEGORIES: DocumentCategory[] = [
-  'INSURANCE', 'MAINTENANCE', 'TAX', 'EXPENSE_RECEIPT', 'UTILITY', 'LEGAL', 'HOA', 'LEASE', 'OTHER',
-];
-
-function DocumentsTab({ propertyId, documents, setDocuments }: {
-  propertyId: string; documents: Document[]; setDocuments: (d: Document[]) => void;
-}) {
-  const [importCategory, setImportCategory] = useState<DocumentCategory>('INSURANCE');
-  const [importing, setImporting] = useState(false);
-  const [filterCategory, setFilterCategory] = useState<string>('');
-
-  async function view(doc: Document) {
-    await openFetched(() => getDocumentUrl(doc.id));
-  }
-  async function remove(doc: Document) {
-    if (!confirm('Delete this document?')) return;
-    await deleteDocument(doc.id);
-    setDocuments(documents.filter(d => d.id !== doc.id));
-  }
-
-  async function handleImport(file: File) {
-    setImporting(true);
-    try {
-      const base64: string = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve((reader.result as string).split(',')[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-      const created = await confirmScannedDocument({
-        fileData: base64,
-        filename: file.name,
-        propertyId,
-        category: importCategory,
-        title: file.name,
-        pageCount: 1,
-      });
-      setDocuments([created, ...documents]);
-    } catch (err: any) {
-      const msg = err?.response?.status === 413
-        ? 'That file is too large to upload. Try a smaller PDF or compress it.'
-        : (err?.response?.data?.error || 'Upload failed. Please try again.');
-      alert(msg);
-    } finally { setImporting(false); }
-  }
-
-  const sorted = [...documents]
-    .filter(d => !filterCategory || d.category === filterCategory)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-
-  return (
-    <div>
-      {/* Import bar */}
-      <div className="card p-3 mb-4 flex items-center gap-2 flex-wrap">
-        <span className="text-xs text-gray-400">Import a document:</span>
-        <select value={importCategory} onChange={e => setImportCategory(e.target.value as DocumentCategory)} className="input-dark text-xs">
-          {PROPERTY_DOC_CATEGORIES.map(c => <option key={c} value={c}>{DOCUMENT_CATEGORY_LABELS[c]}</option>)}
-        </select>
-        <label className="btn btn-primary text-xs cursor-pointer">
-          {importing ? 'Uploading…' : '+ Import file'}
-          <input type="file" accept="application/pdf,image/*" className="hidden" disabled={importing}
-            onChange={e => { const f = e.target.files?.[0]; if (f) handleImport(f); e.target.value = ''; }} />
-        </label>
-        <DriveButton disabled={importing} onFiles={fs => handleImport(fs[0])} className="btn text-xs disabled:opacity-50" />
-        <span className="text-xs text-gray-600">or scan from the <Link to="/scan" className="text-amber-400 hover:text-amber-300">Scan</Link> page</span>
-        <select value={filterCategory} onChange={e => setFilterCategory(e.target.value)} className="input-dark text-xs ml-auto">
-          <option value="">All categories</option>
-          {PROPERTY_DOC_CATEGORIES.map(c => <option key={c} value={c}>{DOCUMENT_CATEGORY_LABELS[c]}</option>)}
-        </select>
-      </div>
-
-      {sorted.length === 0 ? (
-        <div className="text-center py-12 text-gray-500 text-sm">
-          {filterCategory ? `No ${DOCUMENT_CATEGORY_LABELS[filterCategory as DocumentCategory]} documents.` : 'No documents yet — import one above.'}
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {sorted.map(d => (
-            <div key={d.id} className="card p-3 flex items-center justify-between">
-              <div>
-                <div className="flex items-center gap-2 mb-0.5">
-                  <p className="text-sm font-semibold text-white">{d.title}</p>
-                  <span className="pill pill-gray">{DOCUMENT_CATEGORY_LABELS[d.category]}</span>
-                </div>
-                <p className="text-xs text-gray-500">{fmtDate(d.createdAt)} · {d.pageCount} page{d.pageCount !== 1 ? 's' : ''}</p>
-                {d.notes && <p className="text-xs text-gray-600 mt-1">{d.notes}</p>}
-              </div>
-              <div className="flex gap-3 flex-shrink-0">
-                <button onClick={() => view(d)} className="text-xs text-amber-400 hover:text-amber-300">View</button>
-                <button onClick={() => remove(d)} className="text-xs text-red-500 hover:text-red-400">Delete</button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
     </div>
   );
 }

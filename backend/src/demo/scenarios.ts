@@ -906,6 +906,35 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       `${P.storefront.nickname} → Strategy`);
   }
 
+  // ── 34. Every file for a property in one place ──────────────────────────────────────────────────
+  // The county lookup kept each tax year's bill (read from the bill PDF), and a repair's invoice is on file: the
+  // property's Documents tab lists them with its bills' PDFs and uploads, and its Tax tab shows each year as the
+  // Taxes page does — the tab used to read "No documents yet" and show five fields a year.
+  {
+    const years = await db.taxAssessment.findMany({ where: { propertyId: P.brawley.id }, orderBy: { taxYear: 'asc' } });
+    const specials = [{ name: 'Hospital district bonds (demo)', amount: 48.12 }, { name: 'Union high school bond (demo)', amount: 21.4 }, { name: 'Mosquito abatement fee (demo)', amount: 12.75 }];
+    for (const t of years) {
+      const key = `${userId}/taxes/${P.brawley.id}/${t.taxYear}-bill.pdf`;
+      const annual = Number(t.annualTaxAmount);
+      const written = await c.writePdf(key, `Imperial County — secured property tax bill ${t.taxYear}`, [
+        ['Parcel:', P.brawley.apn ?? ''], ['Situs:', `${P.brawley.address}, ${P.brawley.city}`], ['Land:', money(Number(t.assessedValue ?? 0) * 0.36)],
+        ['Improvements:', money(Number(t.assessedValue ?? 0) * 0.64)], ...specials.map(s => [`${s.name}:`, money(s.amount)] as [string, string]),
+        ['1st installment:', `${money(Number(t.installment1Amount ?? annual / 2))} due ${ymd(t.installment1Due!)}`], ['2nd installment:', `${money(Number(t.installment2Amount ?? annual / 2))} due ${ymd(t.installment2Due!)}`],
+        ['Total tax:', money(annual)],
+      ]);
+      await db.taxAssessment.update({ where: { id: t.id }, data: {
+        documentS3Key: written ?? key, sourceNote: "the county's tax bill PDF", sourceUrl: 'https://example.com/county-tax/parcel',
+        landValue: r2(Number(t.assessedValue ?? 0) * 0.36), improvementValue: r2(Number(t.assessedValue ?? 0) * 0.64), specialAssessmentsJson: specials as unknown as Prisma.InputJsonValue,
+      } });
+    }
+    const receiptKey = `${userId}/expenses/${ymd(addDays(TODAY, -40))}_rekey-invoice.pdf`;
+    const receipt = await c.writePdf(receiptKey, 'Desert Lock & Key — invoice (demo)', [['For:', 'Rekey all exterior doors after move-out'], ['Address:', `${P.brawley.address}, ${P.brawley.city}`], ['Total:', money(185)]]);
+    await db.expense.create({ data: { userId, propertyId: P.brawley.id, category: 'REPAIRS_MAINTENANCE', amount: 185, date: addDays(TODAY, -40), vendor: 'Desert Lock & Key', description: 'Rekey after move-out', documentUrl: receipt ?? receiptKey } });
+    scn('property-files', 'Every file for a property in one place',
+      'Mesquite Cottage’s Documents tab lists every file Sollux holds for it, grouped and filterable with counts — the tax bill PDFs the county lookup kept, its bills’ PDFs by account, the rekey invoice behind an expense, the FAIR Plan policy — each opened through a signed link and naming the tab its record is on; its Tax tab is the Taxes page’s view of the parcel: the defaulted year, every year on file with its breakdown, special assessments, where it was read and its bill.',
+      `${P.brawley.nickname} → Documents, Tax`);
+  }
+
   return out;
 }
 

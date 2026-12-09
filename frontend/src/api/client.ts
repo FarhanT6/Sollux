@@ -620,6 +620,26 @@ export const confirmScannedDocument = (data: {
 export const getDocumentUrl = (id: string) =>
   api.get<{ url: string }>(`/scanned-documents/${id}/url`).then(r => r.data.url);
 
+/** One file Sollux holds for a property, wherever it was filed (backend lib/propertyFiles.ts). */
+export interface PropertyFile {
+  ref: string;
+  kind: 'document' | 'tax-bill' | 'tax-document' | 'statement' | 'service-notice' | 'lease' | 'rent-notice' | 'expense' | 'repair'
+    | 'repair-photo' | 'policy' | 'compliance' | 'legal' | 'manager-statement';
+  category: string;
+  title: string;
+  detail: string | null;
+  date: string | null;
+  group: string | null;
+  tab: string | null;
+  uploaded: boolean;
+}
+/** Every file of a property: its documents, tax bills, bills' PDFs, notices, leases, receipts, repair photos, policies, legal papers. */
+export const getPropertyFiles = (propertyId: string) =>
+  api.get<{ files: PropertyFile[]; counts: Record<string, number> }>(`/properties/${propertyId}/files`).then(r => r.data);
+/** A signed link to one of them; a 3-day notice comes back as the notice to draw. */
+export const openPropertyFile = (propertyId: string, ref: string) =>
+  api.get<{ url?: string; notice?: string }>(`/properties/${propertyId}/files/open`, { params: { ref } }).then(r => r.data);
+
 // Reports (Rent Roll / T-12 xlsx exports, generated from real Sollux data)
 export const RENT_ROLL_COLUMNS: { key: string; label: string }[] = [
   { key: 'bdba', label: 'BD/BA' },

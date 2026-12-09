@@ -641,7 +641,7 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
       } });
       bump('taxAssessments');
       if (delinquent) {
-        await db.taxDefault.create({ data: { propertyId: p.id, taxYear: `${start}-${String(start + 1).slice(2)}`, status: 'DEFAULTED', defaultNumber: `D-${digits(6)}`, defaultDate: D(start + 1, 5, 30), taxAmount: annual, penalties: r2(annual * 0.1 + 10), costs: 33, amountToRedeem: r2(annual * 1.1 + 43 + annual * 0.015 * 5), redeemGoodThrough: D(y, TODAY.getUTCMonth() + 1, 0), powerToSellDate: D(start + 6, 6, 1), lookedUpAt: addDays(TODAY, -9) } });
+        await db.taxDefault.create({ data: { propertyId: p.id, taxYear: `${start}-${String(start + 1).slice(2)}`, status: 'OPEN', defaultNumber: `D-${digits(6)}`, defaultDate: D(start + 1, 5, 30), taxAmount: annual, penalties: r2(annual * 0.1 + 10), costs: 33, amountToRedeem: r2(annual * 1.1 + 43 + annual * 0.015 * 5), redeemGoodThrough: D(y, TODAY.getUTCMonth() + 1, 0), powerToSellDate: D(start + 6, 6, 1), lookedUpAt: addDays(TODAY, -9) } });
         bump('taxDefaults');
       }
     }

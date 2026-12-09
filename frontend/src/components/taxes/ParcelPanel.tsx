@@ -57,13 +57,17 @@ const EMPTY_DEFAULT: DefaultForm = {
 const input = 'input-dark text-sm w-full';
 const label = 'text-xs text-gray-500 block mb-1';
 
-export default function ParcelPanel({ property, taxes, defaults, onChanged, onEditYear, onAddYear }: {
+export default function ParcelPanel({ property, taxes, defaults, onChanged, onEditYear, onAddYear, onOpenBill, showHistory }: {
   property: Property;
   taxes: TaxAssessment[];
   defaults: TaxDefault[];
   onChanged: () => void | Promise<void>;
   onEditYear: (t: TaxAssessment) => void;
   onAddYear: () => void;
+  /** Opens a year's bill PDF; with it each year on file links its bill. */
+  onOpenBill?: (t: TaxAssessment) => void;
+  /** Every year on file even when there is one (the property page's Tax tab). */
+  showHistory?: boolean;
 }) {
   const [apn, setApn] = useState(property.apn ?? taxes.find(t => t.apn)?.apn ?? '');
   const [apnSaved, setApnSaved] = useState(false);
@@ -243,6 +247,7 @@ export default function ParcelPanel({ property, taxes, defaults, onChanged, onEd
           <div className="flex items-center justify-between mb-2">
             <p className="text-sm font-semibold text-white">{current.computed?.calendar?.yearLabel ?? current.taxYear} {current.taxingAuthority ? <span className="text-xs text-gray-500 font-normal">· {current.taxingAuthority}</span> : null}</p>
             <div className="flex gap-3 text-xs">
+              {current.hasDocument && onOpenBill && <button onClick={() => onOpenBill(current)} className="text-amber-400 hover:text-amber-300">Bill (PDF)</button>}
               {current.sourceUrl && <a href={current.sourceUrl} target="_blank" rel="noreferrer" className="text-amber-400 hover:text-amber-300">County page</a>}
               <button onClick={() => onEditYear(current)} className="text-gray-400 hover:text-white">Edit</button>
             </div>
@@ -322,7 +327,7 @@ export default function ParcelPanel({ property, taxes, defaults, onChanged, onEd
               <div key={d.id} className="rounded-lg p-3" style={{ background: 'rgba(255,255,255,0.03)' }}>
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <p className="text-sm text-white">{d.taxYear} <span className={`pill ${DEFAULT_STATUS[d.status].pill} ml-1`}>{DEFAULT_STATUS[d.status].label}</span></p>
+                    <p className="text-sm text-white">{d.taxYear} <span className={`pill ${(DEFAULT_STATUS[d.status] ?? DEFAULT_STATUS.OPEN).pill} ml-1`}>{(DEFAULT_STATUS[d.status] ?? DEFAULT_STATUS.OPEN).label}</span></p>
                     <p className="text-xs text-gray-500 mt-0.5">
                       {[d.defaultNumber && `Default ${d.defaultNumber}`, (d.defaultDate || c?.timeline?.defaultDate) && `defaulted ${fmtDate(d10(d.defaultDate) || c!.timeline!.defaultDate!)}`,
                         d.certificateNumber && `certificate ${d.certificateNumber}`, d.certificateHolder && `held by ${d.certificateHolder}`,
@@ -405,17 +410,21 @@ export default function ParcelPanel({ property, taxes, defaults, onChanged, onEd
       </div>
 
       {/* Every year on file */}
-      {years.length > 1 && (
+      {(years.length > 1 || (showHistory && years.length > 0)) && (
         <div className="card p-4">
-          <p className="section-label">History</p>
+          <p className="section-label">{showHistory ? `Every year on file · ${years.length}` : 'History'}</p>
+          {showHistory && <p className="text-xs text-gray-500 mb-2">Open a year for its installments, values, special assessments, where it was read and its bill.</p>}
           <div className="space-y-1">
             {years.map(t => (
-              <button key={t.id} onClick={() => onEditYear(t)} className="w-full flex items-center gap-3 text-sm text-left hover:bg-white/[0.02] rounded px-1">
-                <span className="w-24 text-gray-300">{t.taxYear}</span>
-                <span className="flex-1 text-xs text-gray-500">{t.assessedValue != null ? `net ${fmtMoney(t.assessedValue)}` : ''}</span>
-                <span className="text-white">{fmtMoney(t.annualTaxAmount)}</span>
-                <span className={`pill ${t.status === 'PAID' ? 'pill-green' : t.status === 'DELINQUENT' ? 'pill-red' : t.status === 'PARTIALLY_PAID' ? 'pill-amber' : 'pill-gray'}`}>{t.escrowLoanId ? 'Escrow' : t.status === 'PARTIALLY_PAID' ? 'Part paid' : t.status.charAt(0) + t.status.slice(1).toLowerCase()}</span>
-              </button>
+              <div key={t.id} className="flex items-center gap-3 text-sm hover:bg-white/[0.02] rounded px-1">
+                <button onClick={() => onEditYear(t)} className="flex-1 min-w-0 flex items-center gap-3 text-left py-0.5">
+                  <span className="w-24 text-gray-300">{t.taxYear}</span>
+                  <span className="flex-1 text-xs text-gray-500 truncate">{[t.assessedValue != null ? `net ${fmtMoney(t.assessedValue)}` : '', showHistory && t.sourceNote ? t.sourceNote.replace(/\.$/, '') : ''].filter(Boolean).join(' · ')}</span>
+                  <span className="text-white">{fmtMoney(t.annualTaxAmount)}</span>
+                  <span className={`pill ${t.status === 'PAID' ? 'pill-green' : t.status === 'DELINQUENT' ? 'pill-red' : t.status === 'PARTIALLY_PAID' ? 'pill-amber' : 'pill-gray'}`}>{t.escrowLoanId ? 'Escrow' : t.status === 'PARTIALLY_PAID' ? 'Part paid' : t.status.charAt(0) + t.status.slice(1).toLowerCase()}</span>
+                </button>
+                {onOpenBill && <span className="w-10 text-right shrink-0">{t.hasDocument ? <button onClick={() => onOpenBill(t)} className="text-xs text-amber-400 hover:text-amber-300">Bill</button> : null}</span>}
+              </div>
             ))}
           </div>
         </div>
