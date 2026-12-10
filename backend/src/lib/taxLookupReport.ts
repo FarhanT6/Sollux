@@ -29,9 +29,19 @@ function mptsPages(code: string, apn: string, today: string): { main: string | n
   return { main: asmt ? `${base}/main/${asmt}/${taxYearStart(today)}/0000` : null, search: `${base}/search` };
 }
 
+/**
+ * Where a county keeps its earlier years when its bill search shows only the current one. San Diego's current-bill
+ * search lists this year's bill and the defaulted years; the years before are in a search of their own, so its
+ * lookups read three years where Imperial's (MPTS, a page per year) read eight.
+ */
+const PRIOR_YEARS: Record<string, string> = {
+  'ca:san diego': `San Diego County's current-bill search shows this year's bill and any defaulted (prior year secured) years only. EARLIER YEARS are in its separate Prior-Year Property Tax Records search: https://www.sdttc.com/content/ttc/en/tax-collection/prior-year-tax-records.html — open it once you have the current bill, search by the parcel number (the 10 digits without dashes if the form will not take them with), and read every year it lists back to the earliest: each is the secured tax as it stood on June 30 of that year (the amounts, the installments, when each was paid). Report each with readFrom "prior-year records" and that page's address. Those years have no bill PDF; do not look for one.`,
+};
+
 /** What the agent is told about a county's tax site it would otherwise have to work out page by page. */
 export function siteNoteFor(state: string | null | undefined, county: string | null | undefined, apn: string, today: string): string {
   const key = `${String(state ?? '').trim().toLowerCase()}:${String(county ?? '').trim().toLowerCase().replace(/\s+county$/, '')}`;
+  if (PRIOR_YEARS[key]) return PRIOR_YEARS[key];
   const code = MPTS_COUNTIES[key];
   if (!code) return '';
   const { main, search } = mptsPages(code, apn, today);

@@ -41,6 +41,7 @@ import { toast } from '../lib/toast';
 import UtilityAccountScreen from './phone/UtilityAccountScreen';
 import { EditUtilityModal } from './PropertyDetailPage';
 import { openFetched } from '../lib/native';
+import { scrollIntoRoot } from '../lib/scrollIntoRoot';
 import { useDataRefresh } from '../lib/dataChanged';
 
 // The name a bill goes by everywhere on this page: the period it covers, not
@@ -868,7 +869,7 @@ export default function UtilityDetailPage() {
     // already, Sollux links it to that mark (not taken off the plan twice).
     setBill({ statementId: '', split: false, alloc: {}, towardPlan: !!downPaymentToLog(plan) });
     setShowPayForm(true);
-    setTimeout(() => document.getElementById('pay-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 150);
+    setTimeout(() => scrollIntoRoot(document.getElementById('pay-form'), 'center'), 150);
   }
 
   function openPaymentEdit(p: any) {

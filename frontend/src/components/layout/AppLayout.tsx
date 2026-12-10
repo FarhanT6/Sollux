@@ -1,6 +1,6 @@
 import { Outlet, NavLink, Link, useLocation } from 'react-router-dom';
 import { useUser, useClerk } from '@clerk/clerk-react';
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { PhoneChromeContext, NavBar, phoneRoute, rememberEntry } from '../../ios';
 import Logo from '../brand/Logo';
 import PlanBanner from '../PlanBanner';
@@ -135,6 +135,37 @@ export default function AppLayout() {
 
   // A newer build deployed while this tab was open: reload onto it at the next page change.
   useEffect(() => { watchForNewBuild(); prefetchPages(); }, []);
+  // The shell is the height of the screen and only <main> scrolls; the page itself and the shell never should.
+  // An iPhone scrolls the page to show a field above the keyboard and leaves it there once the keyboard closes,
+  // and scrollIntoView scrolls them too: the navigation bar went under the status bar, the tab bar floated with a
+  // gap below it, and nothing scrolled them back. Put them back whenever no field is being typed in.
+  const shellRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const typing = () => {
+      const a = document.activeElement as HTMLElement | null;
+      return !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || a.isContentEditable);
+    };
+    const settle = () => {
+      if (typing()) return;
+      if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+      const shell = shellRef.current;
+      if (shell && (shell.scrollTop || shell.scrollLeft)) shell.scrollTo(0, 0);
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const soon = () => { clearTimeout(timer); timer = setTimeout(settle, 150); };
+    const shell = shellRef.current;
+    window.addEventListener('scroll', soon, { passive: true });
+    shell?.addEventListener('scroll', soon, { passive: true });
+    document.addEventListener('focusout', soon);
+    window.visualViewport?.addEventListener('resize', soon);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('scroll', soon);
+      shell?.removeEventListener('scroll', soon);
+      document.removeEventListener('focusout', soon);
+      window.visualViewport?.removeEventListener('resize', soon);
+    };
+  }, []);
   useEffect(() => { reloadIfStale(); }, [location.pathname, location.search]);
   // Remember which screen each history entry was, so Back can name it.
   useEffect(() => { rememberEntry(location.pathname + location.search); }, [location.key, location.pathname, location.search]);
@@ -209,7 +240,7 @@ export default function AppLayout() {
 
   return (
     <PhoneChromeContext.Provider value={chrome}>
-    <div className="app-canvas flex h-screen overflow-hidden" style={{ background: '#1e1e1e', height: '100dvh' }}>
+    <div ref={shellRef} className="app-canvas flex h-screen overflow-hidden" style={{ background: '#1e1e1e', height: '100dvh' }}>
       {/* ── Desktop sidebar ─────────────────────────────────────── */}
       {!sidebarOpen && (
         <button
