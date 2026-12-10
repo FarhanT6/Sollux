@@ -787,6 +787,29 @@ export const saveTaxDefault = (data: Record<string, any>) =>
 export const updateTaxDefault = (id: string, data: Record<string, any>) =>
   api.patch<TaxDefault>(`/taxes/defaults/${id}`, data).then(r => r.data);
 export const deleteTaxDefault = (id: string) => api.delete(`/taxes/defaults/${id}`);
+
+/** What one part of a payment to the county paid: a year's installment, a plan installment or the redemption of a year left unpaid, or a year not on file. */
+export type TaxPaymentKind = 'INSTALLMENT' | 'PLAN' | 'REDEEM' | 'OTHER';
+export type TaxPaymentMethod = 'ECHECK' | 'CARD' | 'CHECK' | 'CASH' | 'OTHER';
+export interface TaxPaymentPart { propertyId: string; kind: TaxPaymentKind; taxYear: string; taxAssessmentId: string | null; installment: 1 | 2 | null; taxDefaultId: string | null; amount: number; alreadyPaid?: boolean; note?: string }
+export interface TaxPaymentRow {
+  id: string; groupId: string; propertyId: string; kind: TaxPaymentKind; taxYear: string; installment: number | null; taxAssessmentId: string | null; taxDefaultId: string | null;
+  amount: number; fee: number | null; date: string; method: TaxPaymentMethod | null; confirmation: string | null; bankAccountId: string | null; notes: string | null; label: string;
+  /** The payment it was part of: how many parts (parcels and years) and its total. */
+  groupParts: number; groupTotal: number;
+}
+export const getTaxPayments = (params?: { propertyId?: string }) =>
+  api.get<TaxPaymentRow[]>('/taxes/payments', { params }).then(r => r.data);
+export const logTaxPayment = (data: { date: string; method?: TaxPaymentMethod | null; confirmation?: string | null; bankAccountId?: string | null; notOutYet?: boolean; fee?: number | null; notes?: string | null; parts: Omit<TaxPaymentPart, 'alreadyPaid' | 'note'>[] }) =>
+  api.post<{ groupId: string; total: number; parts: { id: string; propertyId: string; label: string; amount: number }[] }>('/taxes/payments', data).then(r => r.data);
+/** Takes the whole payment back (every parcel it paid); `left` names what was changed since and kept. */
+export const undoTaxPayment = (groupId: string) =>
+  api.delete<{ undone: number; left: string[] }>(`/taxes/payments/${groupId}`).then(r => r.data);
+export interface TaxReceiptLine { apn: string | null; address: string | null; taxYear: string | null; installment: 1 | 2 | 'both' | null; kind: string | null; defaultNumber: string | null; amount: number }
+/** The county's receipt read and matched to the parcels; nothing saved. */
+export const readTaxReceipt = (files: FilePayload[]) =>
+  api.post<{ read: { date: string | null; total: number | null; confirmation: string | null; method: TaxPaymentMethod | null; fee: number | null; paidFromLast4: string | null; lines: TaxReceiptLine[] };
+    parts: TaxPaymentPart[]; unmatched: { line: TaxReceiptLine; why: string }[]; bankAccountId: string | null }>('/taxes/payments/read', { files }, { timeout: 180_000 }).then(r => r.data);
 export interface TaxLookupStatus { status: 'queued' | 'running' | 'done' | 'failed' | 'choose' | 'cancelled' | 'waiting'; at: string; note?: string | null; progress?: string | null; years?: number; defaults?: number;
   /** Years new to Sollux (the rest of `years` were updated); what the lookup spent on AI; waiting: the property that goes first. */
   added?: number; bills?: number; costUsd?: number; firstId?: string; candidates?: { apn: string; situsAddress: string | null; owner: string | null; note: string | null }[] }

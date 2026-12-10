@@ -1,4 +1,5 @@
 import type { TaxAssessment } from '../../types';
+import type { TaxPaymentRow } from '../../api/client';
 import { fmtMoney } from '../../lib/money';
 import { fmtDate } from '../../lib/date';
 
@@ -11,14 +12,19 @@ import { fmtDate } from '../../lib/date';
 const n = (v: unknown): number | null => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 const day = (v?: string | null) => (v ? fmtDate(String(v).slice(0, 10)) : null);
 
-export default function TaxYearBreakdown({ t, onOpenBill }: { t: TaxAssessment; onOpenBill: () => void }) {
-  const inst = ([1, 2] as const).map(k => ({
-    k,
-    amount: n(k === 1 ? t.installment1Amount : t.installment2Amount),
-    due: day(k === 1 ? t.installment1Due : t.installment2Due),
-    late: day(k === 1 ? t.installment1Delinquent : t.installment2Delinquent),
-    paid: day(k === 1 ? t.installment1Paid : t.installment2Paid),
-  })).filter(i => i.amount != null || i.due || i.paid);
+export default function TaxYearBreakdown({ t, onOpenBill, payments = [] }: { t: TaxAssessment; onOpenBill: () => void; payments?: TaxPaymentRow[] }) {
+  const inst = ([1, 2] as const).map(k => {
+    // A payment logged for it says what was paid and its confirmation.
+    const logged = payments.filter(p => p.kind === 'INSTALLMENT' && p.taxAssessmentId === t.id && p.installment === k);
+    return {
+      k,
+      amount: n(k === 1 ? t.installment1Amount : t.installment2Amount),
+      due: day(k === 1 ? t.installment1Due : t.installment2Due),
+      late: day(k === 1 ? t.installment1Delinquent : t.installment2Delinquent),
+      paid: day(k === 1 ? t.installment1Paid : t.installment2Paid),
+      logged: logged.map(p => [fmtMoney(p.amount + (p.fee ?? 0)), p.confirmation ? `confirmation ${p.confirmation}` : null].filter(Boolean).join(' · ')).join('; '),
+    };
+  }).filter(i => i.amount != null || i.due || i.paid);
   const specials = t.specialAssessments ?? [];
   const specialsTotal = specials.reduce((s, a) => s + (n(a.amount) ?? 0), 0);
   const values: [string, string][] = ([
@@ -58,7 +64,7 @@ export default function TaxYearBreakdown({ t, onOpenBill }: { t: TaxAssessment; 
                   <td className="py-1 text-gray-400 pr-2">{i.k === 1 ? '1st installment' : '2nd installment'}</td>
                   <td className="py-1 text-gray-300">
                     {[i.due ? `due ${i.due}` : null, i.late ? `late after ${i.late}` : null].filter(Boolean).join(' · ') || '—'}
-                    <span className={`block ${i.paid ? 'text-emerald-400' : 'text-gray-500'}`}>{i.paid ? `Paid ${i.paid}` : 'Not paid'}</span>
+                    <span className={`block ${i.paid ? 'text-emerald-400' : 'text-gray-500'}`}>{i.paid ? `Paid ${i.paid}${i.logged ? ` — ${i.logged}` : ''}` : 'Not paid'}</span>
                   </td>
                   <td className="py-1 text-right text-gray-200">{i.amount != null ? fmtMoney(i.amount) : '—'}</td>
                 </tr>

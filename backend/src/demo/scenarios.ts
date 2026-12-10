@@ -18,6 +18,7 @@ import { repairNoticesFiledAsBills } from '../services/noticesAsBills';
 import { settleAutopay } from '../services/autopay';
 import { propertyFacts, cleanResearch, checkValue, checkImproved } from '../services/propertyReport';
 import { encrypt } from '../crypto/encrypt';
+import { logTaxPayment } from '../services/taxPayments';
 
 const DAY = 86_400_000;
 const D = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d, 12));
@@ -954,6 +955,28 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     scn('paid-before-bill', 'The past due paid the day before the bill printed',
       'The newest Quail Run Water bill carries $960.00 past due that the owner paid, split across the three bills in it, the day before the bill’s date. The bill printed no payment received and carried it all, so it did not count that money: Owed now is the bill’s own $310.00, the three bills read Paid, and what to pay this month is $310.00.',
       `${P.orchard.nickname} → Bills → Quail Run Water District`);
+  }
+
+  // ── 36. One county checkout over two parcels ────────────────────────────────────────────────────
+  // The owner paid this year's 1st installment on two Imperial County parcels in one e-check on the county's site.
+  // Log a tax payment logs it on each parcel: both installments read paid with what was paid and the confirmation,
+  // the payment shows under each parcel's Payments with Undo, and Costs counts it in the month paid. Before, Paid
+  // kept only a date — no amount, account or confirmation — and a checkout over several parcels had nowhere to go.
+  {
+    const fy = TODAY.getUTCMonth() >= 6 ? y : y - 1;
+    const label = `${fy}-${String(fy + 1).slice(2)}`;
+    const years = await db.taxAssessment.findMany({ where: { propertyId: { in: [P.imperial.id, P.elcentro.id] }, taxYear: label } });
+    for (const t of years) await db.taxAssessment.update({ where: { id: t.id }, data: { installment1Paid: null, status: t.installment2Paid ? 'PARTIALLY_PAID' : 'UNPAID' } });
+    if (years.length === 2) {
+      await logTaxPayment(userId, {
+        date: ymd(addDays(TODAY, -2)), method: 'ECHECK', confirmation: 'DEMO-TX-1001', bankAccountId: B.operating.id,
+        parts: years.map(t => ({ propertyId: t.propertyId, kind: 'INSTALLMENT' as const, taxYear: t.taxYear, taxAssessmentId: t.id, installment: 1 as const, amount: Number(t.installment1Amount) })),
+      });
+      const total = r2(years.reduce((sum, t) => sum + Number(t.installment1Amount), 0));
+      scn('tax-payment-two-parcels', 'One tax payment over two parcels',
+        `The owner paid this year’s 1st installment on two Imperial County parcels in one ${money(total)} e-check on the county’s site. Log a tax payment put each part on its parcel: both installments read paid with the amount and confirmation, each parcel lists it under Payments to the county (Undo takes the whole payment back), and Costs counts it in the month paid. The dialog lists every installment and unpaid year still owed, by parcel, and can read the county’s receipt to tick them by parcel number.`,
+        `Money → Taxes → Log a tax payment; ${P.imperial.nickname} → Tax`);
+    }
   }
 
   return out;
