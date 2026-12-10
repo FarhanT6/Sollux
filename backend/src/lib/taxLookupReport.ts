@@ -30,6 +30,83 @@ function mptsPages(code: string, apn: string, today: string): { main: string | n
 }
 
 /**
+ * A county's tax pages Sollux's server can read with no browser: on MPTS each parcel has a Tax Details page per
+ * fiscal year at its own address, a plain page. Read straight from the server, a lookup needs neither the owner's
+ * computer nor a turn in line for the one browser — it ran only through the owner's Chrome or, when told "anyway",
+ * Sollux's own browser, so from a phone with the computer off it sat "Waiting for a browser". The current year
+ * first, then each year before, `years` in all; null for a county without such pages or a parcel with no number.
+ */
+export function directPagesFor(state: string | null | undefined, county: string | null | undefined, apn: string | null | undefined, today: string, years = 12): { fy: number; url: string }[] | null {
+  const key = `${String(state ?? '').trim().toLowerCase()}:${String(county ?? '').trim().toLowerCase().replace(/\s+county$/, '')}`;
+  const code = MPTS_COUNTIES[key];
+  if (!code || !apn) return null;
+  const { main } = mptsPages(code, apn, today);
+  if (!main) return null;
+  const now = taxYearStart(today);
+  return Array.from({ length: years }, (_, i) => ({ fy: now - i, url: main.replace(`/${now}/0000`, `/${now - i}/0000`) }));
+}
+
+/** A page's words, for reading: scripts, styles and tags out, cells and rows kept apart. */
+export function pageText(html: string): string {
+  return html
+    .replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<br\s*\/?>|<\/(p|div|tr|li|h\d|table|section)>/gi, '\n')
+    .replace(/<\/(td|th)>/gi, ' | ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#36;|&dollar;/g, '$').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"')
+    .replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** The parcel's own tax page, not a refusal, a search form or an error: its number and a dollar figure are on it. */
+export function looksLikeTaxPage(text: string, apn: string): boolean {
+  const digits = apn.replace(/\D/g, '');
+  if (digits.length < 8 || !/\$\s?\d/.test(text)) return false;
+  return text.replace(/\D/g, '').includes(digits.slice(0, 9));
+}
+
+/** Links on an MPTS page to the year's bill (View current tax bill: RollCatCS.aspx), made absolute. */
+export function billLinksIn(html: string, base: string): string[] {
+  const out = new Set<string>();
+  for (const m of html.matchAll(/href\s*=\s*["']([^"']*RollCat[^"']*)["']/gi)) {
+    try { out.add(new URL(m[1].replace(/&amp;/g, '&'), base).toString()); } catch { /* not a link */ }
+  }
+  return [...out];
+}
+
+/**
+ * The county's pages for a parcel, read in turn with `get` (the server's fetch; a test's stand-in): the current year,
+ * then each year before until one shows nothing or reprints a year already read (a site that ignores the year in
+ * the address), with each year's bill page; at most about 90,000 characters. An error when the first page is not
+ * the parcel's — the site refused the server, or showed no such parcel — and the browser takes over.
+ */
+export async function gatherDirectPages(pages: { fy: number; url: string }[], apn: string, get: (url: string) => Promise<string | null>,
+  say: (t: string) => void = () => {}, cancelled: () => Promise<boolean> = async () => false): Promise<{ read: { url: string; text: string }[]; error?: string }> {
+  const read: { url: string; text: string }[] = [];
+  const seen = new Set<string>();
+  const sameAs = (t: string) => t.replace(/\d{1,2}:\d{2}(:\d{2})?\s*[AP]M/gi, '').replace(/\s+/g, ' ');
+  for (const pg of pages) {
+    if (await cancelled()) return { read, error: 'Cancelled.' };
+    say(`${pg.fy}-${String(pg.fy + 1).slice(2)}`);
+    const html = await get(pg.url).catch(() => null);
+    const text = html ? pageText(html) : '';
+    if (!html || !looksLikeTaxPage(text, apn)) {
+      if (!read.length) return { read, error: `The county's tax site did not show parcel ${apn} to Sollux's server.` };
+      break;
+    }
+    const key = sameAs(text);
+    if (seen.has(key)) break;
+    seen.add(key);
+    read.push({ url: pg.url, text: text.slice(0, 9000) });
+    for (const link of billLinksIn(html, pg.url).slice(0, 1)) {
+      const bill = await get(link).catch(() => null);
+      if (bill) read.push({ url: link, text: pageText(bill).slice(0, 9000) });
+    }
+    if (read.reduce((t, r) => t + r.text.length, 0) > 90_000) break;
+  }
+  return { read };
+}
+
+/**
  * Where a county keeps its earlier years when its bill search shows only the current one. San Diego's current-bill
  * search lists this year's bill and the defaulted years; the years before are in a search of their own, so its
  * lookups read three years where Imperial's (MPTS, a page per year) read eight.

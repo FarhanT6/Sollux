@@ -1,7 +1,8 @@
 /**
  * Property-tax lookups as jobs: queued from the Taxes page (or the monthly
- * refresh) on the insights queue, run by the workers (a browser is needed),
- * with where each stands kept on the property (taxLookupJson) for the page.
+ * refresh) on the insights queue, run by the workers, with where each stands
+ * kept on the property (taxLookupJson) for the page. A county whose pages the
+ * server reads straight (readsWithoutBrowser) needs no browser; others do.
  */
 import { Prisma } from '@prisma/client';
 import { db } from '../config/db';
@@ -9,6 +10,8 @@ import { insightQueue } from '../workers/queues';
 import { lookupPropertyTax, type LookupRun } from './propertyTaxLookup';
 import { withAiContext, checkBudget } from '../ai/meter';
 import { connectorFor } from './connector';
+import { directPagesFor } from '../lib/taxLookupReport';
+import { homeToday } from '../lib/rentDueState';
 
 type Status = { status: 'queued' | 'running' | 'done' | 'failed' | 'choose' | 'cancelled' | 'waiting'; at: string; note?: string | null; progress?: string | null; years?: number; defaults?: number;
   /** Years the lookup added that were not on file before (the rest were updated). */
@@ -25,19 +28,32 @@ type Status = { status: 'queued' | 'running' | 'done' | 'failed' | 'choose' | 'c
 const setStatus = (propertyId: string, s: Status) =>
   db.property.update({ where: { id: propertyId }, data: { taxLookupJson: s as unknown as Prisma.InputJsonValue } }).catch(() => {});
 
-export async function queueTaxLookup(propertyId: string): Promise<void> {
+/** `browser: false`: only the county's pages read straight from the server — no browser (the owner's computer is off). */
+export async function queueTaxLookup(propertyId: string, opts: { browser?: boolean } = {}): Promise<void> {
   await setStatus(propertyId, { status: 'queued', at: new Date().toISOString() });
-  await insightQueue.add('tax-lookup', { propertyId }, { attempts: 1, removeOnComplete: { count: 50 }, removeOnFail: { count: 50 } });
+  await insightQueue.add('tax-lookup', { propertyId, browser: opts.browser !== false }, { attempts: 1, removeOnComplete: { count: 50 }, removeOnFail: { count: 50 } });
+}
+
+/** Whether a property's taxes can be read with no browser: a parcel number, in a county whose pages Sollux reads straight (MPTS). */
+export async function readsWithoutBrowser(propertyId: string): Promise<boolean> {
+  const p = await db.property.findUnique({ where: { id: propertyId }, select: { apn: true, state: true, county: true } });
+  return !!p && !!directPagesFor(p.state, p.county, p.apn, homeToday());
 }
 
 // One lookup at a time in a worker: several at once fought over one browser
 // profile ("ProcessSingleton") and over the owner's Chrome tabs.
 let chain: Promise<unknown> = Promise.resolve();
 
-export function runQueuedTaxLookup(propertyId: string): Promise<void> {
-  const next = chain.then(() => runOne(propertyId), () => runOne(propertyId));
+export async function runQueuedTaxLookup(propertyId: string, opts: { browser?: boolean } = {}): Promise<void> {
+  const browser = opts.browser !== false;
+  // Read with no browser, it needs no turn in line: it runs at once, and waits for the browser only when it did not work.
+  if (await readsWithoutBrowser(propertyId)) {
+    if (await runOne(propertyId, { direct: true, browser: false, last: !browser })) return;
+    if (!browser) return;
+  }
+  const next = chain.then(() => runOne(propertyId, { direct: false, browser: true, last: true }), () => runOne(propertyId, { direct: false, browser: true, last: true }));
   chain = next.catch(() => {});
-  return next;
+  await next;
 }
 
 const statusOf = async (propertyId: string) =>
@@ -82,9 +98,13 @@ export async function releaseWaiting(firstId: string, worked: boolean, why: stri
   }
 }
 
-async function runOne(propertyId: string): Promise<void> {
+/**
+ * One lookup. `last` false: a read with no browser that the browser takes over if it does not work — nothing is
+ * recorded for it then but the wait for the browser. True when the lookup worked.
+ */
+async function runOne(propertyId: string, how: { direct: boolean; browser: boolean; last: boolean }): Promise<boolean> {
   // Cancelled while it waited in line.
-  if ((await statusOf(propertyId))?.status === 'cancelled') return;
+  if ((await statusOf(propertyId))?.status === 'cancelled') return false;
   const startedAt = new Date().toISOString();
   await setStatus(propertyId, { status: 'running', at: startedAt });
   let last = 0;
@@ -93,14 +113,21 @@ async function runOne(propertyId: string): Promise<void> {
     if (Date.now() - last < 4000) return;
     last = Date.now();
     void statusOf(propertyId).then(s => s?.status === 'cancelled' ? undefined : setStatus(propertyId, { status: 'running', at: startedAt, progress: t.slice(0, 160) }));
-  }, async () => (await statusOf(propertyId))?.status === 'cancelled').catch((err): LookupRun => ({ ok: false, report: null, error: err instanceof Error ? err.message : String(err), steps: 0, costUsd: 0 }));
+  }, async () => (await statusOf(propertyId))?.status === 'cancelled', { direct: how.direct, browser: how.browser })
+    .catch((err): LookupRun => ({ ok: false, report: null, error: err instanceof Error ? err.message : String(err), steps: 0, costUsd: 0 }));
+  if (!r.ok && !how.last && (await statusOf(propertyId))?.status !== 'cancelled') {
+    // Not read without a browser: in line for the browser, which takes it from here.
+    await setStatus(propertyId, { status: 'queued', at: new Date().toISOString(), note: 'The county\'s site did not answer Sollux\'s server; waiting for the browser.' });
+    console.log(`[TaxLookup] ${propertyId}: no browser did not work (${r.error}) · $${r.costUsd.toFixed(3)} — the browser next`);
+    return false;
+  }
   // What was saved, not what the page listed: a year with no amount is not kept.
   const years = r.saved?.years ?? 0, defaults = r.saved?.defaults ?? 0;
   const costUsd = Math.round(r.costUsd * 100) / 100;
   if ((await statusOf(propertyId))?.status === 'cancelled') {
     console.log(`[TaxLookup] ${propertyId}: cancelled · ${r.steps} steps · $${r.costUsd.toFixed(3)}`);
     await releaseWaiting(propertyId, false, 'it was cancelled');
-    return;
+    return false;
   }
   await setStatus(propertyId, r.ok
     ? { status: 'done', at: new Date().toISOString(), note: r.report?.notes ?? null, years, defaults, added: r.saved?.added ?? 0, bills: r.billPdfs ?? 0, costUsd }
@@ -110,6 +137,7 @@ async function runOne(propertyId: string): Promise<void> {
   // Several possible parcels is the search working; the owner picks one, and the others go ahead.
   await releaseWaiting(propertyId, r.ok || !!r.candidates?.length, r.error ?? null);
   console.log(`[TaxLookup] ${propertyId}: ${r.ok ? `${years} year(s), ${defaults} unpaid` : r.error} · ${r.steps} steps · $${r.costUsd.toFixed(3)}`);
+  return r.ok;
 }
 
 /**
@@ -123,16 +151,19 @@ async function runOne(propertyId: string): Promise<void> {
  * was never tried again. Checked every hour, so it runs when the computer is on.
  */
 export async function refreshTaxLookups(): Promise<number> {
-  const props = await db.property.findMany({ where: { apn: { not: null }, status: 'ACTIVE', user: { isDemo: false } }, select: { id: true, userId: true, taxLookupJson: true } });
+  const props = await db.property.findMany({ where: { apn: { not: null }, status: 'ACTIVE', user: { isDemo: false } }, select: { id: true, userId: true, taxLookupJson: true, apn: true, state: true, county: true } });
   const online = new Map<string, boolean>();
   const connected = async (userId: string) => {
     if (!online.has(userId)) online.set(userId, !!(await connectorFor(userId).catch(() => null)));
     return online.get(userId)!;
   };
-  const due: { id: string; taxLookupJson: unknown }[] = [];
+  const due: { id: string; taxLookupJson: unknown; browser?: boolean }[] = [];
   for (const p of props) {
     const s = p.taxLookupJson as Status | null;
-    if (s?.status === 'done' && Date.now() - new Date(s.at).getTime() > 30 * 24 * 3600_000 && await connected(p.userId)) due.push(p);
+    if (s?.status !== 'done' || Date.now() - new Date(s.at).getTime() <= 30 * 24 * 3600_000) continue;
+    // A county read with no browser is refreshed whether or not the computer is on; the rest wait for it.
+    if (await connected(p.userId)) due.push(p);
+    else if (directPagesFor(p.state, p.county, p.apn, homeToday())) due.push({ ...p, browser: false });
   }
   // Lookups the AI budget stopped before they began are run once it allows:
   // the owner asked for them, so nobody has to press the button again.
@@ -143,6 +174,6 @@ export async function refreshTaxLookups(): Promise<number> {
     const ok = await withAiContext({ userId: p.userId }, () => checkBudget('tax-lookup')).then(() => true, () => false);
     if (ok) due.push({ id: p.id, taxLookupJson: p.taxLookupJson });
   }
-  for (const p of due) await queueTaxLookup(p.id);
+  for (const p of due) await queueTaxLookup(p.id, { browser: p.browser });
   return due.length;
 }

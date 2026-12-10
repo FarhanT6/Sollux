@@ -24,12 +24,12 @@ import { describe, tickCaptcha, captchaPassed, capturePdf, pageAsPdf } from '../
 import { createHash } from 'crypto';
 import { uploadDocument } from './s3Service';
 import { refLocator } from '../scrapers/portalRecipe';
-import { launchPortalContext } from '../scrapers/browser';
+import { launchPortalContext, USER_AGENT } from '../scrapers/browser';
 import { BaseScraperProvider } from '../scrapers/base';
 import { connectorFor, filesUrlFor } from './connector';
 import { meteredCreate, paramsFor, PRIMARY_MODEL } from '../ai/models';
 import { withAiContext, costOf, checkBudget } from '../ai/meter';
-import { startUrlFor, siteNoteFor, cleanReport, sameStreetAddress, sameTaxYear, mergeBillYears, type LookupReport } from '../lib/taxLookupReport';
+import { startUrlFor, siteNoteFor, cleanReport, sameStreetAddress, sameTaxYear, mergeBillYears, directPagesFor, gatherDirectPages, type LookupReport } from '../lib/taxLookupReport';
 import { homeToday } from '../lib/rentDueState';
 import { SANDIEGO_ADDRAPN, inSanDiegoCounty, streetParts, pickFields, whereFor, candidatesFrom, addressLabel, nearbyWhere, nearbyCandidates } from '../lib/sanGisParcels';
 
@@ -170,7 +170,9 @@ const hasStreetNumber = (a: string) => /^\s*\d+[A-Za-z]?(?:\s*[-–&]\s*\d+)?\s+
  * Runs a lookup for one property (spend counted against its owner): first
  * the parcel number when none is on file, then its taxes by that number.
  */
-export async function lookupPropertyTax(propertyId: string, onProgress?: (t: string) => void, cancelled: () => Promise<boolean> = async () => false): Promise<LookupRun> {
+export async function lookupPropertyTax(propertyId: string, onProgress?: (t: string) => void, cancelled: () => Promise<boolean> = async () => false,
+  opts: { direct?: boolean; browser?: boolean } = {}): Promise<LookupRun> {
+  const useDirect = opts.direct !== false, useBrowser = opts.browser !== false;
   const p = await db.property.findUnique({ where: { id: propertyId }, select: { id: true, userId: true, address: true, city: true, state: true, zip: true, county: true, apn: true, ownerEntity: true } });
   if (!p) return { ok: false, report: null, error: 'Property not found', steps: 0, costUsd: 0 };
   // The demo portfolio's parcels are invented: no county site is searched for them (src/demo).
@@ -187,6 +189,7 @@ export async function lookupPropertyTax(propertyId: string, onProgress?: (t: str
     // County tax sites often turn Sollux's own browser away: a lookup that ran there says why it did.
     const withHint = (r: LookupRun): LookupRun => r.ok || !r.cloudBecause || !r.error || r.error === 'Cancelled.' ? r
       : { ...r, error: `${r.error} This ran in Sollux's own browser because ${r.cloudBecause}; county tax sites often turn that browser away. Start the Sollux connector on your computer (Settings → AI usage → Fetch from your computer), keep the computer awake, and look up again.` };
+    if (!p.apn && !useBrowser) return { ok: false, report: null, error: 'There is no parcel number on file to read the county\'s pages by.', steps: 0, costUsd: 0 };
     if (!p.apn) {
       const found = await findParcel(p, t => onProgress?.(`Finding the parcel · ${t}`), cancelled);
       steps += found.steps; costUsd += found.costUsd;
@@ -196,7 +199,15 @@ export async function lookupPropertyTax(propertyId: string, onProgress?: (t: str
       if (found.report!.county && !p.county) p.county = found.report!.county.replace(/\s+county$/i, '');
     }
     if (await cancelled()) return { ok: false, report: null, error: 'Cancelled.', steps, costUsd };
-    const run = await readTaxes(p, t => onProgress?.(`Reading the tax bill · ${t}`), cancelled);
+    // The county's pages read straight from the server where it has plain ones (MPTS): no browser, no computer.
+    const direct = useDirect ? await readTaxesDirect(p, t => onProgress?.(`Reading the county's pages · ${t}`), cancelled)
+      .catch((err): LookupRun => ({ ok: false, report: null, error: `The county's pages could not be read (${err instanceof Error ? err.message.slice(0, 120) : String(err)}).`, steps: 0, costUsd: 0 })) : null;
+    if (direct) { steps += direct.steps; costUsd += direct.costUsd; }
+    if (!direct?.ok && !useBrowser) {
+      return { ok: false, report: null, steps, costUsd, error: direct?.error === 'Cancelled.' ? 'Cancelled.'
+        : `${direct?.error ?? 'This county has no pages Sollux can read without a browser.'} Look it up with your computer's Sollux connector running, or choose to run it in Sollux's browser.` };
+    }
+    const run = direct?.ok ? { ...direct, steps: 0, costUsd: 0 } : await readTaxes(p, t => onProgress?.(`Reading the tax bill · ${t}`), cancelled);
     run.steps += steps; run.costUsd += costUsd;
     // The bills it downloaded are read for their years and figures: a lookup that downloaded eight bills but reported
     // nothing from the site saved nothing (the bills had no year to go on).
@@ -411,6 +422,54 @@ export function onFileLines(f: { complete: string[]; open: string[]; redeemed: s
   if (f.redeemed.length) lines.push(`Unpaid years already redeemed in Sollux — skip: ${f.redeemed.join(', ')}.`);
   if (f.openDefaults.length) lines.push(`Unpaid (defaulted) years on file — update their amount to redeem and status: ${f.openDefaults.join(', ')}.`);
   return lines.length ? lines.join('\n') : 'Nothing is on file for this parcel yet: read every year the site shows.';
+}
+
+/**
+ * Step two without a browser: the county's own pages for the parcel, fetched by Sollux's server and read in one go.
+ * MPTS gives each fiscal year its own Tax Details page (directPagesFor), so this reads the current year and the years
+ * before it, back until a year shows nothing, with each year's bill page — then one AI read over them all, a few
+ * cents where a browser run took dozens of steps. Null when the county has no such pages; a run that is not ok when
+ * the site refused the server or showed no parcel, and the browser takes over.
+ */
+export async function readTaxesDirect(p: Prop, say: (t: string) => void, cancelled: () => Promise<boolean>): Promise<LookupRun | null> {
+  const pages = directPagesFor(p.state, p.county, p.apn, homeToday());
+  if (!pages || !p.apn) return null;
+  const run: LookupRun = { ok: false, report: null, steps: 0, costUsd: 0 };
+  const get = async (url: string): Promise<string | null> => {
+    const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/xhtml+xml', 'Accept-Language': 'en-US,en;q=0.9' }, redirect: 'follow', signal: AbortSignal.timeout(20_000) }).catch(() => null);
+    if (!res?.ok || !/html/i.test(res.headers.get('content-type') ?? 'text/html')) return null;
+    return res.text().catch(() => null);
+  };
+  const got = await gatherDirectPages(pages, p.apn, get, say, cancelled);
+  if (got.error) { run.error = got.error; return run; }
+  const read = got.read;
+  say('reading the pages');
+  const report = TOOLS.find(t => t.name === 'report')!;
+  const system = `You read a county's property tax pages for one parcel and report what they show, for its owner. Property: ${p.address}, ${p.city}, ${p.state} ${p.zip}${p.county ? ` — ${p.county} County` : ''}. Parcel number: ${p.apn}.
+Each page below is the county's own page, with its address. The Tax Details pages are one per fiscal year; a bill page is that year's tax bill. Read from them, for every year they show:
+1. each installment's amount, due date, the date it becomes delinquent, whether and when it was paid, penalties and balance owed, the bill number;
+2. the values on the roll: land, improvements, market value, exemptions and which, net taxable value, the base year if shown, the tax rate;
+3. every direct charge and special assessment with its amount;
+4. anything left unpaid: a defaulted year (default number, default date, amount to redeem and the date it is good through, any plan of redemption — status PLAN when a pay plan is in effect, its annual payment and balance — and the power-to-sell date if shown).
+For each year say in readFrom which page it was read from (its Tax Details page, its bill) and give that page's address in pageUrl. Report only what the pages show — never estimate a figure. If no page shows this parcel, report found false and say why.
+What Sollux already has for this parcel (years paid in full there need not be reported again):
+${onFileLines(await onFileForLookup(p.id))}`;
+  const content = read.map(r => `=== ${r.url} ===\n${r.text}`).join('\n\n');
+  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+  const res = await meteredCreate(client, 'tax-lookup', {
+    ...paramsFor(PRIMARY_MODEL, { maxTokens: 6000, system, messages: [{ role: 'user', content }] }),
+    tools: [report], tool_choice: { type: 'tool', name: report.name },
+  } as Anthropic.MessageCreateParamsNonStreaming);
+  run.steps = 1;
+  run.costUsd = costOf(PRIMARY_MODEL, res.usage);
+  const use = res.content.find((c): c is Anthropic.ToolUseBlock => c.type === 'tool_use');
+  if (!use) { run.error = 'The county\'s pages could not be read.'; return run; }
+  run.report = cleanReport(use.input);
+  if (!run.report.sourceUrl) run.report.sourceUrl = read[0]?.url ?? null;
+  run.ok = run.report.found;
+  if (!run.ok) run.error = run.report.notes || 'The county\'s pages did not show the parcel.';
+  console.log(`[TaxLookup] ${p.id}: read ${read.length} page(s) straight from the county's site · ${run.ok ? 'found' : 'not found'} · $${run.costUsd.toFixed(3)}`);
+  return run;
 }
 
 /** Step two: the taxes of a known parcel. */

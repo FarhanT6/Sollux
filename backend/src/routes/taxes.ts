@@ -312,13 +312,15 @@ router.post('/lookup', async (req, res, next) => {
     const s = p.taxLookupJson as { status?: string; at?: string } | null;
     // One at a time; a run stuck for over 20 minutes may be started again.
     if ((s?.status === 'queued' || s?.status === 'running') && s.at && Date.now() - new Date(s.at).getTime() < 20 * 60_000) return res.status(409).json({ error: 'A lookup is already running for this property.' });
-    if (!anyway && !(await connectorOnline(req.dbUserId!))) return res.status(409).json({ error: CONNECTOR_NEEDED, needsConnector: true });
+    const { queueTaxLookup, readsWithoutBrowser } = await import('../services/taxLookupJobs');
+    // The computer off: a county whose pages Sollux reads with no browser goes ahead (only that way); others ask.
+    const noBrowser = !anyway && !(await connectorOnline(req.dbUserId!));
+    if (noBrowser && !(await readsWithoutBrowser(p.id))) return res.status(409).json({ error: CONNECTOR_NEEDED, needsConnector: true });
     const { checkBudget, withAiContext } = await import('../ai/meter');
     try { await withAiContext({ userId: req.dbUserId! }, () => checkBudget('tax-lookup')); }
     catch (err) { return res.status(402).json({ error: err instanceof Error ? err.message : String(err) }); }
-    const { queueTaxLookup } = await import('../services/taxLookupJobs');
-    await queueTaxLookup(p.id);
-    res.status(202).json({ queued: true });
+    await queueTaxLookup(p.id, { browser: !noBrowser });
+    res.status(202).json({ queued: true, noBrowser });
   } catch (err) { next(err); }
 });
 
@@ -328,15 +330,15 @@ router.post('/lookup', async (req, res, next) => {
 router.post('/lookup-all', async (req, res, next) => {
   try {
     const { anyway } = z.object({ anyway: z.boolean().optional() }).parse(req.body ?? {});
-    if (!anyway && !(await connectorOnline(req.dbUserId!))) return res.status(409).json({ error: CONNECTOR_NEEDED, needsConnector: true });
+    const noBrowser = !anyway && !(await connectorOnline(req.dbUserId!));
     // Nothing is queued that the AI budget would stop at once.
     const { checkBudget, withAiContext } = await import('../ai/meter');
     try { await withAiContext({ userId: req.dbUserId! }, () => checkBudget('tax-lookup')); }
     catch (err) { return res.status(402).json({ error: err instanceof Error ? err.message : String(err) }); }
     const props = await db.property.findMany({ where: { userId: req.dbUserId!, status: 'ACTIVE' }, select: { id: true, state: true, address: true, taxLookupJson: true } });
-    const { queueLookupBatch } = await import('../services/taxLookupJobs');
+    const { queueLookupBatch, queueTaxLookup, readsWithoutBrowser } = await import('../services/taxLookupJobs');
     const ids: string[] = [];
-    let skipped = 0;
+    let skipped = 0, needComputer = 0;
     for (const p of props) {
       const s = p.taxLookupJson as { status?: string; at?: string } | null;
       const age = s?.at ? Date.now() - new Date(s.at).getTime() : Infinity;
@@ -345,8 +347,16 @@ router.post('/lookup-all', async (req, res, next) => {
       if (!p.state || !p.address || busy || fresh) { skipped++; continue; }
       ids.push(p.id);
     }
+    // The computer off: only the counties read with no browser, each at once (a refused site spends nothing).
+    if (noBrowser) {
+      const direct: string[] = [];
+      for (const id of ids) if (await readsWithoutBrowser(id)) direct.push(id); else needComputer++;
+      if (!direct.length) return res.status(409).json({ error: CONNECTOR_NEEDED, needsConnector: true });
+      for (const id of direct) await queueTaxLookup(id, { browser: false });
+      return res.json({ queued: direct.length, skipped, first: null, waiting: 0, needComputer });
+    }
     const batch = await queueLookupBatch(ids);
-    res.json({ queued: ids.length, skipped, first: batch.first, waiting: batch.waiting });
+    res.json({ queued: ids.length, skipped, first: batch.first, waiting: batch.waiting, needComputer: 0 });
   } catch (err) { next(err); }
 });
 

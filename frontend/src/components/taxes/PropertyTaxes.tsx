@@ -225,7 +225,7 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
     const st = lookups[id];
     if (!st) return null;
     if (stalled(st)) return { text: 'Lookup stalled — start it again', tone: 'busy' };
-    if (st.status === 'queued') return { text: 'Lookup queued — one property at a time', tone: 'muted' };
+    if (st.status === 'queued') return { text: st.note ?? 'Lookup in line — those that need a browser run one at a time', tone: 'muted' };
     if (st.status === 'waiting') return { text: `Waits for the first lookup (${st.firstId ? propName(st.firstId) : 'another property'}) to work`, tone: 'muted' };
     if (st.status === 'running') return { text: `Looking up… ${st.progress ?? ''}`.trim(), tone: 'busy' };
     if (st.status === 'cancelled') return { text: st.note ?? 'Lookup cancelled', tone: 'muted' };
@@ -245,7 +245,10 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
     try {
       const r = await startTaxLookupAll(anyway);
       void getTaxLookupStatus().then(setLookups).catch(() => {});
-      setLookupNote(r.queued
+      const needComputer = r.needComputer ? ` ${r.needComputer} other${r.needComputer === 1 ? '' : 's'} need${r.needComputer === 1 ? 's' : ''} your computer's Sollux connector (their county sites need a browser).` : '';
+      setLookupNote(r.queued && !r.first
+        ? `Reading ${r.queued} propert${r.queued === 1 ? 'y' : 'ies'} straight from the county's site — no browser needed.${needComputer}`
+        : r.queued
         ? r.waiting
           ? `Trying ${r.first ? propName(r.first) : 'one property'} first. The other ${r.waiting} start only if it works — if it doesn't, nothing more is spent.${r.skipped ? ` ${r.skipped} skipped (looked up this week, running, or no address / state).` : ''}`
           : `Looking up ${r.first ? propName(r.first) : 'the property'} on its county site — a few minutes.${r.skipped ? ` ${r.skipped} skipped (looked up this week, running, or no address / state).` : ''}`
