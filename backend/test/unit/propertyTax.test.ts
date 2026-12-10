@@ -112,7 +112,8 @@ test("San Diego's earlier years are in a search of their own, and the lookup is 
   const { siteNoteFor } = await import('../../src/lib/taxLookupReport');
   const note = siteNoteFor('CA', 'San Diego County', '123-456-78-00', '2026-12-10');
   assert.match(note, /Prior-Year Property Tax Records search: https:\/\/www\.sdttc\.com\/content\/ttc\/en\/tax-collection\/prior-year-tax-records\.html/);
-  assert.match(note, /every year it lists back to the earliest/);
+  assert.match(note, /"Property Tax Year" dropdown with the last three years only/);
+  assert.match(note, /"Record not found" for a year means it was not paid in full by June 30/);
 });
 
 test('bills the lookup downloaded add their years when the site gave none, and fill what it left out', async () => {
