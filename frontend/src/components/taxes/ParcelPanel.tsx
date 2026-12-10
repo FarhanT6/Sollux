@@ -211,7 +211,7 @@ export default function ParcelPanel({ property, taxes, defaults, onChanged, onEd
             {busy && <button onClick={() => void cancelTaxLookup(property.id).then(() => pollRef.current())} className="btn text-xs">Cancel</button>}
             <button onClick={() => void runLookup()} disabled={busy} className="btn btn-primary text-xs disabled:opacity-50">{busy ? 'Looking up…' : apn.trim() ? 'Look up on the county site' : 'Find the parcel & look up taxes'}</button>
             <span className="text-xs text-gray-500">
-              {busy ? (lookup?.progress ?? (lookup?.status === 'queued' ? 'Waiting for a browser…' : 'Starting…'))
+              {busy ? (lookup?.progress ?? (lookup?.status === 'queued' ? (lookup.note ?? 'In line — lookups that need a browser run one at a time…') : 'Starting…'))
                 : lookup?.status === 'done' ? `Looked up ${fmtDate(lookup.at)} · ${lookup.years ?? 0} year${lookup.years === 1 ? '' : 's'}${lookup.added ? ` (${lookup.added} new)` : ''}${lookup.defaults ? `, ${lookup.defaults} unpaid` : ''}${spent} · refreshed monthly`
                 : lookup?.status === 'waiting' ? 'Waiting: another property is being looked up first, and this one starts if it works.'
                 : lookup?.status === 'cancelled' ? (lookup.note ?? 'Lookup cancelled.')

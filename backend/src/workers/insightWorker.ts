@@ -11,7 +11,7 @@ const worker = new Worker(
   'insights',
   async (job: Job) => {
     if (job.name === 'tax-lookup') {
-      await runQueuedTaxLookup(job.data.propertyId);
+      await runQueuedTaxLookup(job.data.propertyId, { browser: job.data.browser !== false });
       return;
     }
     if (job.name === 'bookkeeper') {

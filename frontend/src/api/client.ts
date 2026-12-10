@@ -793,7 +793,7 @@ export interface TaxLookupStatus { status: 'queued' | 'running' | 'done' | 'fail
 /** anyway: run in Sollux's own browser although the owner's connector is offline (refused with needsConnector otherwise). */
 export const startTaxLookup = (propertyId: string, anyway = false) => api.post('/taxes/lookup', { propertyId, ...(anyway ? { anyway } : {}) }).then(r => r.data);
 /** One property goes first; the rest wait and start only if it works. */
-export const startTaxLookupAll = (anyway = false) => api.post<{ queued: number; skipped: number; first: string | null; waiting: number }>('/taxes/lookup-all', anyway ? { anyway } : {}).then(r => r.data);
+export const startTaxLookupAll = (anyway = false) => api.post<{ queued: number; skipped: number; first: string | null; waiting: number; needComputer?: number }>('/taxes/lookup-all', anyway ? { anyway } : {}).then(r => r.data);
 /** The lookup was refused because the owner's computer is not connected. */
 export const lookupNeedsConnector = (e: unknown): string | null => {
   const r = (e as { response?: { status?: number; data?: { needsConnector?: boolean; error?: string } } })?.response;
