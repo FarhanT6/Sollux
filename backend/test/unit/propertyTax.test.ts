@@ -105,7 +105,14 @@ test('Imperial County starts on the parcel’s MPTS Tax Details page, for the fi
   const note = siteNoteFor('CA', 'Imperial', '012-345-678-000', '2026-12-08');
   assert.match(note, /PAY DEFAULTED TAXES/);
   assert.match(note, /never click it again/);
-  assert.equal(siteNoteFor('CA', 'San Diego', '123', '2026-12-08'), '');
+  assert.equal(siteNoteFor('CA', 'Riverside', '123', '2026-12-08'), '');
+});
+
+test("San Diego's earlier years are in a search of their own, and the lookup is sent there", async () => {
+  const { siteNoteFor } = await import('../../src/lib/taxLookupReport');
+  const note = siteNoteFor('CA', 'San Diego County', '123-456-78-00', '2026-12-10');
+  assert.match(note, /Prior-Year Property Tax Records search: https:\/\/www\.sdttc\.com\/content\/ttc\/en\/tax-collection\/prior-year-tax-records\.html/);
+  assert.match(note, /every year it lists back to the earliest/);
 });
 
 test('bills the lookup downloaded add their years when the site gave none, and fill what it left out', async () => {

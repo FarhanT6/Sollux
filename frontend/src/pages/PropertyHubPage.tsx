@@ -52,6 +52,7 @@ import PropertyFiles from '../components/property/PropertyFiles';
 import PropertyTaxes from '../components/taxes/PropertyTaxes';
 import AddressInput from '../components/AddressInput';
 import { openFetched } from '../lib/native';
+import { scrollIntoRoot } from '../lib/scrollIntoRoot';
 
 const LEASE_DOC_CATEGORIES = ['LEASE', 'APPLICATION', 'IDENTITY', 'SCREENING', 'OTHER'] as const;
 
@@ -1197,7 +1198,7 @@ function TenantsTab({ propertyId, leases, setLeases, propertyType }: {
     openEditLease(lease);
     const next = new URLSearchParams(leaseParams); next.delete('editLease');
     setLeaseParams(next, { replace: true });
-    setTimeout(() => document.getElementById(`lease-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100);
+    setTimeout(() => scrollIntoRoot(document.getElementById(`lease-${id}`)), 100);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leases, leaseParams]);
 

@@ -15,6 +15,7 @@ import { describeApiError } from '../../lib/apiError';
 import { usePhone, Section, Row, Sheet } from '../../ios';
 import { useDataRefresh } from '../../lib/dataChanged';
 import { openFetched } from '../../lib/native';
+import { scrollIntoRoot } from '../../lib/scrollIntoRoot';
 
 /**
  * Property taxes for every property: which years are on file and which are
@@ -88,7 +89,7 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
   useDataRefresh(load);
   // On the property's tab the editor sits above the years it is opened from.
   const formKey = form ? (form.id ?? 'new') : null;
-  useEffect(() => { if (scoped && formKey) formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [scoped, formKey]);
+  useEffect(() => { if (scoped && formKey) scrollIntoRoot(formRef.current); }, [scoped, formKey]);
 
   // The three newest tax years on file are the grid's columns.
   const years = useMemo(() => [...new Set(taxes.map(t => t.taxYear))].sort((a, b) => yearKey(b) - yearKey(a) || b.localeCompare(a)).slice(0, 3), [taxes]);
