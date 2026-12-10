@@ -886,7 +886,7 @@ function EditPropertyModal({ property, onClose, onSaved }: { property: Property;
         <div className="space-y-3">
           <div>
             <label className="text-xs text-gray-400 block mb-1">Street address</label>
-            <AddressInput className={fieldCls} value={form.address} onChange={v => setForm(f => ({ ...f, address: v }))}
+            <AddressInput className={fieldCls} value={form.address} onChange={v => setForm(f => ({ ...f, address: v }))} near={{ city: form.city, state: form.state, zip: form.zip }}
               onPick={a => setForm(f => ({ ...f, address: a.line1, city: a.city || f.city, state: a.state || f.state, zip: a.zip || f.zip }))} />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">

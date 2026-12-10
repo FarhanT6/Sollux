@@ -87,6 +87,7 @@ export default function AddPropertyModal({ onClose }: Props) {
           id="address"
           value={form.address}
           onChange={v => set('address', v)}
+          near={{ city: form.city, state: form.state, zip: form.zip }}
           onPick={a => setForm(prev => ({ ...prev, address: a.line1, city: a.city || prev.city, state: US_STATES.includes(a.state) ? a.state : prev.state, zip: a.zip || prev.zip }))}
           placeholder="Start typing — 1200 Elm Grove Ln"
           className="w-full rounded-lg px-3 py-2 text-sm text-gray-100 placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-gold-500 focus:border-transparent"

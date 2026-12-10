@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { suggestAddresses, getAddressDetails, type AddressParts, type AddressSuggestion } from '../api/client';
+import { searchText, withTypedNumbers, labelWithTypedNumbers, type Near } from '../lib/addressQuery';
 
 export type { AddressParts };
 
@@ -10,11 +11,16 @@ const newSession = () => (crypto.randomUUID?.() ?? `${Date.now()}-${Math.random(
  * hands its parts (street, city, state, ZIP, county) to `onPick` so the form
  * can fill the other fields; typing on without picking works as a plain
  * input. Arrow keys and Enter pick from the list; Escape closes it.
+ *
+ * `near` is the city, state and ZIP the form already has: the search looks
+ * there first (lib/addressQuery.ts). A building over several house numbers
+ * ("1200-1210 Elm Grove Ln") is searched at its first and keeps its range.
  */
-export default function AddressInput({ value, onChange, onPick, className, style, placeholder, id, autoFocus }: {
+export default function AddressInput({ value, onChange, onPick, near, className, style, placeholder, id, autoFocus }: {
   value: string;
   onChange: (v: string) => void;
   onPick: (a: AddressParts) => void;
+  near?: Near;
   className?: string;
   style?: React.CSSProperties;
   placeholder?: string;
@@ -26,9 +32,11 @@ export default function AddressInput({ value, onChange, onPick, className, style
   const [active, setActive] = useState(-1);
   const [loading, setLoading] = useState(false);
   const typed = useRef(false);        // only search what the owner typed, not what a pick filled in
+  const searched = useRef('');        // the text the suggestions were found for: its house numbers go on the pick
   const session = useRef(newSession());
   const box = useRef<HTMLDivElement>(null);
 
+  const nearKey = [near?.city, near?.state, near?.zip].map(x => (x ?? '').trim()).join('|');
   useEffect(() => {
     if (!typed.current) return;
     const q = value.trim();
@@ -36,13 +44,23 @@ export default function AddressInput({ value, onChange, onPick, className, style
     const ctl = new AbortController();
     const t = setTimeout(() => {
       setLoading(true);
-      suggestAddresses(q, session.current, ctl.signal)
-        .then(list => { setItems(list); setActive(-1); setOpen(list.length > 0); })
+      suggestAddresses(searchText(q, near), session.current, ctl.signal)
+        .then(list => {
+          searched.current = q;
+          // Each shown as it would be filled in: a range kept, the typed number on a street known only by name.
+          const shown = list.map(s => {
+            if (!s.parts) return { ...s, label: labelWithTypedNumbers(s.label, q) };
+            const parts = withStreet(s.parts, withTypedNumbers(s.parts.line1, q));
+            return { ...s, parts, label: parts.label };
+          });
+          setItems(shown); setActive(-1); setOpen(shown.length > 0);
+        })
         .catch(() => { /* a failed search leaves the field as a plain input */ })
         .finally(() => setLoading(false));
     }, 250);
     return () => { clearTimeout(t); ctl.abort(); };
-  }, [value]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value, nearKey]);
 
   useEffect(() => {
     const close = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
@@ -54,7 +72,9 @@ export default function AddressInput({ value, onChange, onPick, className, style
     setOpen(false);
     typed.current = false;
     try {
-      const parts = s.parts ?? (s.placeId ? await getAddressDetails(s.placeId, session.current) : null);
+      // A suggestion with its parts was rewritten when shown; one looked up now is rewritten here.
+      const looked = !s.parts && s.placeId ? await getAddressDetails(s.placeId, session.current) : null;
+      const parts = s.parts ?? (looked && withStreet(looked, withTypedNumbers(looked.line1, searched.current)));
       if (parts) onPick(parts); else onChange(s.label);
     } catch {
       onChange(s.label);
@@ -109,3 +129,10 @@ export default function AddressInput({ value, onChange, onPick, className, style
 
 /** The parts as one line, for single-line address fields: "1200 Elm Grove Ln, Oceanside, CA 92056". */
 export const oneLine = (a: AddressParts) => a.label;
+
+/** The parts with another street line, and the label made again from them; unchanged when the line is. */
+function withStreet(a: AddressParts, line1: string): AddressParts {
+  if (line1 === a.line1) return a;
+  const b = { ...a, line1 };
+  return { ...b, label: [b.line1, b.city, [b.state, b.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ') };
+}
