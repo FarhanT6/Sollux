@@ -354,7 +354,7 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
   const parcelProp = parcel ? properties.find(p => p.id === parcel) : null;
   const panel = parcelProp && (
     <ParcelPanel key={parcelProp.id} property={parcelProp} taxes={taxes.filter(t => t.propertyId === parcelProp.id)} defaults={defaults.filter(d => d.propertyId === parcelProp.id)}
-      onChanged={load} onEditYear={t => { setParcel(null); startEdit(t); }} onAddYear={() => { setParcel(null); startNew(parcelProp.id); }} />
+      onChanged={load} onEditYear={t => { setParcel(null); startEdit(t); }} onAddYear={y => { setParcel(null); startNew(parcelProp.id, y ?? ''); }} />
   );
 
   const formCard = form && (
@@ -402,7 +402,7 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
         {dueNext}
         {loading ? <p className="text-sm text-gray-500">Loading…</p>
           : prop ? <ParcelPanel key={prop.id} property={prop} taxes={taxes} defaults={defaults} onChanged={load} showHistory
-              onEditYear={t => startEdit(t)} onAddYear={() => startNew(prop.id)} onOpenBill={t => void openBill(t)} />
+              onEditYear={t => startEdit(t)} onAddYear={y => startNew(prop.id, y ?? '')} onOpenBill={t => void openBill(t)} />
           : <EmptyState title="Property not found" body="It may have been deleted." />}
       </div>
     );

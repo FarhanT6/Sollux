@@ -4,6 +4,7 @@ import type { Property, TaxAssessment, TaxDefault, TaxDefaultStatus } from '../.
 import { fmtDate, todayISO } from '../../lib/date';
 import { fmtMoney } from '../../lib/money';
 import { describeApiError } from '../../lib/apiError';
+import { earlierTaxYears } from '../../lib/taxBackcast';
 
 /**
  * One parcel's property tax, everything in one place: its parcel number,
@@ -63,7 +64,8 @@ export default function ParcelPanel({ property, taxes, defaults, onChanged, onEd
   defaults: TaxDefault[];
   onChanged: () => void | Promise<void>;
   onEditYear: (t: TaxAssessment) => void;
-  onAddYear: () => void;
+  /** A tax year to add, by its label when it is a year Sollux estimated. */
+  onAddYear: (taxYear?: string) => void;
   /** Opens a year's bill PDF; with it each year on file links its bill. */
   onOpenBill?: (t: TaxAssessment) => void;
   /** Every year on file even when there is one (the property page's Tax tab). */
@@ -309,7 +311,7 @@ export default function ParcelPanel({ property, taxes, defaults, onChanged, onEd
           )}
         </div>
       ) : (
-        <div className="card p-4 text-sm text-gray-400 flex items-center justify-between">No tax year on file. <button onClick={onAddYear} className="btn btn-primary text-xs">+ Add a tax year</button></div>
+        <div className="card p-4 text-sm text-gray-400 flex items-center justify-between">No tax year on file. <button onClick={() => onAddYear()} className="btn btn-primary text-xs">+ Add a tax year</button></div>
       )}
 
       {/* Years left unpaid */}
@@ -410,6 +412,31 @@ export default function ParcelPanel({ property, taxes, defaults, onChanged, onEd
       </div>
 
       {/* Every year on file */}
+      {(() => {
+        // The years before the first on file, estimated from the state's cap (lib/taxBackcast.ts): never saved or counted.
+        const est = earlierTaxYears({ state: property.state, homestead: property.type === 'PRIMARY', acquisitionDate: property.acquisitionDate ?? null, years: taxes, today: todayISO() });
+        if (!est.years.length) return null;
+        return (
+          <div className="card p-4">
+            <p className="section-label">Earlier years · estimated</p>
+            <p className="text-xs text-gray-500 mb-2">
+              The county's site does not show these. {est.why}{est.firstOwned ? `, back to ${est.years[est.years.length - 1].taxYear}, the first year after the purchase` : ' (purchase date not on file: five years back)'}.
+              An estimate only — not saved or counted in costs. Add the real figure from the bill when you have it.
+            </p>
+            <div className="space-y-1">
+              {est.years.map(y => (
+                <div key={y.taxYear} className="flex items-center gap-3 text-sm px-1">
+                  <span className="w-24 text-gray-400">{y.taxYear}</span>
+                  <span className="flex-1 text-xs text-gray-600">{y.assessedValue != null ? `net about ${fmtMoney(Math.round(y.assessedValue)).replace(/\.00$/, '')}` : ''}</span>
+                  <span className="text-gray-400 italic">≈ {fmtMoney(y.annualTax)}</span>
+                  <button onClick={() => onAddYear(y.taxYear)} className="text-xs text-amber-400 hover:text-amber-300 w-24 text-right">+ Real figure</button>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
+
       {(years.length > 1 || (showHistory && years.length > 0)) && (
         <div className="card p-4">
           <p className="section-label">{showHistory ? `Every year on file · ${years.length}` : 'History'}</p>
