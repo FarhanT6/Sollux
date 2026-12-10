@@ -79,6 +79,7 @@ model User {
   incomingTransactions    IncomingTransaction[]
   outgoingTransactions    OutgoingTransaction[]
   pendingOutflows         PendingOutflow[]
+  propertyTaxPayments     PropertyTaxPayment[]
 
   @@map("users")
 }
@@ -165,6 +166,7 @@ model Property {
   insurance              InsurancePolicy[]
   taxAssessments         TaxAssessment[]
   taxDefaults            TaxDefault[]
+  taxPayments            PropertyTaxPayment[]
   insuranceClaims        InsuranceClaim[]
   improvements           Improvement[]
   legalMatters           LegalMatter[]
@@ -1769,6 +1771,7 @@ model TaxAssessment {
   /// Where on the county's site the lookup read this year ("current bill page", "defaulted bill").
   sourceNote         String?
   lookedUpAt         DateTime?
+  payments           PropertyTaxPayment[]
 
   @@unique([propertyId, taxYear])
   @@map("tax_assessments")
@@ -1809,9 +1812,49 @@ model TaxDefault {
   lookedUpAt         DateTime?
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
+  payments           PropertyTaxPayment[]
 
   @@unique([propertyId, taxYear])
   @@map("tax_defaults")
+}
+
+/// Money paid to the county toward a parcel's property tax: an installment of
+/// a tax year, a plan-of-redemption installment on a year left unpaid, what
+/// redeems such a year, or a payment for a year not on file. One row per part;
+/// the parts of one payment (a county checkout over several parcels) share
+/// groupId, and Undo takes the whole payment back.
+model PropertyTaxPayment {
+  id              String         @id @default(cuid())
+  userId          String
+  user            User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  propertyId      String
+  property        Property       @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  groupId         String
+  /// INSTALLMENT | PLAN | REDEEM | OTHER
+  kind            String
+  taxYear         String
+  taxAssessmentId String?
+  taxAssessment   TaxAssessment? @relation(fields: [taxAssessmentId], references: [id], onDelete: SetNull)
+  /// 1 or 2 for an installment.
+  installment     Int?
+  taxDefaultId    String?
+  taxDefault      TaxDefault?    @relation(fields: [taxDefaultId], references: [id], onDelete: SetNull)
+  amount          Decimal        @db.Decimal(12, 2)
+  /// This part's share of the card or e-check fee the county's processor added.
+  fee             Decimal?       @db.Decimal(12, 2)
+  date            DateTime
+  /// ECHECK | CARD | CHECK | CASH | OTHER
+  method          String?
+  confirmation    String?
+  bankAccountId   String?
+  notes           String?
+  /// What logging it changed on the year or the unpaid year ({ before, after }), put back by Undo.
+  undoJson        Json?
+  createdAt       DateTime       @default(now())
+
+  @@index([userId, groupId])
+  @@index([propertyId, date])
+  @@map("property_tax_payments")
 }
 
 enum TaxStatus {

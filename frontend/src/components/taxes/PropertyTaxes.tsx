@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  getTaxAssessments, readTaxBill, saveTaxAssessment, updateTaxAssessment, deleteTaxAssessment, taxBillUrl, getProperties, getLoans, getTaxDefaults, saveTaxDefault, startTaxLookupAll, getTaxLookupStatus, cancelTaxLookup, lookupNeedsConnector, TAX_LOOKUP_MAX_USD, type FilePayload, type TaxLookupStatus,
+  getTaxAssessments, readTaxBill, saveTaxAssessment, updateTaxAssessment, deleteTaxAssessment, taxBillUrl, getProperties, getLoans, getTaxDefaults, saveTaxDefault, startTaxLookupAll, getTaxLookupStatus, cancelTaxLookup, lookupNeedsConnector, getTaxPayments, TAX_LOOKUP_MAX_USD, type FilePayload, type TaxLookupStatus, type TaxPaymentRow,
 } from '../../api/client';
 import type { Property, TaxAssessment, TaxDefault, TaxStatus, SpecialAssessment } from '../../types';
 import ParcelPanel from './ParcelPanel';
 import BulkTaxUpload from './BulkTaxUpload';
+import TaxPaymentDialog from './TaxPaymentDialog';
+import { partKey } from '../../lib/taxPayments';
 import { EmptyState } from '../ui';
 import TaxYearBreakdown from './TaxYearBreakdown';
 import { fmtDate, todayISO } from '../../lib/date';
@@ -28,6 +30,9 @@ import { scrollIntoRoot } from '../../lib/scrollIntoRoot';
  * breakdown and bill (ParcelPanel), what is due next and the same editor. That
  * tab had a form of its own with five fields, so a year read from the county's
  * bill showed none of its installments, values, charges, source or PDF there.
+ *
+ * Log a tax payment (TaxPaymentDialog) records what was paid to the county on
+ * each parcel it paid — Due next's Paid opens it with that installment ticked.
  */
 
 type Form = {
@@ -64,6 +69,12 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
   const [parcel, setParcel] = useState<string | null>(null);
   const [more, setMore] = useState(false);
   const [properties, setProperties] = useState<Property[]>([]);
+  // Every property, for names on a receipt that pays one off this page.
+  const [allProps, setAllProps] = useState<Property[]>([]);
+  const [payments, setPayments] = useState<TaxPaymentRow[]>([]);
+  // Log a tax payment, open with these items ticked; null: closed.
+  const [paying, setPaying] = useState<string[] | null>(null);
+  const [payNote, setPayNote] = useState<string | null>(null);
   const [loans, setLoans] = useState<{ id: string; lender: string; propertyId?: string | null }[]>([]);
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState<Form | null>(null);
@@ -81,8 +92,8 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
   async function load() {
     try {
       const only = scoped ? { propertyId } : undefined;
-      const [t, p, l, d] = await Promise.all([getTaxAssessments(only), getProperties(), getLoans({ isActive: true }).catch(() => []), getTaxDefaults(only).catch(() => [])]);
-      setTaxes(t); setProperties(scoped ? p.filter(x => x.id === propertyId) : p); setLoans(l as any); setDefaults(d);
+      const [t, p, l, d, pay] = await Promise.all([getTaxAssessments(only), getProperties(), getLoans({ isActive: true }).catch(() => []), getTaxDefaults(only).catch(() => []), getTaxPayments(only).catch(() => [])]);
+      setTaxes(t); setProperties(scoped ? p.filter(x => x.id === propertyId) : p); setAllProps(p); setLoans(l as any); setDefaults(d); setPayments(pay);
     } finally { setLoading(false); }
   }
   useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [propertyId]);
@@ -190,11 +201,19 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
     finally { setSaving(false); }
   }
 
-  async function markPaid(t: TaxAssessment, n: 1 | 2) {
-    const other = n === 1 ? t.installment2Paid || !t.installment2Due : t.installment1Paid;
-    await updateTaxAssessment(t.id, { [`installment${n}Paid`]: today, status: other ? 'PAID' : 'PARTIALLY_PAID' } as any);
-    await load();
-  }
+  // Paid: Log a tax payment with that installment ticked, so what was paid, from where and its confirmation are kept.
+  const markPaid = (t: TaxAssessment, n: 1 | 2) =>
+    setPaying([partKey({ kind: 'INSTALLMENT', taxAssessmentId: t.id, installment: n, taxDefaultId: null, propertyId: t.propertyId, taxYear: t.taxYear })]);
+  const payDialog = paying && (
+    <TaxPaymentDialog properties={allProps} taxes={taxes} defaults={defaults} preselect={paying} onClose={() => setPaying(null)}
+      onSaved={note => { setPaying(null); setPayNote(note); void load(); }} />
+  );
+  const payBanner = payNote && (
+    <div className="card p-3 mb-4 flex items-center justify-between gap-3 text-sm" style={{ borderColor: 'rgba(16,185,129,0.3)' }}>
+      <span className="text-emerald-400">{payNote}</span>
+      <button onClick={() => setPayNote(null)} className="text-xs text-gray-500 hover:text-gray-300">Dismiss</button>
+    </div>
+  );
   async function openBill(t: TaxAssessment) {
     await openFetched(() => taxBillUrl(t.id));
   }
@@ -270,7 +289,7 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
   const formYear = form?.id ? taxes.find(t => t.id === form.id) : undefined;
   const formBody = form && (
     <>
-      {formYear && <TaxYearBreakdown t={formYear} onOpenBill={() => void openBill(formYear)} />}
+      {formYear && <TaxYearBreakdown t={formYear} onOpenBill={() => void openBill(formYear)} payments={payments} />}
       <div className="rounded-lg p-3" style={{ background: 'rgba(255,255,255,0.03)', border: '1px dashed rgba(255,255,255,0.1)' }}>
         <p className="text-xs text-gray-400 mb-2">Add the tax bill — a PDF from the county site, or photos of the paper bill — and let Sollux fill the record in.</p>
         <div className="flex items-center gap-2 flex-wrap">
@@ -354,7 +373,7 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
   const parcelProp = parcel ? properties.find(p => p.id === parcel) : null;
   const panel = parcelProp && (
     <ParcelPanel key={parcelProp.id} property={parcelProp} taxes={taxes.filter(t => t.propertyId === parcelProp.id)} defaults={defaults.filter(d => d.propertyId === parcelProp.id)}
-      onChanged={load} onEditYear={t => { setParcel(null); startEdit(t); }} onAddYear={y => { setParcel(null); startNew(parcelProp.id, y ?? ''); }} />
+      payments={payments.filter(x => x.propertyId === parcelProp.id)} onLogPayment={() => setPaying([])} onChanged={load} onEditYear={t => { setParcel(null); startEdit(t); }} onAddYear={y => { setParcel(null); startNew(parcelProp.id, y ?? ''); }} />
   );
 
   const formCard = form && (
@@ -395,13 +414,16 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
         <div className="flex flex-wrap items-center justify-end gap-2 mb-3">
           <Link to="/taxes" className="text-xs text-gray-500 hover:text-gray-300 mr-auto">All properties' taxes →</Link>
           <button onClick={() => setBulk(true)} className="btn text-xs" title="Bills downloaded from the county's tax site, several at once">Upload several bills</button>
+          <button onClick={() => setPaying([])} className="btn text-xs" title="What you paid the county: an installment, an unpaid year's plan, or several parcels in one payment">Log a tax payment</button>
           <button onClick={() => startNew(propertyId)} className="btn btn-primary text-xs">+ Add or upload a tax bill</button>
         </div>
         {bulk && <BulkTaxUpload properties={properties} onClose={() => setBulk(false)} onDone={() => { setBulk(false); void load(); }} />}
+        {payDialog}
+        {payBanner}
         {formCard}
         {dueNext}
         {loading ? <p className="text-sm text-gray-500">Loading…</p>
-          : prop ? <ParcelPanel key={prop.id} property={prop} taxes={taxes} defaults={defaults} onChanged={load} showHistory
+          : prop ? <ParcelPanel key={prop.id} property={prop} taxes={taxes} defaults={defaults} payments={payments} onLogPayment={() => setPaying([])} onChanged={load} showHistory
               onEditYear={t => startEdit(t)} onAddYear={y => startNew(prop.id, y ?? '')} onOpenBill={t => void openBill(t)} />
           : <EmptyState title="Property not found" body="It may have been deleted." />}
       </div>
@@ -419,6 +441,7 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
       </div>
       <Section footer="A PDF from the county or photos of the paper bill; Sollux reads the parcel, year, installments and due dates.">
         <Row title="Add or upload a tax bill" tinted chevron={false} onClick={() => startNew()} />
+        <Row title="Log a tax payment" subtitle={payNote ?? 'What you paid the county — one parcel or several'} chevron={false} onClick={() => setPaying([])} />
         <Row title="Look up all properties" subtitle={lookupNote ?? 'From the county tax sites; parcel numbers found by address'} chevron={false} onClick={() => void lookupAll()} />
         {busyIds.length > 0 && <Row title={`Stop all lookups (${busyIds.length})`} destructive chevron={false} onClick={() => void cancelTaxLookup().then(async () => setLookups(await getTaxLookupStatus()))} />}
       </Section>
@@ -453,6 +476,7 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
           })}
         </Section>
       ))}
+      {payDialog}
       <Sheet open={!!parcelProp} onClose={() => setParcel(null)} title={parcelProp ? (parcelProp.nickname || parcelProp.address) : ''}>
         <div className="ios-form-legacy">{panel}</div>
       </Sheet>
@@ -479,9 +503,12 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
           )}
           <button onClick={() => void lookupAll()} className="btn text-xs" title="Finds each property's parcel on its county's tax site (by address when there is no parcel number) and reads the bills">Look up all properties</button>
           <button onClick={() => setBulk(true)} className="btn text-xs" title="Bills downloaded from the county's tax site, several at once">Upload several bills</button>
+          <button onClick={() => setPaying([])} className="btn text-xs" title="What you paid the county: installments, an unpaid year's plan, several parcels in one payment">Log a tax payment</button>
           <button onClick={() => startNew()} className="btn btn-primary text-xs">+ Add or upload a tax bill</button>
         </div>
         {bulk && <BulkTaxUpload properties={properties} onClose={() => setBulk(false)} onDone={() => { setBulk(false); void load(); }} />}
+        {payDialog}
+        {payBanner}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
           <div className="stat-card"><p className="text-xs text-gray-500">{latestYear ? `${latestYear} total` : 'Annual total'}</p><p className="text-lg font-semibold text-white">{fmtMoney(annualTotal)}</p></div>
           <div className="stat-card"><p className="text-xs text-gray-500">Installments still to pay</p><p className="text-lg font-semibold text-white">{upcoming.length}</p></div>

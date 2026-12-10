@@ -203,7 +203,12 @@ export async function runReadTool(userId: string, name: string, input: any, toda
           specialAssessmentsJson: true, penaltiesOwed: true, balanceOwed: true, escrowLoanId: true, documentS3Key: true, sourceUrl: true, lookedUpAt: true } }),
         db.taxDefault.findMany({ where, select: { propertyId: true, taxYear: true, status: true, defaultNumber: true, defaultDate: true, taxAmount: true, penalties: true, amountToRedeem: true, redeemGoodThrough: true, powerToSellDate: true, payPlanJson: true, certificateNumber: true, certificateHolder: true } }),
       ]);
-      return { years: years.map(({ documentS3Key, ...t }) => ({ ...t, taxAssessmentId: t.id, hasBillFile: !!documentS3Key })), unpaidYears: unpaid };
+      // Payments logged to the county: what each paid (an installment, a plan installment, a redemption), when, how much.
+      const paid = await db.propertyTaxPayment.findMany({
+        where: { userId, ...(input.propertyId ? { propertyId: String(input.propertyId) } : {}) }, orderBy: { date: 'desc' }, take: 60,
+        select: { propertyId: true, kind: true, taxYear: true, installment: true, amount: true, fee: true, date: true, method: true, confirmation: true },
+      });
+      return { years: years.map(({ documentS3Key, ...t }) => ({ ...t, taxAssessmentId: t.id, hasBillFile: !!documentS3Key })), unpaidYears: unpaid, payments: paid };
     }
     case 'insurance': {
       const [review, claims] = await Promise.all([

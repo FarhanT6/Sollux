@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { saveTaxDefault, updateTaxDefault, deleteTaxDefault, updateProperty, startTaxLookup, getTaxLookupStatus, cancelTaxLookup, lookupNeedsConnector, type TaxLookupStatus } from '../../api/client';
+import { saveTaxDefault, updateTaxDefault, deleteTaxDefault, updateProperty, startTaxLookup, getTaxLookupStatus, cancelTaxLookup, lookupNeedsConnector, undoTaxPayment, type TaxLookupStatus, type TaxPaymentRow } from '../../api/client';
 import type { Property, TaxAssessment, TaxDefault, TaxDefaultStatus } from '../../types';
 import { fmtDate, todayISO } from '../../lib/date';
 import { fmtMoney } from '../../lib/money';
 import { describeApiError } from '../../lib/apiError';
 import { earlierTaxYears } from '../../lib/taxBackcast';
+import { defaultedYear } from '../../lib/taxPayments';
 
 /**
  * One parcel's property tax, everything in one place: its parcel number,
@@ -58,10 +59,16 @@ const EMPTY_DEFAULT: DefaultForm = {
 const input = 'input-dark text-sm w-full';
 const label = 'text-xs text-gray-500 block mb-1';
 
-export default function ParcelPanel({ property, taxes, defaults, onChanged, onEditYear, onAddYear, onOpenBill, showHistory }: {
+const METHOD_LABEL: Record<string, string> = { ECHECK: 'e-check', CARD: 'card', CHECK: 'check', CASH: 'cash', OTHER: 'other' };
+
+export default function ParcelPanel({ property, taxes, defaults, payments = [], onLogPayment, onChanged, onEditYear, onAddYear, onOpenBill, showHistory }: {
   property: Property;
   taxes: TaxAssessment[];
   defaults: TaxDefault[];
+  /** Payments logged to the county on this parcel (Log a tax payment), newest first. */
+  payments?: TaxPaymentRow[];
+  /** Opens Log a tax payment. */
+  onLogPayment?: () => void;
   onChanged: () => void | Promise<void>;
   onEditYear: (t: TaxAssessment) => void;
   /** A tax year to add, by its label when it is a year Sollux estimated. */
@@ -142,7 +149,8 @@ export default function ParcelPanel({ property, taxes, defaults, onChanged, onEd
 
   // What it takes to be current today: unpaid installments past due, with
   // their penalties, and each unpaid year at its redemption figure.
-  const owedInstallments = years.flatMap(t => (t.escrowLoanId ? [] : t.computed?.installments ?? [])
+  // A year that went unpaid is owed as its redemption (below), not its installments as well.
+  const owedInstallments = years.flatMap(t => (t.escrowLoanId || defaultedYear(t, defaults) ? [] : t.computed?.installments ?? [])
     .filter(i => i.state === 'due' || i.state === 'delinquent').map(i => (i.amount ?? 0) + i.penalty));
   // A year on a plan of redemption is current while its installments are paid.
   const owedDefaults = open.map(d => d.status === 'PLAN' ? 0 : d.computed?.stated ?? d.computed?.redemption?.total ?? n(d.amountToRedeem) ?? 0);
@@ -192,6 +200,18 @@ export default function ParcelPanel({ property, taxes, defaults, onChanged, onEd
     if (form?.id && confirm('Delete this unpaid-year record?')) { await deleteTaxDefault(form.id); setForm(null); await onChanged(); }
   }
 
+  // A payment taken back: every part of it, on every parcel it paid, and what it marked paid.
+  const [payNote, setPayNote] = useState<string | null>(null);
+  async function undoPayment(p: TaxPaymentRow) {
+    const others = p.groupParts > 1 ? `\n\nIt paid ${p.groupParts} things in one payment of ${fmtMoney(p.groupTotal)} (other years or parcels too); Undo takes all of it back.` : '';
+    if (!confirm(`Undo the ${fmtMoney(p.amount)} payment of ${fmtDate(p.date)}?${others}`)) return;
+    try {
+      const r = await undoTaxPayment(p.groupId);
+      setPayNote(r.left.length ? `Taken back. Changed since and left as they are: ${r.left.join('; ')}.` : 'Taken back.');
+      await onChanged();
+    } catch (e) { setPayNote(describeApiError(e, 'Could not undo the payment.')); }
+  }
+
   const values = current && [
     ['Land', current.landValue], ['Improvements', current.improvementValue], ...(current.marketValue != null ? [['Market (just) value', current.marketValue]] : []),
     ['Exemptions', current.exemptionsValue != null ? -Number(current.exemptionsValue) : null], ['Net taxable', current.assessedValue],
@@ -235,7 +255,10 @@ export default function ParcelPanel({ property, taxes, defaults, onChanged, onEd
             </div>
           ) : null}
         </div>
-        <div className="stat-card"><p className="text-xs text-gray-500">To be current today</p><p className={`text-lg font-semibold ${owedNow > 0 ? 'text-red-400' : 'text-white'}`}>{fmtMoney(owedNow)}</p></div>
+        <div className="stat-card">
+          <p className="text-xs text-gray-500">To be current today</p><p className={`text-lg font-semibold ${owedNow > 0 ? 'text-red-400' : 'text-white'}`}>{fmtMoney(owedNow)}</p>
+          {onLogPayment && <button onClick={onLogPayment} className="text-xs text-amber-400 hover:text-amber-300 mt-0.5">Log a payment</button>}
+        </div>
         <div className="stat-card">
           <p className="text-xs text-gray-500">{fl ? 'Earliest tax deed' : 'Earliest power to sell'}</p>
           <p className={`text-lg font-semibold ${nextSale && daysUntil(nextSale) < 365 ? 'text-red-400' : 'text-white'}`}>{nextSale ? fmtDate(nextSale) : '—'}</p>
@@ -410,6 +433,30 @@ export default function ParcelPanel({ property, taxes, defaults, onChanged, onEd
           </div>
         )}
       </div>
+
+      {/* Payments logged to the county */}
+      {(payments.length > 0 || payNote) && (
+        <div className="card p-4">
+          <div className="flex items-center justify-between mb-2">
+            <p className="text-sm font-semibold text-white">Payments to the county · {payments.length}</p>
+            {onLogPayment && <button onClick={onLogPayment} className="btn text-xs">Log a payment</button>}
+          </div>
+          {payNote && <p className="text-xs text-gray-400 mb-2">{payNote}</p>}
+          <div className="space-y-1">
+            {payments.map(p => (
+              <div key={p.id} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-sm px-1 py-1" style={{ borderTop: '1px solid rgba(255,255,255,0.05)' }}>
+                <span className="w-24 text-gray-400">{fmtDate(p.date)}</span>
+                <span className="flex-1 min-w-[12rem] text-gray-200">{p.label}
+                  <span className="block text-xs text-gray-500">{[p.method ? METHOD_LABEL[p.method] ?? p.method : null, p.confirmation ? `confirmation ${p.confirmation}` : null,
+                    p.fee ? `${fmtMoney(p.fee)} fee` : null, p.groupParts > 1 ? `part of a ${fmtMoney(p.groupTotal)} payment` : null, p.notes].filter(Boolean).join(' · ')}</span>
+                </span>
+                <span className="text-white">{fmtMoney(p.amount)}</span>
+                <button onClick={() => void undoPayment(p)} className="text-xs text-gray-500 hover:text-red-400 w-12 text-right">Undo</button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Every year on file */}
       {(() => {

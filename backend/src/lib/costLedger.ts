@@ -159,6 +159,13 @@ export async function buildLedger(userId: string, from: string, to: string, prop
     if (Object.values(line.months).some(f => f.charged || f.paid) || Object.keys(line.schedule ?? {}).length) lines.push(line);
   }
 
+  // Payments logged to the county (Taxes → Log a payment): what was paid, penalty and fee included, in the month paid.
+  const taxPaid = await db.propertyTaxPayment.findMany({
+    where: { propertyId: { in: ids }, OR: [{ taxAssessmentId: null }, { taxAssessment: { escrowLoanId: null } }] },
+    select: { propertyId: true, kind: true, taxYear: true, taxAssessmentId: true, installment: true, taxDefaultId: true, amount: true, fee: true, date: true },
+  });
+  const loggedInstallment = new Set(taxPaid.filter(p => p.kind === 'INSTALLMENT' && p.taxAssessmentId).map(p => `${p.taxAssessmentId}:${p.installment}`));
+
   // Property tax: each installment in the month it is due, and in the month it was paid.
   for (const t of taxes) {
     const line: LedgerLine = {
@@ -167,14 +174,32 @@ export async function buildLedger(userId: string, from: string, to: string, prop
     };
     const half = n(t.annualTaxAmount) / 2;
     const inst = [
-      { due: t.installment1Due, paid: t.installment1Paid, amount: t.installment1Amount != null ? n(t.installment1Amount) : half },
-      { due: t.installment2Due, paid: t.installment2Paid, amount: t.installment2Amount != null ? n(t.installment2Amount) : half },
+      { n: 1, due: t.installment1Due, paid: t.installment1Paid, amount: t.installment1Amount != null ? n(t.installment1Amount) : half },
+      { n: 2, due: t.installment2Due, paid: t.installment2Paid, amount: t.installment2Amount != null ? n(t.installment2Amount) : half },
     ];
     for (const i of inst) {
       if (inRange(i.due)) add(line, ym(i.due!), 'charged', i.amount);
-      if (inRange(i.paid)) add(line, ym(i.paid!), 'paid', i.amount);
+      // A logged payment is what was paid; an installment only marked paid, its figure.
+      if (loggedInstallment.has(`${t.id}:${i.n}`)) {
+        for (const p of taxPaid) if (p.taxAssessmentId === t.id && p.installment === i.n && inRange(p.date)) add(line, ym(p.date), 'paid', n(p.amount) + n(p.fee));
+      } else if (inRange(i.paid)) add(line, ym(i.paid!), 'paid', i.amount);
     }
     if (Object.values(line.months).some(f => f.charged || f.paid)) lines.push(line);
+  }
+  // Payments on years left unpaid (a plan installment, a redemption) and for years not on file: paid when paid.
+  // The year's tax was charged with its installments, so these are payments only.
+  const byKey = new Map<string, LedgerLine>();
+  for (const p of taxPaid) {
+    if (p.kind === 'INSTALLMENT' && p.taxAssessmentId) continue;
+    if (!inRange(p.date)) continue;
+    const key = p.taxDefaultId ? `taxdefault:${p.taxDefaultId}` : `taxpay:${p.propertyId}:${p.taxYear}`;
+    let line = byKey.get(key);
+    if (!line) {
+      line = { key, type: 'PROPERTY_TAX', source: 'tax', propertyId: p.propertyId, label: 'Property tax',
+        sub: `Tax year ${p.taxYear}${p.taxDefaultId ? ' · unpaid year' : ''}`, link: '/taxes', months: blank() };
+      byKey.set(key, line); lines.push(line);
+    }
+    add(line, ym(p.date), 'paid', n(p.amount) + n(p.fee));
   }
 
   // A down payment entered on a policy: an insurance cost in the month it was paid,

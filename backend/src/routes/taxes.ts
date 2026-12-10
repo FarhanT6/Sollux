@@ -290,6 +290,75 @@ router.delete('/defaults/:id', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// ─── Payments to the county ───────────────────────────────────────────────────
+// One payment over one parcel or several: each part an installment of a year
+// on file, a plan installment or the redemption of a year left unpaid, or a
+// payment for a year not on file (services/taxPayments.ts).
+
+const PaymentSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}/),
+  method: z.enum(['ECHECK', 'CARD', 'CHECK', 'CASH', 'OTHER']).optional().nullable(),
+  confirmation: z.string().max(80).optional().nullable(),
+  bankAccountId: z.string().optional().nullable(),
+  notOutYet: z.boolean().optional(),
+  fee: z.number().nonnegative().max(100_000).optional().nullable(),
+  notes: z.string().max(500).optional().nullable(),
+  parts: z.array(z.object({
+    propertyId: z.string().min(1),
+    kind: z.enum(['INSTALLMENT', 'PLAN', 'REDEEM', 'OTHER']),
+    taxYear: z.string().max(20).optional().nullable(),
+    taxAssessmentId: z.string().optional().nullable(),
+    installment: z.union([z.literal(1), z.literal(2)]).optional().nullable(),
+    taxDefaultId: z.string().optional().nullable(),
+    amount: z.number().positive().max(10_000_000),
+  })).min(1).max(60),
+});
+
+router.get('/payments', async (req, res, next) => {
+  try {
+    const { listTaxPayments } = await import('../services/taxPayments');
+    res.json(await listTaxPayments(req.dbUserId!, req.query.propertyId ? String(req.query.propertyId) : undefined));
+  } catch (err) { next(err); }
+});
+
+router.post('/payments', async (req, res, next) => {
+  try {
+    const { logTaxPayment } = await import('../services/taxPayments');
+    res.status(201).json(await logTaxPayment(req.dbUserId!, PaymentSchema.parse(req.body)));
+  } catch (err: any) {
+    if (err?.status) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
+});
+
+router.delete('/payments/:groupId', async (req, res, next) => {
+  try {
+    const { undoTaxPayment } = await import('../services/taxPayments');
+    res.json(await undoTaxPayment(req.dbUserId!, req.params.groupId));
+  } catch (err: any) {
+    if (err?.status) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
+});
+
+// POST /payments/read { files: [{ name, data (base64) }] } — the county's receipt read and matched to the parcels; nothing saved.
+router.post('/payments/read', async (req, res, next) => {
+  try {
+    const { files } = z.object({ files: z.array(z.object({ name: z.string().max(200), data: z.string().min(1) })).min(1).max(8) }).parse(req.body);
+    const bufs = files.map(f => ({ buf: Buffer.from(f.data, 'base64'), name: f.name }));
+    if (bufs.reduce((s, f) => s + f.buf.length, 0) > 20 * 1024 * 1024) return res.status(400).json({ error: 'Those files are over 20 MB together — send fewer or smaller screenshots.' });
+    const { detectContentType } = await import('../services/s3Service');
+    for (const f of bufs) {
+      if (!/^(application\/pdf|image\/)/.test(detectContentType(f.buf, f.name))) return res.status(400).json({ error: `${f.name}: send a screenshot or a PDF of the receipt.` });
+    }
+    const { readTaxReceipt, draftFromReceipt } = await import('../services/taxPayments');
+    res.json(await draftFromReceipt(req.dbUserId!, await readTaxReceipt(bufs)));
+  } catch (err: any) {
+    if (err?.status) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
+});
+
 /**
  * County tax sites turn Sollux's own browser away, so a lookup runs in the
  * owner's Chrome through the connector. With it offline the lookup would most
