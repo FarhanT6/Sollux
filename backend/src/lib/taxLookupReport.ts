@@ -230,6 +230,18 @@ export function sameStreetAddress(ours: string, theirs: string | null | undefine
   return word(a) === word(b);
 }
 
+/**
+ * What the parcel search is told about a building over several house numbers ("1200-1210 Elm Grove Ln"): a county's
+ * search takes one number, so it searches each end, and a range that wide can be several parcels — each is listed
+ * for the owner to pick. Empty for a single number. It typed the range into the number field and found nothing.
+ */
+export function rangeSearchNote(address: string): string {
+  const r = houseNumberRange(address);
+  if (!r || r.to <= r.from) return '';
+  const street = address.trim().replace(/^\d+[A-Za-z]?\s*[-–&]\s*\d+[A-Za-z]?\s+/, '').split(',')[0];
+  return `The address covers house numbers ${r.from} to ${r.to} on ${street} — one building or lot over several numbers. A search form takes one number: search ${r.from}, then ${r.to}; if neither finds it, search the street with no number and read the situs addresses listed. Take a parcel whose situs number is anywhere from ${r.from} to ${r.to} on that street. If more than one parcel falls in that range, list every one in candidates with its situs address and leave apn empty — the owner picks.`;
+}
+
 /** An address's house number, or the range of numbers a building covers ("1200-1202 …"); a wide "range" is not one. */
 export function houseNumberRange(address: string): { from: number; to: number } | null {
   const m = address.trim().match(/^(\d+)(?:\s*[-–&]\s*(\d+))?(?=[A-Za-z]?\s)/);

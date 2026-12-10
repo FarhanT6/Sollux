@@ -639,7 +639,7 @@ function PropertyEditModal({ property, onClose, onSave }: {
               </div>
               <div className="col-span-2">
                 <label className="block text-xs text-gray-500 mb-1">Address *</label>
-                <AddressInput value={form.address} onChange={v => setForm(prev => ({ ...prev, address: v }))} className="input-dark w-full text-sm"
+                <AddressInput value={form.address} onChange={v => setForm(prev => ({ ...prev, address: v }))} className="input-dark w-full text-sm" near={{ city: form.city, state: form.state, zip: form.zip }}
                   onPick={a => setForm(prev => ({ ...prev, address: a.line1, city: a.city || prev.city, state: a.state || prev.state, zip: a.zip || prev.zip, county: a.county || prev.county }))} />
               </div>
               <div className="col-span-2">
