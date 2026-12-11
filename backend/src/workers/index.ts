@@ -86,6 +86,20 @@ const cardFetches = () => void scheduleCardFetches().catch(err => console.warn('
 setTimeout(cardFetches, 5 * 60_000);
 setInterval(cardFetches, 6 * 60 * 60 * 1000);
 
+// To-dos (services/todos.ts, ai/todoReader.ts): each hour the records' to-dos are made, every open one is
+// checked against the records, and new mail is read for more. A 15-minute tick runs it when the last run is
+// an hour old (app_settings todos:last-run), so a deploy does not restart the hour.
+const todoTick = () => void (async () => {
+  const { db } = await import('../config/db');
+  const KEY = 'todos:last-run';
+  const last = await db.appSetting.findUnique({ where: { key: KEY } }).catch(() => null);
+  if (last && Date.now() - Number(last.value) < 55 * 60_000) return;
+  await db.appSetting.upsert({ where: { key: KEY }, create: { key: KEY, value: String(Date.now()) }, update: { value: String(Date.now()) } });
+  await (await import('../ai/todoReader')).refreshEveryonesTodos();
+})().catch(err => console.warn('[Todos] run failed:', err instanceof Error ? err.message : err));
+setTimeout(todoTick, 6 * 60_000);
+setInterval(todoTick, 15 * 60_000);
+
 // Money emails (rent received, an app's transfer to the bank, money added to an app) every 10 minutes,
 // without Claude, so Cash, checks & apps and Incoming payments are current within minutes; and each
 // bank pointed at the "new transactions" webhook once, so its lines sync as they post.

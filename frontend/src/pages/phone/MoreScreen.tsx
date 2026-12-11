@@ -4,14 +4,14 @@ import { useUser, useClerk } from '@clerk/clerk-react';
 import { Screen, Section, Row, Segmented } from '../../ios';
 import { NAV, TAB_BAR } from '../../components/layout/AppLayout';
 import { useModules, type ModuleKey } from '../../lib/modules';
-import { getDashboardSummary } from '../../api/client';
+import { getDashboardSummary, getTodoCounts } from '../../api/client';
 import { useThemeChoice, type ThemeChoice } from '../../lib/theme';
 
 // Settings-style colored squares for each section.
 const COLORS: Record<string, string> = {
   '/bills': '#F5A623', '/import': '#0a84ff', '/portfolio': '#5e5ce6', '/personal': '#30b0c7', '/vault': '#636366',
   '/taxes': '#34c759', '/insurance': '#5e5ce6', '/operating-expenses': '#30b0c7', '/compliance': '#ff9f0a', '/projects': '#a2845e', '/operations': '#64d2ff',
-  '/legal': '#8e8e93', '/insights': '#ff375f', '/repairs': '#ff9500',
+  '/legal': '#8e8e93', '/insights': '#ff375f', '/repairs': '#ff9500', '/todos': '#34c759',
 };
 
 /** Everything that is not in the tab bar, plus the account. */
@@ -21,6 +21,9 @@ export default function MoreScreen() {
   const [theme, setTheme] = useThemeChoice();
   const [unread, setUnread] = useState(0);
   useEffect(() => { getDashboardSummary().then(s => setUnread(s.unreadInsights)).catch(() => {}); }, []);
+  // To-dos waiting on the owner's word or past their date.
+  const [todoBadge, setTodoBadge] = useState(0);
+  useEffect(() => { getTodoCounts().then(c => setTodoBadge(c.review + c.overdue)).catch(() => {}); }, []);
 
   const initials = `${user?.firstName?.[0] ?? ''}${user?.lastName?.[0] ?? ''}` || '·';
   // Pages not on the tab bar, from the modules this account has turned on.
@@ -42,7 +45,7 @@ export default function MoreScreen() {
         {items.map(n => (
           <Row key={n.to} to={n.to} title={n.label}
             icon={{ bg: COLORS[n.to] ?? '#8e8e93', glyph: n.icon(17) }}
-            value={n.to === '/insights' && unread > 0 ? <span className="ios-badge red">{unread}</span> : undefined}
+            value={n.to === '/insights' && unread > 0 ? <span className="ios-badge red">{unread}</span> : n.to === '/todos' && todoBadge > 0 ? <span className="ios-badge red">{todoBadge}</span> : undefined}
           />
         ))}
       </Section>

@@ -41,6 +41,7 @@ const FEATURES: Record<string, string> = {
   'deposit-read': 'Reading a bank deposit (checks)',
   'tax-receipt-read': 'Reading a property tax receipt',
   'financed-read': 'Reading a device installment page',
+  'email-todos': 'To-dos read from your emails',
   'bill-transcribe-scan': 'Transcribing a scanned bill',
   'portal-agent': 'Fetching statements from portals',
   'lease-extract': 'Reading a lease',

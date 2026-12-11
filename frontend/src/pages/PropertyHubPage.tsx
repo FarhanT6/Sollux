@@ -48,6 +48,7 @@ import DriveButton from '../components/DriveButton';
 import TenantDetailPage from './TenantDetailPage';
 import PropertyHubScreen from './phone/PropertyHubScreen';
 import PropertyStrategy from '../components/property/PropertyStrategy';
+import TodoList from '../components/todos/TodoList';
 import PropertyFiles from '../components/property/PropertyFiles';
 import PropertyTaxes from '../components/taxes/PropertyTaxes';
 import AddressInput from '../components/AddressInput';
@@ -131,7 +132,7 @@ const fmtDate = (d?: string | null) => fmtDateSafe(d);
 // One page per property. Bills is the property's utility accounts (the old
 // /properties/:id page); Tenants holds units and turnover too; Legal holds
 // compliance. Old tab names in links land on the tab that holds them now.
-const TABS = ['Overview', 'Strategy', 'Tenants', 'Bills', 'Loans', 'Insurance', 'Tax', 'Repairs', 'Expenses', 'Legal', 'Documents'] as const;
+const TABS = ['Overview', 'To do', 'Strategy', 'Tenants', 'Bills', 'Loans', 'Insurance', 'Tax', 'Repairs', 'Expenses', 'Legal', 'Documents'] as const;
 type Tab = typeof TABS[number];
 const OLD_TABS: Record<string, Tab> = { Units: 'Tenants', Turnover: 'Tenants', Maintenance: 'Repairs', Compliance: 'Legal', Utilities: 'Bills' };
 
@@ -257,6 +258,8 @@ export default function PropertyHubPage() {
       {activeTab === 'Overview' && <OverviewTab property={property} pnl={pnl} leases={activeLeases} loans={loans.filter(l => l.isActive)} onPropertyChange={setProperty} />}
       {/* The property as a whole: its numbers, taxes and insurance over time, and researched ways to earn more. */}
       {activeTab === 'Strategy' && <PropertyStrategy propertyId={id!} />}
+      {/* The property's to-dos: from emails, Sollux's records and the owner (components/todos/TodoList.tsx). */}
+      {activeTab === 'To do' && <TodoList propertyId={id!} title="To do for this property" />}
       {activeTab === 'Tenants' && (
         <>
           {searchParams.get('tenant') && !phone && (

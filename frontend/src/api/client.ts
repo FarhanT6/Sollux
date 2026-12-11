@@ -1086,6 +1086,46 @@ export interface SyncRun {
   createdAt: string; startedAt: string | null; completedAt: string | null; statementsFound: number; costUsd: number | null;
 }
 export interface SyncStatus { run: SyncRun | null; lastSyncStatus: string | null; lastSyncError: string | null; lastSyncedAt: string | null; mfaPrompt: string | null; mfaRequestedAt: string | null }
+// ─── To-dos for each property (routes/todos.ts) ─────
+export type TodoStatus = 'OPEN' | 'REVIEW' | 'DONE' | 'DISMISSED';
+export type TodoCategory = 'BILL' | 'REPAIR' | 'TENANT' | 'TAX' | 'INSURANCE' | 'LOAN' | 'LEGAL' | 'PAPERWORK' | 'OTHER';
+export type TodoPriority = 'HIGH' | 'NORMAL' | 'LOW';
+/** How Sollux tells from its records that a to-do is done (backend lib/todoChecks.ts). */
+export type TodoCheck =
+  | { kind: 'account_paid'; utilityAccountId: string; amount?: number | null; since: string }
+  | { kind: 'account_current'; utilityAccountId: string }
+  | { kind: 'statement_filed'; utilityAccountId: string; since: string }
+  | { kind: 'notice_resolved'; noticeId: string }
+  | { kind: 'tax_paid'; taxAssessmentId: string; installment?: 1 | 2 | null }
+  | { kind: 'policy_renewed'; policyId: string; expiration: string }
+  | { kind: 'lease_renewed'; leaseId: string; endDate: string }
+  | { kind: 'repair_closed'; repairId: string }
+  | { kind: 'loan_paid'; loanId: string; month: string; amount?: number | null }
+  | { kind: 'rent_received'; leaseId: string; month: string; amount?: number | null }
+  | { kind: 'document_added'; propertyId: string; since: string; words?: string[] };
+export interface Todo {
+  id: string; propertyId: string | null; propertyName: string | null; title: string; detail: string | null;
+  category: TodoCategory; priority: TodoPriority; dueDate: string | null; status: TodoStatus; overdue: boolean;
+  source: 'OWNER' | 'EMAIL' | 'SOLLUX'; sourceRef: string | null; sourceFrom: string | null; sourceSubject: string | null; sourceUrl: string | null; sourceAt: string | null;
+  check: TodoCheck | null; checkWords: string | null;
+  utilityAccountId: string | null; leaseId: string | null; loanId: string | null; policyId: string | null; noticeId: string | null; repairId: string | null; taxAssessmentId: string | null;
+  accountName: string | null; leaseName: string | null; loanName: string | null; policyName: string | null; repairName: string | null; taxYear: string | null;
+  reviewReason: string | null; reviewEvidence: string | null; reviewAt: string | null;
+  doneAt: string | null; doneBy: 'OWNER' | 'SOLLUX' | null; doneNote: string | null; createdAt: string;
+}
+export interface TodoCounts { open: number; review: number; overdue: number }
+export interface TodoFields {
+  title: string; detail?: string | null; propertyId?: string | null; dueDate?: string | null; priority?: TodoPriority; category?: TodoCategory; check?: TodoCheck | null;
+  utilityAccountId?: string | null; leaseId?: string | null; loanId?: string | null; policyId?: string | null; repairId?: string | null; taxAssessmentId?: string | null;
+}
+export const getTodos = (params: { propertyId?: string; accountId?: string; status?: 'open' | 'review' | 'done' | 'all'; refresh?: boolean } = {}) =>
+  api.get<{ todos: Todo[]; counts: TodoCounts }>('/todos', { params: { ...params, refresh: params.refresh ? '1' : undefined } }).then(r => r.data);
+export const getTodoCounts = () => api.get<TodoCounts>('/todos/counts').then(r => r.data);
+export const addTodo = (f: TodoFields) => api.post<Todo>('/todos', f).then(r => r.data);
+export const updateTodo = (id: string, f: Partial<TodoFields>) => api.patch<Todo>(`/todos/${id}`, f).then(r => r.data);
+/** The owner's word: done, approve (Sollux asked — yes), deny (no, still to do), dismiss, reopen. */
+export const actOnTodo = (id: string, action: 'done' | 'approve' | 'deny' | 'dismiss' | 'reopen') => api.post<Todo>(`/todos/${id}/${action}`).then(r => r.data);
+export const removeTodo = (id: string) => api.delete(`/todos/${id}`);
 // ─── Financed on a bill account (routes/financed.ts) ─────
 /** Something paid off with the bill (a phone on the carrier's installment plan), and where it stands today. */
 export interface FinancedItem {

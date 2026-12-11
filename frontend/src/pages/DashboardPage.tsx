@@ -1,5 +1,6 @@
 import UrgentNotices from '../components/UrgentNotices';
 import NeedsYou from '../components/NeedsYou';
+import TodoPreview from '../components/todos/TodoPreview';
 import { SetupNudge } from '../components/SetupChecklist';
 import { markLoad } from '../lib/loadTiming';
 import { monthRentDue } from '../lib/rentDue';
@@ -85,6 +86,8 @@ export default function DashboardPage() {
         <UrgentNotices className="mb-5" />
         {/* Everything waiting on the owner, in one list. */}
         <NeedsYou className="mb-3" />
+        {/* The first few to-dos across the properties (Home → To do has them all). */}
+        <TodoPreview className="mb-3" />
         <SetupNudge className="mb-6" />
         {/* Stats */}
         <p className="section-label mb-2">Portfolio summary</p>

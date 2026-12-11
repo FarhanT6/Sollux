@@ -45,6 +45,7 @@ import { scrollIntoRoot } from '../lib/scrollIntoRoot';
 import { useDataRefresh } from '../lib/dataChanged';
 import { useSyncRun, syncRunLine } from '../lib/useSyncRun';
 import FinancedOnBill from '../components/utility/FinancedOnBill';
+import TodoList from '../components/todos/TodoList';
 
 // The name a bill goes by everywhere on this page: the period it covers, not
 // the month it was issued in. Insurance and haulers bill in advance, so two
@@ -1709,6 +1710,7 @@ export default function UtilityDetailPage() {
       addPlan={() => setShowPlanModal(true)} addLoan={() => setShowLoanModal(true)} hasPlan={!!plan} hasLoan={!!loan}
       financed={<FinancedOnBill accountId={account.id} providerName={account.providerName} compact always={account.category === 'PHONE' || showFinanced} className="mb-3" />}
       addFinanced={() => setShowFinanced(true)}
+      todos={<div className="mb-3"><TodoList accountId={account.id} propertyId={propertyId!} compact title="To do" /></div>}
       charges={<ChargeAnalyticsPanel accountId={account.id} />}
       modals={modals}
     />
@@ -2542,6 +2544,8 @@ export default function UtilityDetailPage() {
           </div>
         )}
         <FinancedOnBill accountId={account.id} providerName={account.providerName} always={account.category === 'PHONE' || showFinanced} className="mt-6 mb-8" />
+        {/* This account's to-dos (components/todos/TodoList.tsx): every property's are on Home → To do. */}
+        <div className="mb-8"><TodoList accountId={account.id} propertyId={propertyId!} compact title="To do for this account" /></div>
       </div>
     </div>
   );

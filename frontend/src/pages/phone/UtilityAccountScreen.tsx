@@ -52,6 +52,8 @@ export interface UtilityAccountView {
   /** Financed on this bill (components/utility/FinancedOnBill.tsx), and adding one on an account that is not a phone's. */
   financed?: React.ReactNode;
   addFinanced?: () => void;
+  /** This account's to-dos (components/todos/TodoList.tsx). */
+  todos?: React.ReactNode;
   cancelSync?: () => void;
   setCadence: (v: string) => void;
   toggleActive: () => void;
@@ -147,6 +149,7 @@ export default function UtilityAccountScreen(v: UtilityAccountView) {
 
       {v.arrangements}
       {v.financed}
+      {v.todos}
 
       {v.lookupPage && !v.lookupValue && (
         <Section footer={`This provider's website finds the bills by account number and ${byCustomer ? 'customer ID' : 'the name the bill is addressed to'} — no login needed.`}>

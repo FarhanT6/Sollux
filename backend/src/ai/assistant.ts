@@ -46,6 +46,7 @@ const TOOLS: Anthropic.Tool[] = [
   { name: 'open_file', description: "Open and read a stored file itself — the PDF of a statement (statementId), a property's tax bill (taxAssessmentId), or a scanned / uploaded document (documentId). You see the whole document: usage, line items, true-up and net-metering detail, notices. Use it whenever the question is about what a bill or document says.", input_schema: { type: 'object', properties: { statementId: { type: 'string' }, taxAssessmentId: { type: 'string' }, documentId: { type: 'string' } } } },
   { name: 'documents', description: 'Documents on file (scanned and uploaded: insurance, leases, receipts, tax, legal, HOA…), optionally for one property or category. Read one with open_file.', input_schema: { type: 'object', properties: { propertyId: { type: 'string' }, category: { type: 'string' } } } },
   { name: 'property_detail', description: 'One property in full: units, leases and tenants, loans, insurance policies, utility accounts, tax years and unpaid tax years, value and purchase.', input_schema: { type: 'object', properties: { propertyId: { type: 'string' } }, required: ['propertyId'] } },
+  { name: 'todos', description: "The owner's to-do list (services/todos.ts): each property's to-dos — what, why (the email it came from, or Sollux's records), due date, priority, status (OPEN, REVIEW = waits for the owner to say whether it is done, DONE, DISMISSED), how Sollux will know it is done, and what showed it done. Optionally for one property or one status.", input_schema: { type: 'object', properties: { propertyId: { type: 'string' }, status: { type: 'string', enum: ['open', 'review', 'done', 'all'] } } } },
   { name: 'taxes', description: 'Property tax: every tax year on file (installments, due and delinquency dates, paid, values, special assessments) and every unpaid / defaulted year, optionally for one property.', input_schema: { type: 'object', properties: { propertyId: { type: 'string' } } } },
   { name: 'insurance', description: 'Insurance across the portfolio: policies, coverage, yearly premiums, gaps, renewals, and claims.', input_schema: { type: 'object', properties: {} } },
   { name: 'operating_expenses', description: "A property's operating-expense statement on its saved setup: rent, each expense line, NOI, debt service and cash flow. period: last12 | ytd | lastYear.", input_schema: { type: 'object', properties: { propertyId: { type: 'string' }, period: { type: 'string', enum: ['last12', 'ytd', 'lastYear'] } }, required: ['propertyId'] } },
@@ -200,6 +201,16 @@ export async function runReadTool(userId: string, name: string, input: any, toda
         },
       });
       return p ?? { error: 'No such property' };
+    }
+    case 'todos': {
+      const { listTodos } = await import('../services/todos');
+      const rows = await listTodos(userId, { propertyId: input.propertyId ? String(input.propertyId) : undefined, status: ['open', 'review', 'done', 'all'].includes(String(input.status)) ? input.status as 'open' : 'open' });
+      return rows.slice(0, 80).map(t => ({
+        id: t.id, property: t.propertyName ?? 'Personal / no property', title: t.title, detail: t.detail, status: t.status, priority: t.priority, category: t.category,
+        due: t.dueDate?.toISOString().slice(0, 10) ?? null, overdue: t.overdue, from: t.source === 'EMAIL' ? `email from ${t.sourceFrom ?? '?'}: ${t.sourceSubject ?? ''}` : t.source === 'SOLLUX' ? "Sollux's records" : 'the owner',
+        howSolluxKnows: t.checkWords, waitingBecause: t.reviewReason, done: t.doneAt ? { on: t.doneAt.toISOString().slice(0, 10), by: t.doneBy, note: t.doneNote } : null,
+        link: `/todos?focus=${t.id}`,
+      }));
     }
     case 'taxes': {
       const where = { property: { userId }, ...(input.propertyId ? { propertyId: String(input.propertyId) } : {}) };
