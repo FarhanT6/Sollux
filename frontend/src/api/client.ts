@@ -1086,6 +1086,22 @@ export interface SyncRun {
   createdAt: string; startedAt: string | null; completedAt: string | null; statementsFound: number; costUsd: number | null;
 }
 export interface SyncStatus { run: SyncRun | null; lastSyncStatus: string | null; lastSyncError: string | null; lastSyncedAt: string | null; mfaPrompt: string | null; mfaRequestedAt: string | null }
+// ─── Financed on a bill account (routes/financed.ts) ─────
+/** Something paid off with the bill (a phone on the carrier's installment plan), and where it stands today. */
+export interface FinancedItem {
+  id: string; label: string; lineLast4: string | null; monthly: number; totalAmount: number | null; paymentsMade: number; paymentsTotal: number;
+  remaining: number | null; asOf: string; paidOffAt: string | null; notes: string | null;
+  now: { made: number; left: number; remaining: number; done: boolean; payoffMonth: string };
+}
+export interface FinancedFields { label: string; lineLast4?: string | null; monthly: number; paymentsMade: number; paymentsTotal: number; remaining?: number | null; totalAmount?: number | null; asOf?: string; notes?: string | null }
+export const getFinanced = (accountId: string) =>
+  api.get<{ items: FinancedItem[]; summary: { count: number; monthly: number; remaining: number; lastPayoff: string | null } }>('/financed', { params: { accountId } }).then(r => r.data);
+export const addFinanced = (accountId: string, f: FinancedFields) => api.post('/financed', { accountId, ...f }).then(r => r.data);
+export const updateFinanced = (id: string, f: Partial<FinancedFields> & { paidOff?: boolean }) => api.patch(`/financed/${id}`, f).then(r => r.data);
+export const deleteFinanced = (id: string) => api.delete(`/financed/${id}`);
+/** The carrier's equipment page or a bill read into items; nothing saved. */
+export const readFinanced = (accountId: string, files: FilePayload[]) =>
+  api.post<{ asOf: string; items: Omit<FinancedFields, 'asOf' | 'notes'>[] }>('/financed/read', { accountId, files }, { timeout: 180_000 }).then(r => r.data);
 /** Where the account's latest fetch stands: light, polled while Sync runs. */
 export const getSyncStatus = (id: string) => api.get<SyncStatus>(`/utilities/${id}/sync-status`).then(r => r.data);
 /** Stop a fetch that is queued or running for this account. */

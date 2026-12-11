@@ -188,3 +188,7 @@
    UI accent so the mark sits in the dark cards' lightness band (#d28e05 passes; #F5A623 is too light), and the
    card's own color for the ring around the end dot. */
 .price-chart { --pc-mark: #d28e05; --pc-surface: #2a2a2a; }
+
+/* Financed on this bill: the paid-off share of each item (components/utility/FinancedOnBill.tsx). */
+.financed-track { background: rgba(255, 255, 255, 0.08); }
+.financed-bar { background: #d28e05; }

@@ -243,6 +243,23 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       `${P.storefront.nickname} → Coastline Wireless Business → More… → Autopay…`);
   }
 
+  // ── 2g. Phones financed on the carrier's bill ───────────────────────────────────────────────────
+  // The family plan's bill carries three devices on 24-month installment plans. Financed on this bill lists
+  // each — its monthly part of the bill, payments made of 24, what is left and the month it is paid off — and
+  // the counts move on by themselves each month. Read from the carrier's Equipment page, or added by hand.
+  {
+    const tm = acct(P.home, 'T-Mobile');
+    const asOf = addDays(TODAY, -6);
+    for (const [label, line, monthly, made, total, left, price] of [
+      ['Phone (demo)', '0101', 41.67, 14, 24, 416.7, 1000], ['Phone (demo)', '0102', 41.67, 14, 24, 416.7, 1000], ['Tablet (demo)', '0103', 18.75, 5, 24, 356.25, 450],
+    ] as [string, string, number, number, number, number, number][]) {
+      await db.financedItem.create({ data: { userId, utilityAccountId: tm.id, label, lineLast4: line, monthly, paymentsMade: made, paymentsTotal: total, remaining: left, totalAmount: price, asOf } });
+    }
+    scn('financed-on-bill', 'Phones financed on the carrier’s bill',
+      'The family plan’s bill carries two phones and a tablet on 24-month installment plans. Financed on this bill shows each one’s monthly part of the bill, payments made of 24, what is left and the month it is paid off ($102.09 a month, $1,189.65 left), moving on by itself each month. Read a screenshot of the carrier’s Equipment page to fill it in, or add one by hand; Paid off for one paid off early.',
+      'Personal → T-Mobile (Family plan)');
+  }
+
   // ── 2f. A water portal whose statement PDF is behind Pay Bill ──────────────────────────────────
   // WaterSmart's View Bill shows only the amount; the agent saved that page as the statement. Known now to
   // give PDFs behind Pay Bill (lib/portalRoutes.ts), the page is a stand-in the next fetch replaces.

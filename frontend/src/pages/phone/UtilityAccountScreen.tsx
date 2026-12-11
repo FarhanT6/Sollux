@@ -49,6 +49,9 @@ export interface UtilityAccountView {
   syncing: boolean;
   /** The fetch under way, or how the one just followed ended (lib/useSyncRun.ts). */
   syncLine?: { text: string; tone: 'busy' | 'good' | 'bad' | 'muted' } | null;
+  /** Financed on this bill (components/utility/FinancedOnBill.tsx), and adding one on an account that is not a phone's. */
+  financed?: React.ReactNode;
+  addFinanced?: () => void;
   cancelSync?: () => void;
   setCadence: (v: string) => void;
   toggleActive: () => void;
@@ -143,6 +146,7 @@ export default function UtilityAccountScreen(v: UtilityAccountView) {
       </div>
 
       {v.arrangements}
+      {v.financed}
 
       {v.lookupPage && !v.lookupValue && (
         <Section footer={`This provider's website finds the bills by account number and ${byCustomer ? 'customer ID' : 'the name the bill is addressed to'} — no login needed.`}>
@@ -286,6 +290,7 @@ export default function UtilityAccountScreen(v: UtilityAccountView) {
           {!v.hasPlan && <Row title="Add a payment plan" subtitle="For arrears on an installment arrangement" onClick={() => { setActions(false); v.addPlan(); }} />}
           {!v.hasLoan && <Row title="Add loan details" subtitle="Interest rate, term, maturity" onClick={() => { setActions(false); v.addLoan(); }} />}
           <Row title="Add a statement by hand" onClick={() => { setActions(false); v.editStatement({}); }} />
+          {account.category !== 'PHONE' && v.addFinanced && <Row title="Something financed on this bill" subtitle="Equipment you pay off with it" onClick={() => { setActions(false); v.addFinanced!(); }} />}
         </Section>
         <Section footer={account.isActive === false ? 'Inactive accounts keep their history and are not synced.' : 'Deactivating keeps all history and pauses syncing.'}>
           <Row title={account.isActive === false ? 'Reactivate account' : 'Deactivate account'} chevron={false}

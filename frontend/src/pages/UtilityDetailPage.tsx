@@ -44,6 +44,7 @@ import { openFetched } from '../lib/native';
 import { scrollIntoRoot } from '../lib/scrollIntoRoot';
 import { useDataRefresh } from '../lib/dataChanged';
 import { useSyncRun, syncRunLine } from '../lib/useSyncRun';
+import FinancedOnBill from '../components/utility/FinancedOnBill';
 
 // The name a bill goes by everywhere on this page: the period it covers, not
 // the month it was issued in. Insurance and haulers bill in advance, so two
@@ -862,6 +863,8 @@ export default function UtilityDetailPage() {
     onMessage: m => { toast(m); void reloadAccount().catch(() => {}); },
   });
   const syncing = sync.active;
+  // Financed on this bill: always on a phone account; elsewhere once something is, or the owner adds one.
+  const [showFinanced, setShowFinanced] = useState(false);
   const syncLine = sync.active || sync.followed ? syncRunLine(sync.run) : null;
 
   function resetPayForm() {
@@ -1704,6 +1707,8 @@ export default function UtilityDetailPage() {
         </div>
       ) : null}
       addPlan={() => setShowPlanModal(true)} addLoan={() => setShowLoanModal(true)} hasPlan={!!plan} hasLoan={!!loan}
+      financed={<FinancedOnBill accountId={account.id} providerName={account.providerName} compact always={account.category === 'PHONE' || showFinanced} className="mb-3" />}
+      addFinanced={() => setShowFinanced(true)}
       charges={<ChargeAnalyticsPanel accountId={account.id} />}
       modals={modals}
     />
@@ -1839,6 +1844,7 @@ export default function UtilityDetailPage() {
             ...(account.category === 'ELECTRIC' || account.category === 'SOLAR' ? [{ label: account.hasTrueUp ? 'Turn off true-up' : 'Set true-up (net metering)', onClick: () => void toggleTrueUp() }] : []),
             ...(!loan ? [{ label: 'Add loan details', onClick: () => setShowLoanModal(true) }] : []),
             ...(!plan ? [{ label: 'Add payment plan', onClick: () => setShowPlanModal(true) }] : []),
+            ...(account.category !== 'PHONE' ? [{ label: 'Something financed on this bill', onClick: () => setShowFinanced(true), title: 'Equipment you pay off with this bill: what is left and when it is paid off' }] : []),
             { label: togglingActive ? '…' : account.isActive === false ? 'Reactivate account' : 'Deactivate account', onClick: () => void toggleActive(), disabled: togglingActive, title: account.isActive === false ? 'Reactivate this account' : 'Mark inactive — keeps all history, pauses syncing' },
             { label: deleting ? 'Deleting…' : 'Delete account', onClick: () => void handleDelete(), danger: true, disabled: deleting || syncing },
           ]} />
@@ -2535,6 +2541,7 @@ export default function UtilityDetailPage() {
             {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} droppedOn={planDroppedOn(plan, statements)} onLogDown={logDownPayment} />}
           </div>
         )}
+        <FinancedOnBill accountId={account.id} providerName={account.providerName} always={account.category === 'PHONE' || showFinanced} className="mt-6 mb-8" />
       </div>
     </div>
   );
