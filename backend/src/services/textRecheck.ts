@@ -2,7 +2,8 @@
  * Statements already on file read again by the free text readers that check their own arithmetic:
  * an HOA manager's running ledger (applyLedgerFromText), a credit union's loan statement
  * (applyLoanStatementFromText), and — from the page-ordered text — a previous-balance summary box
- * (applyPreviousBalanceBoxFromText, City of Imperial) and IID's lines (applyIidFromText). Bills those layouts were read wrong — an HOA bill as its whole
+ * (applyPreviousBalanceBoxFromText, City of Imperial), IID's lines (applyIidFromText) and a balance-forward invoice's table
+ * (applyBalanceLedgerFromText: a hauler's BALANCE FORWARD / PAYMENT / CURRENT CHARGES). Bills those layouts were read wrong — an HOA bill as its whole
  * balance, a loan bill as its total plus the past due again, or as $0 — kept their figures until
  * the owner re-read each account, and re-reading needed the model. This reads each saved PDF's
  * text layer (no model), and where a reader takes the bill and its figures differ from what is
@@ -14,7 +15,7 @@
 import { Prisma } from '@prisma/client';
 import { db } from '../config/db';
 import { downloadDocument } from './s3Service';
-import { applyLedgerFromText, applyLoanStatementFromText, applyPreviousBalanceBoxFromText, applyIidFromText, type ExtractedBillData } from './pdfImportService';
+import { applyLedgerFromText, applyLoanStatementFromText, applyPreviousBalanceBoxFromText, applyIidFromText, applyBalanceLedgerFromText, type ExtractedBillData } from './pdfImportService';
 import { layoutText } from './pdfForms';
 import { restoreLateFees } from './lateFees';
 import { settleCarriedFees } from './carriedFees';
@@ -81,6 +82,7 @@ export async function recheckStoredStatements(opts: {
       if (pageText) {
         applyPreviousBalanceBoxFromText(pageText, ex);
         if (ex.amountDue == null) applyIidFromText(pageText, ex);
+        if (ex.amountDue == null) applyBalanceLedgerFromText(pageText, ex);
         boxRead = ex.amountDue != null;
       }
     }

@@ -52,29 +52,56 @@ export async function splitEmailTotal(utilityAccountId: string, ex: ExtractedBil
   ex.statedTotalDue = total;
 }
 
-/** Once: email bills already saved as their whole total, split the same way (oldest first, so each reads the one before as fixed). */
+/**
+ * Email bills saved as their whole total, split the same way (oldest first, so each reads the one before
+ * as fixed) — and ones already split, again, when the bill before has changed since (read again from its
+ * PDF, a missing bill added): a hauler's November email was split against a September bill misread as
+ * $210.50 due, so it went in as $6.00 charged and $210.50 carried; with September read right ($105.25)
+ * it is $111.25 charged and $105.25 carried. A split that no longer finds anything carried is undone.
+ */
 export async function repairEmailTotals(accountIds?: string[]): Promise<number> {
   const rows = await db.statement.findMany({
-    where: { pastDueCarried: null, isDownPayment: false, isScheduled: false, rawDataJson: { path: ['emailNotice'], equals: true }, ...(accountIds ? { utilityAccountId: { in: accountIds } } : {}) },
+    where: {
+      isDownPayment: false, isScheduled: false, pdfS3Key: null, rawDataJson: { path: ['emailNotice'], equals: true },
+      OR: [{ pastDueCarried: null }, { rawDataJson: { path: ['splitFromEmailTotal'], equals: true } }],
+      ...(accountIds ? { utilityAccountId: { in: accountIds } } : {}),
+    },
     orderBy: { statementDate: 'asc' },
-    select: { id: true, utilityAccountId: true, statementDate: true, amountDue: true, rawDataJson: true },
+    select: { id: true, utilityAccountId: true, statementDate: true, amountDue: true, pastDueCarried: true, rawDataJson: true },
   });
   let fixed = 0;
   for (const s of rows) {
     const raw = (s.rawDataJson ?? {}) as Record<string, unknown>;
     if (raw.ownerEditedAt) continue;
-    const total = asNum(raw.statedTotalDue) ?? asNum(s.amountDue);
-    if (total == null || total <= 0.5 || Math.abs(Number(s.amountDue ?? 0) - total) > 0.01) continue;
-    if (asNum(raw.previousBalance) != null && Math.abs(asNum(raw.previousBalance)!) > 0.005) continue;
+    const split = raw.splitFromEmailTotal === true;
+    const total = asNum(raw.statedTotalDue) ?? (split ? null : asNum(s.amountDue));
+    if (total == null || total <= 0.5) continue;
+    if (!split) {
+      if (Math.abs(Number(s.amountDue ?? 0) - total) > 0.01) continue;
+      if (asNum(raw.previousBalance) != null && Math.abs(asNum(raw.previousBalance)!) > 0.005) continue;
+    }
     const c = await carriedInto(s.utilityAccountId, s.statementDate, s.id);
-    if (!c || c.carried <= 0.5) continue;
-    const charge = r2(total - c.carried);
-    if (charge <= 0.5) continue;
+    const carried = c && c.carried > 0.5 && total - c.carried > 0.5 ? c.carried : null;
+    if (carried == null) {
+      if (!split) continue;
+      // Nothing carried any more: the email's total is this bill's own.
+      await db.statement.update({
+        where: { id: s.id },
+        data: {
+          amountDue: total, chargesExcludingFees: total, pastDueCarried: null, balance: total,
+          rawDataJson: { ...raw, statedTotalDue: total, previousBalance: null, currentCharges: total, pastDue: undefined, totalDue: total, splitFromEmailTotal: undefined },
+        },
+      });
+      fixed++;
+      continue;
+    }
+    const charge = r2(total - carried);
+    if (split && Math.abs(Number(s.pastDueCarried ?? 0) - carried) < 0.01 && Math.abs(Number(s.amountDue ?? 0) - charge) < 0.01) continue;
     await db.statement.update({
       where: { id: s.id },
       data: {
-        amountDue: charge, chargesExcludingFees: charge, pastDueCarried: c.carried, balance: total,
-        rawDataJson: { ...raw, statedTotalDue: total, previousBalance: c.carried, currentCharges: charge, pastDue: c.carried, totalDue: total, splitFromEmailTotal: true },
+        amountDue: charge, chargesExcludingFees: charge, pastDueCarried: carried, balance: total,
+        rawDataJson: { ...raw, statedTotalDue: total, previousBalance: carried, currentCharges: charge, pastDue: carried, totalDue: total, splitFromEmailTotal: true },
       },
     });
     fixed++;

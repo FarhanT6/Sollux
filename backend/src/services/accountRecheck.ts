@@ -112,3 +112,30 @@ export async function repairDoubleCarried(opts: { textOf?: (pdfKey: string) => P
   const left = await db.statement.count({ where: { id: { in: rows.map(s => s.id) }, rawDataJson: { path: ['identityFixed'], equals: 'double-carried' } } });
   return { found: rows.length, reread: r.fixed, restored, left };
 }
+
+/**
+ * Once (`balance-ledger:v1`): every bill on file that says it carried a balance in, read again from its PDF
+ * with the free readers — the balance-forward invoice's table among them (applyBalanceLedgerFromText). A
+ * hauler's invoices went in with the balance forward as carried though a payment printed under it had
+ * cleared it ($320.00 carried on a bill that asked $105.25), and one as $210.50 due where it asked $105.25;
+ * nothing read those lines, and the nightly check reaches back 75 days only. Each account touched then has
+ * its newest bills checked (#278), its email-only bills split again against the corrected bill before them,
+ * and its late fees folded into the next bill worked out again.
+ */
+export async function rereadCarriedBills(opts: { textOf?: (pdfKey: string) => Promise<string>; rowsOf?: (pdfKey: string) => Promise<string> } = {}): Promise<{ checked: number; fixed: number; accounts: number; emailSplit: number }> {
+  const rows = await db.statement.findMany({
+    where: { pdfS3Key: { not: null }, pastDueCarried: { not: null }, isDownPayment: false, isScheduled: false, utilityAccount: { property: { user: { isDemo: false } } } },
+    select: { id: true },
+  });
+  if (!rows.length) return { checked: 0, fixed: 0, accounts: 0, emailSplit: 0 };
+  const r = await recheckStoredStatements({ statementIds: rows.map(s => s.id), textOf: opts.textOf, rowsOf: opts.rowsOf });
+  const fixedIds = r.lines.filter(l => l.outcome === 'fixed').map(l => l.statementId);
+  const accounts = [...new Set((await db.statement.findMany({ where: { id: { in: fixedIds } }, select: { utilityAccountId: true } })).map(s => s.utilityAccountId))];
+  let emailSplit = 0;
+  for (const id of accounts) {
+    await reconcileRecent(id).catch(() => null);
+    emailSplit += await repairEmailTotals([id]).catch(() => 0);
+    await settleCarriedFees(id).catch(() => null);
+  }
+  return { checked: r.checked, fixed: r.fixed, accounts: accounts.length, emailSplit };
+}

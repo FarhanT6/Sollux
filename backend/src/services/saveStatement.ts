@@ -135,7 +135,8 @@ export async function saveStatement(o: SaveStatementInput): Promise<{ id: string
     await db.statement.update({
       where: { id: existing.id },
       data: {
-        ...(o.moveDate ? { statementDate: o.statementDate } : {}),
+        // The statement replacing a bill known only from its email takes the statement's own date (the email came days before it).
+        ...(o.moveDate || (raw.emailNotice && !ex.fromEmailBody && !existing.pdfS3Key && o.pdfS3Key) ? { statementDate: o.statementDate } : {}),
         dueDate: ex.dueDate ? new Date(ex.dueDate) : existing.dueDate,
         billingPeriodStart: o.period ? start : start ?? existing.billingPeriodStart,
         billingPeriodEnd: o.period ? end : end ?? existing.billingPeriodEnd,

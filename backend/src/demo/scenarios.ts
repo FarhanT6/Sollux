@@ -137,6 +137,39 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       `${P.imperial.nickname} → City of Imperial (Irrigation meter)`);
   }
 
+  // ── 2b2. A hauler's balance-forward invoices, read whole and then from their own table ─────────
+  // The invoice opens with BALANCE FORWARD and a payment that cleared it, then this period's service
+  // and CURRENT CHARGES with the running balance; read whole, the balance forward went in as carried
+  // and the email-only bill after it was split against that wrong total. The free reader of the
+  // invoice's own lines (applyBalanceLedgerFromText) puts both right.
+  {
+    const h = await db.utilityAccount.create({ data: { propertyId: P.brawley.id, providerName: 'Coastal Hauling', providerSlug: 'gmail-fallback', category: 'TRASH', billingCadence: 'BIMONTHLY', accountNumber: '12-34 567890' } });
+    const m0 = firstOf(TODAY), aAt = addMonths(m0, -6), bAt = addMonths(m0, -4), eAt = addDays(addMonths(m0, -2), -8);
+    const rows = (forward: number, paid: number, charge: number): [string, string][] => [['BALANCE FORWARD', forward.toFixed(2)], ...(paid ? [['INTERNET C/C PAYMENT', paid.toFixed(2)] as [string, string]] : []), ['TRASH SERVICE', charge.toFixed(2)], ['CURRENT CHARGES:', `${charge.toFixed(2)}  ${r2(forward - paid + charge).toFixed(2)}`]];
+    const save = async (at: Date, ex: Partial<ExtractedBillData>, lines: [string, string][] | null) => {
+      const full = { providerName: 'Coastal Hauling', accountNumber: '12-34 567890', statementDate: ymd(at), dueDate: ymd(addDays(at, 49)), utilityType: 'TRASH', ...ex } as ExtractedBillData;
+      const key = lines ? pdfKey(P.brawley, h.id, at) : null;
+      const written = key && lines ? await c.writePdf(key, 'Coastal Hauling — invoice', lines) : null;
+      c.bump('statements');
+      return saveStatement({ accountId: h.id, ex: full, statementDate: at, existing: null, rawData: { ...buildRawData(full, lines ? 'pdf_import' : 'email', 'ai'), demo: true, ...(lines ? {} : { emailNotice: true }) }, pdfS3Key: written ?? key, pdf: 'replace' });
+    };
+    const a1 = await save(aAt, { amountDue: 105.25, currentCharges: 105.25, previousBalance: null, statedTotalDue: 105.25 }, rows(0, 0, 105.25));
+    await db.payment.create({ data: { utilityAccountId: h.id, statementId: a1.id, amount: 105.25, paymentDate: addDays(aAt, 30), paymentMethod: 'ONLINE', status: 'PAID', bankAccountId: B.operating.id } });
+    // Read whole: the balance forward as carried, though the payment printed under it cleared it.
+    const b1 = await save(bAt, { amountDue: 105.25, currentCharges: 105.25, previousBalance: 105.25, statedTotalDue: 210.5 }, rows(105.25, 105.25, 105.25));
+    // The next invoice known only from its email ($216.50 asked), split against the wrong $210.50: $6.00 charged.
+    await save(eAt, { amountDue: 6, currentCharges: 6, previousBalance: 210.5, statedTotalDue: 216.5, fromEmailBody: true }, null);
+    await db.statement.updateMany({ where: { utilityAccountId: h.id, statementDate: eAt }, data: { rawDataJson: { source: 'email', emailNotice: true, statedTotalDue: 216.5, previousBalance: 210.5, currentCharges: 6, splitFromEmailTotal: true, demo: true } } });
+    c.bump('payments');
+    // The free re-read of the invoice's own table, then the email split again against it.
+    const table = ['BALANCE FORWARD  105.25', `${String(aAt.getUTCMonth() + 2).padStart(2, '0')} 01  INTERNET C/C PAYMENT  105.25`, 'TRASH   SERVICE  105.25', 'CURRENT CHARGES:  105.25  105.25'].join('\n');
+    await recheckStoredStatements({ statementIds: [b1.id], textOf: async () => '', rowsOf: async () => table });
+    await (await import('../services/emailTotals')).repairEmailTotals([h.id]);
+    scn('balance-forward-invoice', 'A hauler’s invoice read from its own table',
+      'Coastal Hauling’s invoice opens with BALANCE FORWARD $105.25 and the payment that cleared it, then this period’s $105.25. Read whole it went in as $105.25 carried and $210.50 due; read from its own lines it asks $105.25 with nothing carried, and the email-only invoice after it is split again: $111.25 charged, $105.25 carried (of $216.50). The statement PDF added later replaces that email bill instead of filing a second one.',
+      `${P.brawley.nickname} → Coastal Hauling`);
+  }
+
   // ── 2c. A water district's late notice filed as a bill ───────────────────────────────────────────
   // Vista Irrigation District's late notice demands the last bill's balance plus a $20 late payment
   // penalty by a shut-off date. The penalty was read as new charges, so the notice became a "bill": a

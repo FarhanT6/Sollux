@@ -111,3 +111,59 @@ test('an account checked by hand: a bill edited by hand is reported and left, th
   // A LOAN account with no loan gets one from its statement.
   assert.ok(second?.loan && !('none' in second.loan) && second.loan.balance === 8_650, JSON.stringify(second?.loan));
 });
+
+test("a hauler's balance-forward invoices on file put right, and its email-only bill split again against them", { skip }, async () => {
+  const me = await api.db.user.findFirstOrThrow({ where: { email: OWNER.email } });
+  const p = await api.db.property.findFirstOrThrow({ where: { userId: me.id } });
+  const acct = await api.db.utilityAccount.create({ data: { propertyId: p.id, providerName: 'Sample Hauling', providerSlug: 'gmail-fallback', category: 'TRASH', billingCadence: 'BIMONTHLY' } });
+  // Page-ordered text of two invoices (layoutText): May's balance forward was paid on Apr 19, September's on Jul 9.
+  const ROWS: Record<string, string> = {
+    'haul/may.pdf': ['BALANCE FORWARD  320.00', '04 19  INTERNET C/C PAYMENT  320.00', 'TRASH   SERVICE  MAY-JUN  105.25', 'CURRENT CHARGES:  105.25  105.25'].join('\n'),
+    'haul/sep.pdf': ['BALANCE FORWARD  210.50', '07 09  INTERNET C/C PAYMENT  210.50', 'TRASH   SERVICE  SEP-OCT  105.25', 'CURRENT CHARGES:  105.25  105.25'].join('\n'),
+  };
+  // As the old reading left them: May with the balance forward carried, September as $210.50 due.
+  const may = await api.db.statement.create({ data: { utilityAccountId: acct.id, statementDate: d('2026-05-01'), dueDate: d('2026-06-20'), amountDue: 105.25, pastDueCarried: 320, pdfS3Key: 'haul/may.pdf', rawDataJson: { source: 'drive_import', statedTotalDue: 425.25, previousBalance: 320 } } });
+  const sep = await api.db.statement.create({ data: { utilityAccountId: acct.id, statementDate: d('2026-09-01'), dueDate: d('2026-10-20'), amountDue: 105.25, pastDueCarried: 105.25, pdfS3Key: 'haul/sep.pdf', rawDataJson: { source: 'drive_import', statedTotalDue: 210.5, previousBalance: 105.25 } } });
+  // November known only from its email ($216.50 asked), split against September's wrong $210.50: $6.00 charged.
+  const nov = await api.db.statement.create({ data: { utilityAccountId: acct.id, statementDate: d('2026-10-24'), amountDue: 6, pastDueCarried: 210.5, rawDataJson: { source: 'email', emailNotice: true, statedTotalDue: 216.5, previousBalance: 210.5, currentCharges: 6, splitFromEmailTotal: true } } });
+
+  const { rereadCarriedBills } = await import('../../src/services/accountRecheck');
+  const r = await rereadCarriedBills({ textOf: async () => '', rowsOf: async key => ROWS[key] ?? '' });
+  assert.ok(r.fixed >= 2 && r.emailSplit >= 1, JSON.stringify(r));
+  const got = async (id: string) => api.db.statement.findUniqueOrThrow({ where: { id } });
+  for (const s of [await got(may.id), await got(sep.id)]) {
+    assert.equal(Number(s.amountDue), 105.25);
+    assert.equal(s.pastDueCarried, null, 'the payment printed under the balance forward cleared it');
+    assert.equal(Number((s.rawDataJson as any).statedTotalDue), 105.25);
+  }
+  // November: September's $105.25 carried (nothing paid since), its own charge $111.25.
+  const n = await got(nov.id);
+  assert.equal(Number(n.pastDueCarried), 105.25);
+  assert.equal(Number(n.amountDue), 111.25);
+});
+
+test('the statement and the email that announced it are one bill; an email never overwrites a statement', { skip }, async () => {
+  const me = await api.db.user.findFirstOrThrow({ where: { email: OWNER.email } });
+  const p = await api.db.property.findFirstOrThrow({ where: { userId: me.id } });
+  const acct = await api.db.utilityAccount.create({ data: { propertyId: p.id, providerName: 'Sample Hauling Two', providerSlug: 'gmail-fallback', category: 'TRASH' } });
+  const email = await api.db.statement.create({ data: { utilityAccountId: acct.id, statementDate: d('2026-10-24'), amountDue: 111.25, pastDueCarried: 105.25, rawDataJson: { source: 'email', emailNotice: true, statedTotalDue: 216.5, splitFromEmailTotal: true } } });
+  const { findExistingBill } = await import('../../src/services/billMatch');
+  // The Nov 1 statement: no period of its own, dated a week after the email.
+  const hit = await findExistingBill(acct.id, { statementDate: '2026-11-01', statedTotalDue: 216.5, amountDue: 111.25 }, d('2026-11-01'), { insuranceBill: false });
+  assert.equal(hit?.id, email.id);
+  // Another total, or a month away: not the same bill.
+  assert.equal(await findExistingBill(acct.id, { statementDate: '2026-11-01', statedTotalDue: 300 }, d('2026-11-01'), { insuranceBill: false }), null);
+  assert.equal(await findExistingBill(acct.id, { statementDate: '2026-12-20', statedTotalDue: 216.5 }, d('2026-12-20'), { insuranceBill: false }), null);
+
+  // Saved over it, the statement takes its own date and its file.
+  const { saveStatement, buildRawData } = await import('../../src/services/saveStatement');
+  const ex = { providerName: 'Sample Hauling Two', statementDate: '2026-11-01', dueDate: '2026-11-15', amountDue: 111.25, currentCharges: 111.25, previousBalance: 105.25, statedTotalDue: 216.5 } as any;
+  await saveStatement({ accountId: acct.id, ex, statementDate: d('2026-11-01'), existing: hit, rawData: buildRawData(ex, 'pdf_import', 'ai'), pdfS3Key: 'haul/nov.pdf', pdf: 'upgrade' } as any);
+  const after = await api.db.statement.findUniqueOrThrow({ where: { id: email.id } });
+  assert.equal(after.statementDate.toISOString().slice(0, 10), '2026-11-01');
+  assert.equal(after.pdfS3Key, 'haul/nov.pdf');
+  assert.equal(await api.db.statement.count({ where: { utilityAccountId: acct.id } }), 1);
+  // A later email for it finds the statement (and the intake leaves the statement's figures).
+  const back = await findExistingBill(acct.id, { statementDate: '2026-10-30', statedTotalDue: 216.5, fromEmailBody: true }, d('2026-10-30'), { insuranceBill: false });
+  assert.equal(back?.id, email.id);
+});
