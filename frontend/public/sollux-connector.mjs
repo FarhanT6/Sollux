@@ -29,7 +29,7 @@ const PROFILE = path.join(HOME, 'chrome-profile');
 const DOWNLOADS = path.join(HOME, 'downloads');
 const LOG = path.join(HOME, 'connector.log');
 // Sollux shows an older copy as out of date (Settings → AI usage).
-const VERSION = 3;
+const VERSION = 4;
 
 if (typeof WebSocket === 'undefined') {
   console.error('The Sollux connector needs Node.js 22 or newer — this is ' + process.version + '. Install it from https://nodejs.org and run this again.');
@@ -203,6 +203,8 @@ function connect() {
   server = ws;
   let ping = null;
   let welcomed = false;
+  // When this connection opened: each drop says how long it lasted (a steady figure means something closes it on a timer).
+  let openedAt = 0;
   // After the computer sleeps, this connection can look open but lead nowhere:
   // nothing comes back from Sollux. Given up on, it is replaced by a new one.
   let heardAt = Date.now();
@@ -212,6 +214,7 @@ function connect() {
   const send = m => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
 
   ws.addEventListener('open', () => {
+    openedAt = Date.now();
     // Say hello at once (Sollux waits 10 seconds for it), then get Chrome ready.
     send({ type: 'hello', token, version: VERSION, agent: `${os.type()} ${os.release()}${chrome ? ` · ${chrome.version}` : ''} · connector v${VERSION}` });
     ping = setInterval(() => {
@@ -235,8 +238,10 @@ function connect() {
     heardAt = Date.now();
     let m;
     try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data).toString('utf8')); } catch { return; }
-    if (m.type === 'welcome') { welcomed = true; clearTimeout(watchdog); backoff = 1000; note(`connected as "${m.name}"`); console.log(`Connected to Sollux as "${m.name}". Leave this running; press Ctrl+C to stop.`); }
+    if (m.type === 'welcome') { welcomed = true; clearTimeout(watchdog); backoff = 1000; note(`connected as "${m.name}"`); console.log(`${new Date().toLocaleTimeString()} Connected to Sollux as "${m.name}". Leave this running; press Ctrl+C to stop.`); }
     else if (m.type === 'denied') { console.error(m.message); try { fs.unlinkSync(CONFIG); } catch { /* gone */ } process.exit(1); }
+    // Another copy is connected for this account and working: it keeps the connection, this one stops.
+    else if (m.type === 'taken') { note('another copy of the connector is connected for this account; this one stopped'); console.log(m.message); chrome?.proc?.kill(); process.exit(0); }
     else if (m.type === 'open') {
       try {
         const c = await startChrome();
@@ -271,7 +276,7 @@ function connect() {
     if (abandoned) return;   // already replaced by a new connection
     // 4000: another copy of the connector for this account connected (here or on another computer).
     // Reconnecting would push it off in turn, and the two would keep cutting each other's fetches.
-    if (ev.code === 4000) {
+    if (ev.code === 4000 || ev.code === 4409) {
       note('another Sollux connector for this account took over; this one stopped');
       console.log('Another Sollux connector for this account connected (on this computer or another one), so this one stopped. Only one runs at a time.');
       for (const s of sessions.values()) s.close();
@@ -283,14 +288,18 @@ function connect() {
     // 1012: Sollux restarting for an update — back on the new server in a moment.
     const restart = ev.code === 1012;
     const wait = restart ? 1000 : backoff;
-    note(`disconnected (code ${ev.code}${ev.reason ? `, ${ev.reason}` : ''}); retrying in ${Math.round(wait / 1000)}s`);
-    console.log(restart ? 'Sollux is restarting for an update — reconnecting in a second' : `Disconnected from Sollux — trying again in ${Math.round(wait / 1000)}s`);
+    const lasted = openedAt ? Math.round((Date.now() - openedAt) / 1000) : 0;
+    const why = ev.code === 1006 ? 'the connection was cut with no goodbye' : `code ${ev.code}${ev.reason ? `, ${ev.reason}` : ''}`;
+    note(`disconnected after ${lasted}s (code ${ev.code}${ev.reason ? `, ${ev.reason}` : ''}); retrying in ${Math.round(wait / 1000)}s`);
+    const at = new Date().toLocaleTimeString();
+    console.log(restart ? `${at} Sollux is restarting for an update — reconnecting in a second` : `${at} Disconnected from Sollux after ${lasted}s (${why}) — trying again in ${Math.round(wait / 1000)}s`);
     retryIn(wait);
     if (!restart) backoff = Math.min(backoff * 2, 60_000);
   });
   ws.addEventListener('error', () => {
-    // Not connected (refused, unreachable): no "close" may follow, so retry from here too.
-    if (ws.readyState !== WebSocket.OPEN) { clearTimeout(watchdog); retryIn(backoff); backoff = Math.min(backoff * 2, 60_000); }
+    // Never connected (refused, unreachable): no "close" may follow, so retry from here too. Once it was open,
+    // the close that follows says why and retries (Node 24+ raises "error" before a dropped connection's close).
+    if (!openedAt) { clearTimeout(watchdog); retryIn(backoff); backoff = Math.min(backoff * 2, 60_000); }
   });
 }
 

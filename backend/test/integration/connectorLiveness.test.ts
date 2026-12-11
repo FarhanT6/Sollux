@@ -101,3 +101,69 @@ test('Chrome that opens but never answers ends the session with a reason (#344)'
   assert.match(r.reason ?? '', /did not answer/);
   h.close();
 });
+
+test('each drop is kept with why and how long it lasted, and shown on the connector card', { skip }, async () => {
+  // A computer that closes with a code of its own: kept as the API saw it.
+  const h = await helper(() => true);
+  await new Promise(r => setTimeout(r, 300));
+  (h as unknown as { close: (c?: number) => void }).close(4999);   // a code the API reads as "closed (code 4999)"
+  await new Promise(r => setTimeout(r, 400));
+  const res = await fetch(`${api.url}/api/connector`);
+  assert.equal(res.status, 200);
+  const body = await res.json() as { devices: unknown[]; history: { dropsLastDay: number; recent: { kind: string; why?: string; upForSec?: number; device?: string }[] } };
+  const drops = body.history.recent.filter(e => e.kind === 'drop');
+  // The earlier tests' drops are on record too: the stale computer the relay cut off, and the clean closes.
+  assert.ok(body.history.dropsLastDay >= 4, JSON.stringify(body.history));
+  assert.equal(drops[0].why, 'closed (code 4999)');
+  assert.equal(drops[0].device, 'Test laptop');
+  assert.ok((drops[0].upForSec ?? -1) >= 0);
+  assert.ok(drops.some(d => /silent for 45 seconds/.test(d.why ?? '')), 'the relay cutting off a silent computer says so');
+  assert.ok(drops.some(d => d.why === 'the connector program closed it'));
+});
+
+/** A second copy's hello: how the API answers it (welcome, or turned away with why). */
+async function secondCopy(): Promise<{ welcomed: boolean; taken?: string; code?: number; ws: WebSocket }> {
+  const ws = new WebSocket(`${wsUrl()}/api/connector/tunnel`);
+  return new Promise(resolve => {
+    let taken: string | undefined;
+    ws.addEventListener('open', () => ws.send(JSON.stringify({ type: 'hello', token: TOKEN, agent: 'test · connector v4' })));
+    ws.addEventListener('message', ev => {
+      const m = JSON.parse(String(ev.data));
+      if (m.type === 'welcome') resolve({ welcomed: true, ws });
+      if (m.type === 'taken') taken = m.message;
+    });
+    ws.addEventListener('close', ev => resolve({ welcomed: false, taken, code: ev.code, ws }));
+  });
+}
+
+test('a second copy is turned away while the connected one answers: no more pushing each other off mid-fetch', { skip }, async () => {
+  let firstClosed: number | null = null;
+  const first = await helper(() => true);
+  first.addEventListener('close', ev => { firstClosed = ev.code; });
+  const r = await secondCopy();
+  assert.equal(r.welcomed, false);
+  assert.equal(r.code, 4409);
+  assert.match(r.taken ?? '', /Another copy of the Sollux connector is already connected/);
+  await new Promise(res => setTimeout(res, 300));
+  assert.equal(firstClosed, null, 'the connected copy keeps its connection');
+  assert.equal((await session(600)).closed, false, 'and its browser sessions work');
+  first.close();
+});
+
+test('a connected copy that no longer answers (asleep, network changed) is replaced by the new one', { skip }, async () => {
+  // A copy that cannot answer the API's ping: the ws client with automatic pongs off, silent since hello.
+  const { WebSocket: WsClient } = await import('ws');
+  const stuck = new WsClient(`${wsUrl()}/api/connector/tunnel`, { autoPong: false });
+  await new Promise<void>(res => {
+    stuck.on('open', () => stuck.send(JSON.stringify({ type: 'hello', token: TOKEN, agent: 'test · connector v3' })));
+    stuck.on('message', raw => { if (JSON.parse(String(raw)).type === 'welcome') res(); });
+  });
+  let stuckClosed: number | null = null;
+  stuck.on('close', code => { stuckClosed = code; });
+  await new Promise(res => setTimeout(res, 5500));   // past the "heard from just now" window
+  const r = await secondCopy();
+  assert.equal(r.welcomed, true, 'the new copy takes over');
+  await new Promise(res => setTimeout(res, 500));
+  assert.equal(stuckClosed, 4000);
+  r.ws.close();
+});
