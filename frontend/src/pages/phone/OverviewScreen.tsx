@@ -12,7 +12,8 @@ import { fmtMoney } from '../../lib/money';
 import { fmtDate, todayISO, localMonthKey, monthKey } from '../../lib/date';
 import { monthRentDue } from '../../lib/rentDue';
 import { rentByDueDate, ordinalDay, pctOf } from '../../lib/rentCollected';
-import { countdown, KIND } from '../../components/UrgentNotices';
+import { noticeLabel, noticeLine } from '../../lib/noticeWords';
+import NoticeSheet from '../../components/notices/NoticeSheet';
 import AskSollux from '../../components/AskSollux';
 import { useDataRefresh } from '../../lib/dataChanged';
 
@@ -30,6 +31,8 @@ export default function OverviewScreen() {
   const [leases, setLeases] = useState<Lease[]>([]);
   const [payments, setPayments] = useState<RentPayment[]>([]);
   const [askOpen, setAskOpen] = useState(false);
+  // A notice opened on its own page: what it says, its PDF, its account (or putting it on one).
+  const [openNotice, setOpenNotice] = useState<ServiceNotice | null>(null);
 
   const load = useCallback(() => Promise.all([
     getDashboardSummary().then(s => { setSummary(s); markLoad('shown'); }).catch(() => {}),
@@ -63,7 +66,7 @@ export default function OverviewScreen() {
   const greeting = `${hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'}${user?.firstName ? `, ${user.firstName}` : ''}`;
 
   async function resolve(n: ServiceNotice) {
-    if (!confirm(`Mark the ${(KIND[n.kind] ?? 'notice').toLowerCase()} from ${n.provider ?? 'this provider'} as resolved?`)) return;
+    if (!confirm(`Mark the ${noticeLabel(n).toLowerCase()} from ${n.provider ?? 'this provider'} as resolved?`)) return;
     await resolveServiceNotice(n.id);
     setNotices(ns => ns.filter(x => x.id !== n.id));
   }
@@ -73,15 +76,15 @@ export default function OverviewScreen() {
       right={<BarButton label="Ask Sollux" onClick={() => setAskOpen(true)}><Sparkle /></BarButton>}>
 
       {notices.length > 0 && (
-        <Section header={<span className="ios-red">Needs attention</span>} footer="Swipe left on a notice once it is paid.">
+        <Section header={<span className="ios-red">Needs attention</span>} footer="Tap a notice for what it says and its account. Swipe left once it is paid.">
           {notices.map(n => {
-            const c = countdown(n);
+            const c = noticeLine(n);
             return (
               <Row key={n.id}
-                to={n.utilityAccountId && n.propertyId ? `/properties/${n.propertyId}/utilities/${n.utilityAccountId}` : '/import'}
-                icon={{ bg: 'var(--ios-red)', glyph: <span style={{ fontWeight: 700 }}>!</span> }}
+                onClick={() => setOpenNotice(n)}
+                icon={{ bg: n.fromYou ? 'var(--ios-orange)' : 'var(--ios-red)', glyph: <span style={{ fontWeight: 700 }}>!</span> }}
                 title={n.provider ?? 'Provider'}
-                subtitle={<><span className="ios-red">{KIND[n.kind] ?? 'Notice'}</span>{' · '}<span className={c.urgent ? 'ios-red' : undefined}>{c.text}</span></>}
+                subtitle={<><span className={n.fromYou ? 'ios-tint' : 'ios-red'}>{n.fromYou ? `Sender read as your own ${n.fromYou.why === 'owner' ? 'name' : 'company'} — check it` : noticeLabel(n)}</span>{' · '}<span className={c.urgent ? 'ios-red' : undefined}>{c.text}</span></>}
                 value={n.amountDemanded != null ? <span className="strong">{fmtMoney(n.amountDemanded)}</span> : undefined}
                 swipe={[{ label: 'Resolved', color: 'var(--ios-green)', onClick: () => void resolve(n) }]}
               />
@@ -173,6 +176,7 @@ export default function OverviewScreen() {
       <Sheet open={askOpen} onClose={() => setAskOpen(false)} title="Ask Sollux" left={null} right={{ label: 'Done', onClick: () => setAskOpen(false) }}>
         <AskSollux />
       </Sheet>
+      <NoticeSheet notice={openNotice} onClose={() => setOpenNotice(null)} onChanged={() => void load()} />
     </Screen>
   );
 }

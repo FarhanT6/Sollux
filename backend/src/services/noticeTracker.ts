@@ -13,6 +13,7 @@
  */
 import { db } from '../config/db';
 import { downPaymentDue } from '../lib/planDownPayment';
+import { ownSender, TENANT_NOTICE, noticeAccountKind } from '../lib/noticeFacts';
 import type { ExtractedBillData } from './pdfImportService';
 import { emailConfigured, smsConfigured, sendAlertEmail, sendAlertSMS } from './notificationService';
 
@@ -32,11 +33,30 @@ export function noticeKind(ex: ExtractedBillData, subject = ''): NoticeKind {
 
 const isReinstatement = (ex: ExtractedBillData) => (ex.alerts ?? []).some(a => /^Reinstated/i.test(a));
 
+/** The sender read is the owner: their company, a property's address as a company, the payee, their name (lib/noticeFacts.ts). */
+async function isOwnSender(userId: string, provider: string | null | undefined): Promise<boolean> {
+  if (!provider) return false;
+  const [me, props] = await Promise.all([
+    db.user.findUnique({ where: { id: userId }, select: { fullName: true, rentPayableToJson: true } }),
+    db.property.findMany({ where: { userId }, select: { id: true, address: true, nickname: true, ownerEntity: true } }),
+  ]);
+  return !!ownSender(provider, {
+    fullName: me?.fullName ?? null, payableTo: (me?.rentPayableToJson as { name?: string } | null)?.name ?? null,
+    properties: props.map(p => ({ id: p.id, label: p.nickname || p.address, address: p.address, ownerEntity: p.ownerEntity })),
+  });
+}
+
 /**
  * Saves the notice (or updates the same one read again) and alerts the owner
  * when it is new. A reinstatement notice closes the open cancellation instead.
  */
 export async function recordNotice(userId: string, utilityAccountId: string | null, ex: ExtractedBillData, opts: { subject?: string; pdfS3Key?: string | null; source?: string; quiet?: boolean } = {}) {
+  // A landlord's notice to a tenant (a 3-day notice to pay rent or quit) is the owner's own paper: never a notice
+  // to them (one read from an upload or an email it was attached to showed as "Past due · Shut-off today").
+  if (TENANT_NOTICE.test(`${ex.providerName ?? ''} ${(ex.alerts ?? []).join(' ')} ${opts.subject ?? ''}`)) return null;
+  // The sender read is the owner's own name or company (the addressee read as the sender): kept for them to look
+  // at and put on the right account, without an alert in their name.
+  if (!utilityAccountId && !opts.quiet && await isOwnSender(userId, ex.providerName)) opts = { ...opts, quiet: true };
   if (isReinstatement(ex)) {
     if (utilityAccountId) {
       await db.serviceNotice.updateMany({
@@ -134,25 +154,30 @@ export async function resolveIfPaid(noticeId: string): Promise<boolean> {
 async function describe(noticeId: string) {
   const n = await db.serviceNotice.findUnique({ where: { id: noticeId } });
   if (!n) return null;
-  const acct = n.utilityAccountId ? await db.utilityAccount.findUnique({ where: { id: n.utilityAccountId }, select: { providerName: true, propertyId: true, property: { select: { address: true, nickname: true } } } }) : null;
+  const acct = n.utilityAccountId ? await db.utilityAccount.findUnique({ where: { id: n.utilityAccountId }, select: { providerName: true, propertyId: true, category: true, serviceLabel: true, loan: { select: { loanType: true } }, property: { select: { address: true, nickname: true } } } }) : null;
   const who = acct?.providerName ?? n.provider ?? 'A provider';
   const where = acct ? (acct.property.nickname || acct.property.address) : n.accountLast4 ? `account ending ${n.accountLast4}` : 'an account not yet matched';
-  const what = n.kind === 'DISCONNECTION' ? 'disconnection' : n.kind === 'CANCELLATION' ? 'cancellation' : 'past-due notice';
+  // Said the way its kind of debt works: a loan or a card is missed, not shut off (lib/noticeFacts.ts).
+  const kind = noticeAccountKind(acct ? { category: acct.category, providerName: acct.providerName, serviceLabel: acct.serviceLabel, loanType: acct.loan?.loanType ?? null } : null);
+  const debt = ['MORTGAGE', 'STUDENT_LOAN', 'LOAN', 'CREDIT_CARD', 'HOA', 'TAXES'].includes(kind);
+  const what = ({ MORTGAGE: 'missed mortgage payment', STUDENT_LOAN: 'missed student loan payment', LOAN: 'missed loan payment', CREDIT_CARD: 'missed card payment', HOA: 'past-due HOA dues', TAXES: 'delinquent property tax' } as Record<string, string>)[kind]
+    ?? (n.kind === 'DISCONNECTION' ? 'disconnection' : n.kind === 'CANCELLATION' ? 'cancellation' : 'past-due notice');
   const days = n.cutoffDate ? Math.ceil((n.cutoffDate.getTime() - Date.now()) / DAY) : null;
   const when = n.cutoffDate ? (days! < 0 ? `was ${fmt(n.cutoffDate)} (${-days!} day${days === -1 ? '' : 's'} ago)` : days === 0 ? 'is today' : `${fmt(n.cutoffDate)} (${days} day${days === 1 ? '' : 's'})`) : 'date not stated';
-  const path = acct ? `/properties/${acct.propertyId}/utilities/${n.utilityAccountId}` : '/import';
-  return { n, who, where, what, when, days, path, propertyId: acct?.propertyId ?? null };
+  // Not on an account yet: the Overview, where the notice opens to what it says and can be put on its account.
+  const path = acct ? `/properties/${acct.propertyId}/utilities/${n.utilityAccountId}` : '/';
+  return { n, who, where, what, when, days, path, debt, propertyId: acct?.propertyId ?? null };
 }
 
 /** In Sollux, by email and by text — unless the owner turned shut-off alerts off. */
 async function alertOwner(noticeId: string, reason: 'new' | 'reminder') {
   const d = await describe(noticeId);
   if (!d) return;
-  const { n, who, where, what, when, path } = d;
-  const headline = `${who} ${where}: ${what} ${when}`;
+  const { n, who, where, what, when, path, debt } = d;
+  const headline = `${who} ${where}: ${what}${n.cutoffDate ? ` ${when}` : ''}`;
   const lines = [
     n.amountDemanded != null ? `Amount to pay: ${money(Number(n.amountDemanded))}` : '',
-    n.cutoffDate ? `${n.kind === 'CANCELLATION' ? 'Coverage ends' : 'Service cut-off'}: ${when}` : '',
+    n.cutoffDate ? `${n.kind === 'CANCELLATION' ? 'Coverage ends' : debt ? 'Pay by' : 'Service cut-off'}: ${when}` : '',
     n.summary ?? '',
     reason === 'reminder' ? 'Sollux will remind you daily until it is paid or marked resolved.' : '',
   ].filter(Boolean);

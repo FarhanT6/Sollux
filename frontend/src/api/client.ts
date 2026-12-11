@@ -1767,7 +1767,19 @@ export interface ServiceNotice {
   resolvedAt: string | null; resolvedReason: string | null;
   /** A payment arrangement made since the notice whose down payment is still due (routes/serviceNotices.ts). */
   arrangement?: { madeOn: string; downPayment: { amount: number; due: string } | null } | null;
+  /** The kind of debt it is about, to say it that way (lib/noticeWords.ts). */
+  accountKind?: 'MORTGAGE' | 'STUDENT_LOAN' | 'LOAN' | 'CREDIT_CARD' | 'HOA' | 'INSURANCE' | 'TAXES' | 'UTILITY';
+  /** The day the account first went past due, from its bills. */
+  pastDueSince?: string | null;
+  /** The sender read is the owner's own name or company: the addressee read as the sender, or their own paper. */
+  fromYou?: { name: string; why: 'entity' | 'address' | 'payable-to' | 'owner'; propertyId: string | null; property: string | null } | null;
+  hasPdf?: boolean;
+  /** Where it was read: an email, an upload, Drive, a portal. */
+  source?: string | null;
 }
+export const serviceNoticePdfUrl = (id: string) => api.get<{ url: string }>(`/service-notices/${id}/pdf`).then(r => r.data.url);
+/** Put an unmatched notice on its account. */
+export const matchServiceNotice = (id: string, utilityAccountId: string) => api.patch(`/service-notices/${id}`, { utilityAccountId });
 export const getServiceNotices = (status: 'OPEN' | 'RESOLVED' | 'ALL' = 'OPEN') =>
   api.get<ServiceNotice[]>('/service-notices', { params: { status } }).then(r => r.data);
 export const resolveServiceNotice = (id: string, reason?: string) => api.post(`/service-notices/${id}/resolve`, { reason });

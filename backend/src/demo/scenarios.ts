@@ -19,6 +19,7 @@ import { settleAutopay } from '../services/autopay';
 import { propertyFacts, cleanResearch, checkValue, checkImproved } from '../services/propertyReport';
 import { encrypt } from '../crypto/encrypt';
 import { logTaxPayment } from '../services/taxPayments';
+import { recordNotice } from '../services/noticeTracker';
 
 const DAY = 86_400_000;
 const D = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d, 12));
@@ -996,6 +997,29 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
         `The owner paid this year’s 1st installment on two Imperial County parcels in one ${money(total)} e-check on the county’s site. Log a tax payment put each part on its parcel: both installments read paid with the amount and confirmation, each parcel lists it under Payments to the county (Undo takes the whole payment back), and Costs counts it in the month paid. The dialog lists every installment and unpaid year still owed, by parcel, and can read the county’s receipt to tick them by parcel number.`,
         `Money → Taxes → Log a tax payment; ${P.imperial.nickname} → Tax`);
     }
+  }
+
+  // ── 37. Notices said the way their debt works, and one whose sender is the owner ───────────────────
+  // A mortgage servicer's past-due notice read "Past due · no cut-off date stated", as if it were a water bill;
+  // and a notice whose sender was read as the owner's own company (the addressee) opened the Add page with
+  // nothing about it. Now the first is a missed mortgage payment with how late it is and what comes next, and
+  // the second opens to what it says, its PDF, and Put it on an account.
+  {
+    const m = await db.utilityAccount.create({ data: { propertyId: P.elcentro.id, providerName: 'Harborline Mortgage Servicing (demo)', providerSlug: 'gmail-fallback', category: 'LOAN', accountNumber: '****6620', billingCadence: 'MONTHLY', serviceLabel: 'Mortgage' } });
+    for (const [k, carried] of [[-75, 0], [-45, 0], [-15, 1424]] as [number, number][]) {
+      const issued = addDays(TODAY, k);
+      await db.statement.create({ data: { utilityAccountId: m.id, statementDate: issued, dueDate: addDays(issued, 16), amountDue: 712, pastDueCarried: carried, balance: 712 + carried, sourceType: 'MANUAL', rawDataJson: { source: 'pdf_import', demo: true } as Prisma.InputJsonValue } });
+      c.bump('statements');
+    }
+    const blank = { accountNumber: null, dueDate: null, amountDue: null } as const;
+    await recordNotice(userId, m.id, { ...blank, providerName: m.providerName, statementDate: ymd(addDays(TODAY, -6)), previousBalance: 1424, alerts: ['Your mortgage account is past due. Please pay $1,424.00 to bring it current.'] } as any, { source: 'email', quiet: true });
+    // The owner's own company read as the sender of a power company's notice addressed to it.
+    const key = `${userId}/notices/demo-disconnection-notice.pdf`;
+    const pdf = await c.writePdf(key, 'Final notice before disconnection (demo)', [['To:', `${P.storefront.address} LLC`], ['Service address:', `${P.storefront.address}, ${P.storefront.city}`], ['Amount past due:', money(412.5)], ['Disconnect on or after:', ymd(addDays(TODAY, 2))]], 'Sent by the power company to the account holder, a company named for the building.');
+    await recordNotice(userId, null, { ...blank, providerName: `${P.storefront.address} LLC`, statementDate: ymd(addDays(TODAY, -3)), penaltyDate: ymd(addDays(TODAY, 2)), previousBalance: 412.5, alerts: ['Final notice: electric service will be disconnected unless the past-due balance is paid'] } as any, { source: 'upload', pdfS3Key: pdf ?? key });
+    scn('notices-by-kind', 'Notices said the way their debt works',
+      `Harborline Mortgage Servicing's notice reads "Missed mortgage payment · N days late · foreclosure can't start until it is over 120 days late" — not "Past due · no cut-off date stated". A notice whose sender was read as "${P.storefront.address} LLC" (the building's own company, the addressee) says so, opens to what it says and the notice itself, and Put it on an account files it on the right one; nothing was alerted in the owner's name.`,
+      'Overview → Needs attention (tap a notice)');
   }
 
   return out;

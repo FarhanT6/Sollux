@@ -420,7 +420,11 @@ router.post('/confirm', async (req: Request, res: Response) => {
         // the account's newest statement instead.
         if (ex.documentKind === 'past_due_notice') {
           // Tracked on its own until paid, attached to a bill or not.
-          await recordNotice(userId, utilityAccountId, ex, { source: 'upload' }).catch(err => console.warn('[Import] notice not recorded:', err instanceof Error ? err.message : err));
+          // The notice itself is kept, so it opens to what it says.
+          const noticeKey = item.fileData && !ex.fromEmailBody
+            ? await uploadDocument(`${userId}/notices/${Date.now()}_${sanitizeFilename(item.filename)}`, Buffer.from(item.fileData, 'base64')).catch(() => null)
+            : null;
+          await recordNotice(userId, utilityAccountId, ex, { source: 'upload', pdfS3Key: noticeKey }).catch(err => console.warn('[Import] notice not recorded:', err instanceof Error ? err.message : err));
           const attached = await applyPastDueNotice(utilityAccountId, ex);
           if (attached) {
             notices++;
