@@ -37,6 +37,8 @@ interface ScrapeJobData {
   followUp?: boolean;
   /** The same login's accounts this run is for (the rest were checked already): all of them when unset. */
   only?: string[];
+  /** How many times an app update already stopped this run and it started again (handOffActiveJobs). */
+  resumes?: number;
 }
 
 // Normalise account number for matching (strip dashes/spaces/case)
@@ -852,19 +854,41 @@ guardWorker('ScrapeWorker', worker);
 
 export default worker;
 
+/** Fetches running in this worker right now (the shutdown waits for them). */
+export const runningCount = () => running.size;
+
+/** Stop taking new fetches; the ones running go on (a deploy lets them finish first). */
+export async function stopTakingJobs(): Promise<void> {
+  await worker.pause(true).catch(() => {});
+}
+
+/** A run an update stops more than once is not started a third time: each start signs in again, and the site sends a new code. */
+export const MAX_RESUMES = 1;
+
 /**
- * Render stops the worker for every deploy: a SIGTERM, then a kill 30 seconds
- * later — too soon for a portal fetch to finish. Stop taking jobs, put each
- * running fetch back at the front of the queue (same sync job, so its row
- * says what happened and carries on), and let the new worker start it again.
+ * Render stops the worker for every deploy: a SIGTERM, then a kill when the service's shutdown delay is up.
+ * The shutdown first lets running fetches finish (workers/index.ts); whatever is still running at the end is
+ * put back at the front of the queue (same sync job, so its row says what happened and carries on) for the
+ * next worker to start again — once. A run stopped a second time ends with the reason: each start signs in
+ * again and makes the site send a new verification code (three deploys during one Nelnet sign-in sent four).
  */
 export async function handOffActiveJobs(): Promise<number> {
   await worker.pause(true).catch(() => {});
   let n = 0;
   for (const [id, data] of running) {
-    await scrapeQueue.add('scrape', { ...data }, { jobId: `resume-${data.cardId ? `card-${data.cardId}` : data.utilityAccountId}-${Date.now()}`, lifo: true, removeOnComplete: { count: 100 }, removeOnFail: { count: 50 } }).catch(() => {});
-    if (data.cardId) await db.cardLogin.update({ where: { cardId: data.cardId }, data: { progress: 'Paused for an app update — starts again in a minute' } }).catch(() => {});
-    if (data.syncJobId) await db.syncJob.update({ where: { id: data.syncJobId }, data: { progress: 'Paused for an app update — starts again in a minute' } }).catch(() => {});
+    const resumes = (data.resumes ?? 0) + 1;
+    if (resumes > MAX_RESUMES) {
+      const why = 'Stopped: Sollux was updated twice while this fetch ran, and starting it a third time would sign in again and make the site send yet another code. Press Fetch again.';
+      if (data.syncJobId) await db.syncJob.update({ where: { id: data.syncJobId }, data: { status: 'FAILED', completedAt: new Date(), error: why, progress: null } }).catch(() => {});
+      if (data.utilityAccountId) await db.utilityAccount.update({ where: { id: data.utilityAccountId }, data: { lastSyncStatus: 'FAILED', lastSyncError: why, mfaPrompt: null, mfaRequestedAt: null } }).catch(() => {});
+      if (data.cardId) await db.cardLogin.update({ where: { cardId: data.cardId }, data: { progress: null } }).catch(() => {});
+      console.log(`[ScrapeWorker] Job ${id} (${data.utilityAccountId}) stopped by a second update: not started again`);
+      continue;
+    }
+    await scrapeQueue.add('scrape', { ...data, resumes }, { jobId: `resume-${data.cardId ? `card-${data.cardId}` : data.utilityAccountId}-${Date.now()}`, lifo: true, removeOnComplete: { count: 100 }, removeOnFail: { count: 50 } }).catch(() => {});
+    const note = 'Paused for an app update — starts again in a minute (signing in again may send a new code)';
+    if (data.cardId) await db.cardLogin.update({ where: { cardId: data.cardId }, data: { progress: note } }).catch(() => {});
+    if (data.syncJobId) await db.syncJob.update({ where: { id: data.syncJobId }, data: { progress: note } }).catch(() => {});
     console.log(`[ScrapeWorker] Handing job ${id} (${data.utilityAccountId}) back to the queue for the next worker`);
     n++;
   }

@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { startHeartbeat } from './heartbeat';
 import { runAutopay } from '../services/rentCollection';
 import '../config/playwrightPath';
-import { handOffActiveJobs, sameLogin } from './scrapeWorker';
+import { handOffActiveJobs, sameLogin, stopTakingJobs, runningCount } from './scrapeWorker';
 import './insightWorker';
 // The Gmail and Drive-import workers run inside the API (index.ts). Here they
 // only doubled up and cost ~50MB of the worker's 512MB, which Chrome needs.
@@ -19,16 +19,26 @@ import { assessLateFees } from '../services/rentCharges';
 
 console.log('🔧 Sollux Workers started');
 
-// A deploy or restart: hand running fetches to the next worker instead of
-// letting Render kill them mid-sign-in (scrapeWorker.handOffActiveJobs).
+// A deploy or restart: stop taking fetches, let the running ones finish while the service's shutdown delay
+// allows (WORKER_SHUTDOWN_GRACE_MS — set with Render's maxShutdownDelaySeconds in render.yaml; without it the
+// kill comes at 30 s), then hand what is still running to the next worker (scrapeWorker.handOffActiveJobs).
+// Handing off at once restarted a fetch mid-sign-in with every deploy, and each restart made the site send a
+// new verification code.
 let stopping = false;
+const SHUTDOWN_GRACE_MS = Math.max(0, Number(process.env.WORKER_SHUTDOWN_GRACE_MS ?? 0) || 0);
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => {
     if (stopping) return;
     stopping = true;
-    console.log(`[Workers] ${signal}: handing running jobs to the next worker`);
-    void handOffActiveJobs().then(n => console.log(`[Workers] ${n} job(s) handed off`)).finally(() => process.exit(0));
-    setTimeout(() => process.exit(0), 20_000).unref();
+    console.log(`[Workers] ${signal}: no new fetches; ${runningCount()} running${SHUTDOWN_GRACE_MS ? `, given up to ${Math.round(SHUTDOWN_GRACE_MS / 1000)} s to finish` : ''}`);
+    void (async () => {
+      await stopTakingJobs();
+      const until = Date.now() + SHUTDOWN_GRACE_MS;
+      while (runningCount() > 0 && Date.now() < until) await new Promise(r => setTimeout(r, 2000));
+      const n = await handOffActiveJobs();
+      console.log(`[Workers] ${n} job(s) handed off`);
+    })().finally(() => process.exit(0));
+    setTimeout(() => process.exit(0), SHUTDOWN_GRACE_MS + 20_000).unref();
   });
 }
 // Inside the API process (RUN_WORKERS_IN_API) the heartbeat says so.
