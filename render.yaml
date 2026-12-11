@@ -21,5 +21,10 @@ services:
     rootDir: backend
     buildCommand: npm install --include=dev && npm run build && npx prisma generate
     startCommand: node dist/workers/index.js
+    # A deploy waits for running fetches (up to 5 minutes) instead of killing them after 30 seconds:
+    # a fetch restarted mid-sign-in makes the site send another verification code (workers/index.ts).
+    maxShutdownDelaySeconds: 300
     envVars:
       - fromGroup: sollux-env
+      - key: WORKER_SHUTDOWN_GRACE_MS
+        value: "240000"
