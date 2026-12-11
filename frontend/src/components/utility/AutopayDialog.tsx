@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { getBankAccounts, setUtilityAutopay, type AutopayLine } from '../../api/client';
+import { getBankAccounts, setUtilityAutopay, type AutopayLine, type AutopaySkip } from '../../api/client';
 import type { BankAccount } from '../../types';
 import { describeApiError } from '../../lib/apiError';
 import { fmtMoney } from '../../lib/money';
@@ -10,7 +10,10 @@ const day = (v: string | null | undefined) => (v ? String(v).slice(0, 10) : null
 /**
  * The account is on the provider's autopay (services/autopay.ts): each bill due from the one chosen is
  * recorded paid on the day autopay takes it — on the due date or a few days before — from the account
- * it draws on, so the bills stop reading overdue. What it records now is shown before saving.
+ * it draws on, so the bills stop reading overdue. What it records now is shown before saving, and each
+ * bill from the start it leaves says why: one the provider's next bill still carries as past due was not
+ * taken (it stays owed); one the owner marked unpaid or whose record they deleted can be recorded with
+ * "Autopay paid it".
  */
 export default function AutopayDialog({ account, statements, defaultSince, onClose, onSaved }: {
   account: { id: string; providerName: string; autopay?: boolean; autopayBankAccountId?: string | null; autopayDaysBefore?: number | null; autopaySince?: string | null };
@@ -27,6 +30,9 @@ export default function AutopayDialog({ account, statements, defaultSince, onClo
   const [daysBefore, setDaysBefore] = useState<number>(account.autopayDaysBefore ?? 0);
   const [since, setSince] = useState<string>(day(account.autopaySince) ?? defaultSince ?? todayISO());
   const [preview, setPreview] = useState<AutopayLine[] | null>(null);
+  const [skipped, setSkipped] = useState<AutopaySkip[]>([]);
+  // Bills the owner says autopay did pay, past their own mark or deletion.
+  const [force, setForce] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
 
@@ -52,16 +58,16 @@ export default function AutopayDialog({ account, statements, defaultSince, onClo
     if (!on) { setPreview([]); return; }
     let live = true;
     setPreview(null);
-    setUtilityAutopay(account.id, { autopay: true, bankAccountId: bankId || null, daysBefore, since, preview: true })
-      .then(r => { if (live) setPreview(r.recorded); })
-      .catch(() => { if (live) setPreview([]); });
+    setUtilityAutopay(account.id, { autopay: true, bankAccountId: bankId || null, daysBefore, since, preview: true, force })
+      .then(r => { if (live) { setPreview(r.recorded); setSkipped(r.skipped ?? []); } })
+      .catch(() => { if (live) { setPreview([]); setSkipped([]); } });
     return () => { live = false; };
-  }, [account.id, on, bankId, daysBefore, since]);
+  }, [account.id, on, bankId, daysBefore, since, force]);
 
   async function save() {
     setSaving(true); setErr('');
     try {
-      const r = await setUtilityAutopay(account.id, { autopay: on, bankAccountId: bankId || null, daysBefore, since });
+      const r = await setUtilityAutopay(account.id, { autopay: on, bankAccountId: bankId || null, daysBefore, since, force });
       onSaved(r.recorded, on);
     } catch (e) { setErr(describeApiError(e, 'Could not save autopay.')); setSaving(false); }
   }
@@ -69,6 +75,19 @@ export default function AutopayDialog({ account, statements, defaultSince, onClo
   const bank = banks.find(b => b.id === bankId);
   const from = bank ? ` from ${bank.name}${bank.last4 ? ` ··${bank.last4}` : ''}` : '';
   const total = (preview ?? []).reduce((t, l) => t + l.amount, 0);
+  const billOf = (id: string) => statements.find(s => s.id === id);
+  const billName = (id: string, due: string) => { const s = billOf(id); return s ? `The ${billMonthLabel(s)} bill` : `The bill due ${fmtDate(due, 'MMM d, yyyy')}`; };
+  const why = (k: AutopaySkip): string => {
+    switch (k.reason) {
+      case 'carried': return `${account.providerName}'s bill of ${fmtDate(k.carriedBy!.statementDate, 'MMM d')} still carries it as past due (${fmtMoney(k.carriedBy!.pastDue)}), so autopay did not take it — it stays owed until a payment is logged.`;
+      case 'marked-unpaid': return 'You marked it unpaid.';
+      case 'marked-paid': return 'You marked it paid.';
+      case 'removed': return 'You deleted the payment autopay recorded for it.';
+      default: return 'Payments already logged pay it.';
+    }
+  };
+  // The ones worth reading: not those already paid.
+  const notes = skipped.filter(k => k.reason !== 'covered' && k.reason !== 'marked-paid');
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
@@ -113,7 +132,7 @@ export default function AutopayDialog({ account, statements, defaultSince, onClo
 
               <div className="rounded-lg p-3" style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.06)' }}>
                 {preview == null ? <p className="text-xs text-gray-500">Working out what autopay has paid…</p>
-                  : preview.length === 0 ? <p className="text-xs text-gray-400">Nothing to record now: each bill from here is recorded paid on its autopay day{from}.</p>
+                  : preview.length === 0 ? <p className="text-xs text-gray-400">{notes.length ? 'Nothing to record now.' : <>Nothing to record now: each bill from here is recorded paid on its autopay day{from}.</>}</p>
                   : <>
                       <p className="text-xs text-gray-300 mb-1.5">Recorded as paid by autopay{from} — {fmtMoney(total)} on {preview.length} bill{preview.length === 1 ? '' : 's'}:</p>
                       <ul className="space-y-0.5">
@@ -126,6 +145,24 @@ export default function AutopayDialog({ account, statements, defaultSince, onClo
                       </ul>
                       <p className="text-xs text-gray-600 mt-1.5">If one of these did not go through, delete its payment afterwards — it will not be recorded again.</p>
                     </>}
+                {preview != null && notes.length > 0 && (
+                  <div className="mt-3 pt-2.5 space-y-2" style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+                    <p className="text-xs text-gray-300">Not recorded:</p>
+                    {notes.map(k => (
+                      <div key={k.statementId} className="text-xs">
+                        <div className="flex justify-between gap-3">
+                          <span className="text-gray-200">{billName(k.statementId, k.dueDate)} · due {fmtDate(k.dueDate, 'MMM d')}</span>
+                          <span className="tabular-nums text-gray-300">{fmtMoney(k.amount)}</span>
+                        </div>
+                        <p className={k.reason === 'carried' ? 'text-amber-300/90' : 'text-gray-500'}>{why(k)}</p>
+                        {(k.reason === 'marked-unpaid' || k.reason === 'removed') && (
+                          <button onClick={() => setForce(f => [...f, k.statementId])} className="text-amber-400 hover:text-amber-300 mt-0.5">Autopay paid it — record it</button>
+                        )}
+                      </div>
+                    ))}
+                    {notes.some(k => k.reason === 'carried') && <p className="text-xs text-gray-600">Paid another way? Log the payment on the bill. If autopay only started with a later bill, these were never autopay&rsquo;s.</p>}
+                  </div>
+                )}
               </div>
             </>
           )}

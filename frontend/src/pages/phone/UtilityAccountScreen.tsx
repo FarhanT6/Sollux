@@ -47,6 +47,9 @@ export interface UtilityAccountView {
   reload: () => Promise<unknown>;
   sync: () => void;
   syncing: boolean;
+  /** The fetch under way, or how the one just followed ended (lib/useSyncRun.ts). */
+  syncLine?: { text: string; tone: 'busy' | 'good' | 'bad' | 'muted' } | null;
+  cancelSync?: () => void;
   setCadence: (v: string) => void;
   toggleActive: () => void;
   remove: () => void;
@@ -122,7 +125,12 @@ export default function UtilityAccountScreen(v: UtilityAccountView) {
         <button className="ios-btn gray" style={{ marginTop: 14, width: '100%' }} onClick={v.openWebsite}>
           {v.siteLabel ? `Pay on ${v.siteLabel}` : 'Find the provider\'s website'}
         </button>
-        {account.lastSyncStatus === 'FAILED' && account.lastSyncError && !v.syncing && (
+        {v.syncLine ? (
+          <div className={`ios-hero-sub ${v.syncLine.tone === 'bad' ? 'ios-red' : v.syncLine.tone === 'good' ? 'ios-green' : v.syncLine.tone === 'busy' ? 'ios-tint' : ''}`} style={{ marginTop: 6 }}>
+            {v.syncLine.text}
+            {v.syncing && v.cancelSync && <> · <button onClick={v.cancelSync} className="ios-tint" style={{ textDecoration: 'underline' }}>Cancel</button></>}
+          </div>
+        ) : account.lastSyncStatus === 'FAILED' && account.lastSyncError && !v.syncing && (
           <div className="ios-hero-sub ios-red" style={{ marginTop: 6 }}>Last sync failed: {account.lastSyncError}</div>
         )}
       </div>
@@ -253,7 +261,7 @@ export default function UtilityAccountScreen(v: UtilityAccountView) {
         right={{ label: 'Done', onClick: () => setActions(false) }}>
         <Section>
           <Row icon={categoryIcon(account.category)} title="Sync now" subtitle={account.lastSyncedAt ? `Last synced ${fmtDate(account.lastSyncedAt, 'MMM d, h:mm a')}` : undefined}
-            value={v.syncing ? 'Syncing…' : undefined} onClick={() => { setActions(false); v.sync(); }} chevron={false} />
+            value={v.syncing ? 'Fetching…' : undefined} onClick={() => { setActions(false); if (!v.syncing) v.sync(); }} chevron={false} />
           <Row title="Bills every" chevron={false} value={
             <select className="ios-inline-select" aria-label="Billing cadence" value={account.billingCadence ?? 'MONTHLY'} onChange={e => v.setCadence(e.target.value)}>
               {Object.entries(CADENCE_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}

@@ -24,7 +24,7 @@ import { resolveAccountNotices } from './noticeTracker';
 import { settleCarriedFees } from './carriedFees';
 import { dropStatementTwins } from './statementPaymentTwins';
 
-import { autopayPlan, autopayMarker, AUTOPAY_MARKED as MARKED, type AutopayLine } from '../lib/autopay';
+import { autopayReview, autopayMarker, AUTOPAY_MARKED as MARKED, type AutopayLine, type AutopaySkip } from '../lib/autopay';
 
 const DAY = 86_400_000;
 const removedKey = (accountId: string) => `autopay-removed:${accountId}`;
@@ -47,14 +47,21 @@ export async function rememberAutopayRemoved(accountId: string, notes: string | 
 
 /**
  * Record autopay's payments on one account (or, with `dryRun`, only say what would be recorded). Gives
- * the payments recorded, and drops records the real payment has since been logged for.
+ * the payments recorded, and drops records the real payment has since been logged for. `force`: bills
+ * the owner says autopay did pay although they marked them unpaid or deleted the record — the mark and
+ * the deletion are set aside for them (a bill the provider's next bill carries stays: log the payment).
  */
-export async function settleAutopay(utilityAccountId: string, opts: { today?: Date; dryRun?: boolean; override?: { since: Date; daysBefore: number } } = {}): Promise<AutopayLine[]> {
+export async function settleAutopay(utilityAccountId: string, opts: { today?: Date; dryRun?: boolean; override?: { since: Date; daysBefore: number }; force?: string[] } = {}): Promise<AutopayLine[]> {
+  return (await reviewAutopay(utilityAccountId, opts)).lines;
+}
+
+/** settleAutopay, with the bills from the start it leaves and why (shown in Autopay…). */
+export async function reviewAutopay(utilityAccountId: string, opts: { today?: Date; dryRun?: boolean; override?: { since: Date; daysBefore: number }; force?: string[] } = {}): Promise<{ lines: AutopayLine[]; skipped: AutopaySkip[] }> {
   const a = await db.utilityAccount.findUnique({
     where: { id: utilityAccountId },
     select: { id: true, autopay: true, autopaySince: true, autopayDaysBefore: true, autopayBankAccountId: true, escrowLoanId: true, isActive: true },
   });
-  if (!a || a.escrowLoanId || (!opts.override && (!a.autopay || !a.isActive))) return [];
+  if (!a || a.escrowLoanId || (!opts.override && (!a.autopay || !a.isActive))) return { lines: [], skipped: [] };
   const today = opts.today ?? new Date();
   const since = opts.override?.since ?? a.autopaySince ?? today;
   const daysBefore = opts.override?.daysBefore ?? a.autopayDaysBefore;
@@ -62,7 +69,7 @@ export async function settleAutopay(utilityAccountId: string, opts: { today?: Da
   const [bills, payments, removed] = await Promise.all([
     db.statement.findMany({
       where: { utilityAccountId, dueDate: { gte: floor } },
-      select: { id: true, statementDate: true, dueDate: true, amountDue: true, trueUpDeferred: true, paidOverride: true, isDownPayment: true },
+      select: { id: true, statementDate: true, dueDate: true, amountDue: true, trueUpDeferred: true, paidOverride: true, isDownPayment: true, pastDueCarried: true },
     }),
     db.payment.findMany({
       where: { utilityAccountId, paymentDate: { gte: new Date(floor.getTime() - 60 * DAY) } },
@@ -71,6 +78,17 @@ export async function settleAutopay(utilityAccountId: string, opts: { today?: Da
     removedFor(utilityAccountId),
   ]);
   const pays = payments.map(p => ({ ...p, amount: Number(p.amount) }));
+  // The owner says these were paid by autopay after all: their own mark and deletion step aside.
+  const force = new Set((opts.force ?? []).filter(id => bills.some(b => b.id === id)));
+  if (force.size) {
+    for (const id of force) removed.delete(id);
+    for (const b of bills) if (force.has(b.id) && b.paidOverride === 'UNPAID') b.paidOverride = null;
+    if (!opts.dryRun) {
+      await db.statement.updateMany({ where: { id: { in: [...force] }, utilityAccountId, paidOverride: 'UNPAID' }, data: { paidOverride: null } });
+      const kept = [...(await removedFor(utilityAccountId))].filter(id => !force.has(id));
+      await db.appSetting.upsert({ where: { key: removedKey(utilityAccountId) }, create: { key: removedKey(utilityAccountId), value: JSON.stringify(kept) }, update: { value: JSON.stringify(kept) } });
+    }
+  }
 
   if (!opts.dryRun) {
     // The real payment logged as well: the record steps aside for it.
@@ -90,18 +108,19 @@ export async function settleAutopay(utilityAccountId: string, opts: { today?: Da
       await syncStatementPaid(rec.statementId);
       dropped++;
     }
-    if (dropped) { removed.clear(); for (const id of await removedFor(utilityAccountId)) removed.add(id); }
+    if (dropped) { removed.clear(); for (const id of await removedFor(utilityAccountId)) if (!force.has(id)) removed.add(id); }
   }
 
   const live = opts.dryRun ? pays : await db.payment.findMany({
     where: { utilityAccountId, paymentDate: { gte: new Date(floor.getTime() - 60 * DAY) } },
     select: { statementId: true, amount: true, paymentDate: true, status: true, notes: true },
   }).then(r => r.map(p => ({ ...p, amount: Number(p.amount) })));
-  const plan = autopayPlan({
-    bills: bills.map(b => ({ ...b, amountDue: b.amountDue == null ? null : Number(b.amountDue), trueUpDeferred: b.trueUpDeferred == null ? null : Number(b.trueUpDeferred) })),
+  const review = autopayReview({
+    bills: bills.map(b => ({ ...b, amountDue: b.amountDue == null ? null : Number(b.amountDue), trueUpDeferred: b.trueUpDeferred == null ? null : Number(b.trueUpDeferred), pastDueCarried: b.pastDueCarried == null ? null : Number(b.pastDueCarried) })),
     payments: live, since, daysBefore, today, removed,
   });
-  if (opts.dryRun || !plan.length) return plan;
+  const plan = review.lines;
+  if (opts.dryRun || !plan.length) return review;
 
   for (const line of plan) {
     const p = await db.payment.create({
@@ -118,7 +137,7 @@ export async function settleAutopay(utilityAccountId: string, opts: { today?: Da
   await resolveAccountNotices(utilityAccountId).catch(() => {});
   await settleCarriedFees(utilityAccountId).catch(() => null);
   await dropStatementTwins(utilityAccountId).catch(() => {});
-  return plan;
+  return review;
 }
 
 /** Every account on autopay, on the hour. */

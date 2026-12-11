@@ -13,7 +13,8 @@ import { scrapeQueue } from '../workers/queues';
 import { syncLoanFromComponents } from '../services/loanComponents';
 import { markEscrowedStatements, unmarkEscrowedStatements } from '../services/escrow';
 import { dropStatementTwins } from '../services/statementPaymentTwins';
-import { settleAutopay } from '../services/autopay';
+import { settleAutopay, reviewAutopay } from '../services/autopay';
+import { syncRunStatus, CUT_OFF_MS } from '../lib/syncRun';
 import { laddersFor } from '../services/fetchLadder';
 import { latestOutcomes } from '../services/fetchOutcomes';
 
@@ -511,17 +512,42 @@ router.post('/:id/sync', async (req, res, next) => {
       return res.json({ message: 'No credentials set up' });
     }
 
-    const job = await scrapeQueue.add('scrape', { utilityAccountId: account.id, manual: true }, {
+    // One run at a time: a press while one is going follows that one (a second would fight it over the login).
+    const going = await db.syncJob.findFirst({
+      where: { utilityAccountId: account.id, status: 'PENDING', createdAt: { gte: new Date(Date.now() - CUT_OFF_MS) } },
+      orderBy: { createdAt: 'desc' }, select: { id: true },
+    });
+    if (going) return res.json({ jobId: going.id, syncJobId: going.id, already: true, message: 'A fetch is already running for this account.' });
+    // The run exists from the moment Sync is pressed, so the page shows "queued" at once and follows it to the
+    // end — it used to look for the account's own status two seconds later, find the last run's, and stop.
+    const run = await db.syncJob.create({ data: { utilityAccountId: account.id, status: 'PENDING', progress: 'Queued — waiting for the background worker' } });
+    const job = await scrapeQueue.add('scrape', { utilityAccountId: account.id, manual: true, syncJobId: run.id }, {
       // Someone is waiting on this one: the front of the queue, not behind scheduled work.
       lifo: true,
       attempts: 3,
       backoff: { type: 'exponential', delay: 120000 },
     });
 
-    res.json({ jobId: job.id, message: 'Sync queued' });
+    res.json({ jobId: job.id, syncJobId: run.id, message: 'Sync queued' });
   } catch (err) {
     next(err);
   }
+});
+
+// GET /api/utilities/:id/sync-status — where the account's latest fetch stands (lib/syncRun.ts), and a
+// code the site is waiting for: light enough to poll every couple of seconds while Sync runs.
+router.get('/:id/sync-status', async (req, res, next) => {
+  try {
+    const a = await db.utilityAccount.findFirst({
+      where: { id: req.params.id, property: { userId: req.dbUserId! } },
+      select: { id: true, lastSyncStatus: true, lastSyncError: true, lastSyncedAt: true, mfaPrompt: true, mfaRequestedAt: true },
+    });
+    if (!a) return res.status(404).json({ error: 'Not found' });
+    // A run under way wins over a newer press still waiting behind it.
+    const running = await db.syncJob.findFirst({ where: { utilityAccountId: a.id, status: 'PENDING', startedAt: { not: null, gte: new Date(Date.now() - CUT_OFF_MS) } }, orderBy: { startedAt: 'desc' } });
+    const last = running ?? await db.syncJob.findFirst({ where: { utilityAccountId: a.id }, orderBy: { createdAt: 'desc' } });
+    res.json({ run: last ? syncRunStatus(last) : null, lastSyncStatus: a.lastSyncStatus, lastSyncError: a.lastSyncError, lastSyncedAt: a.lastSyncedAt, mfaPrompt: a.mfaPrompt, mfaRequestedAt: a.mfaRequestedAt });
+  } catch (err) { next(err); }
 });
 
 // POST /api/utilities/:id/cancel-fetch — stop a fetch that is queued or running.
@@ -785,6 +811,8 @@ const AutopaySchema = z.object({
   daysBefore: z.number().int().min(0).max(10).optional(),
   since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   preview: z.boolean().optional(),
+  /** Bills the owner says autopay paid although they marked them unpaid or deleted the record. */
+  force: z.array(z.string()).max(60).optional(),
 });
 router.put('/:id/autopay', async (req, res, next) => {
   try {
@@ -799,8 +827,8 @@ router.put('/:id/autopay', async (req, res, next) => {
     const since = body.since ? new Date(`${body.since}T00:00:00Z`) : existing.autopaySince ?? new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
     const daysBefore = body.daysBefore ?? 0;
     if (body.preview) {
-      const lines = body.autopay ? await settleAutopay(existing.id, { dryRun: true, override: { since, daysBefore } }) : [];
-      return res.json({ recorded: lines });
+      const r = body.autopay ? await reviewAutopay(existing.id, { dryRun: true, override: { since, daysBefore }, force: body.force }) : { lines: [], skipped: [] };
+      return res.json({ recorded: r.lines, skipped: r.skipped });
     }
     await db.utilityAccount.update({
       where: { id: existing.id },
@@ -809,8 +837,8 @@ router.put('/:id/autopay', async (req, res, next) => {
         // Off: what autopay recorded stays — those bills were paid.
         : { autopay: false },
     });
-    const recorded = body.autopay ? await settleAutopay(existing.id) : [];
-    res.json({ recorded });
+    const r = body.autopay ? await reviewAutopay(existing.id, { force: body.force }) : { lines: [], skipped: [] };
+    res.json({ recorded: r.lines, skipped: r.skipped });
   } catch (err) { next(err); }
 });
 

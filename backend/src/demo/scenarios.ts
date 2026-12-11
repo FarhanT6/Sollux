@@ -223,6 +223,25 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       `Personal → T-Mobile (Family plan) → More… → Autopay…; Bills → the Autopay tag; Ask Sollux "plan my payments"`);
   }
 
+  // ── 2f. Autopay turned on after the bills it was meant to pay ───────────────────────────────────
+  // The owner turned autopay on from two bills back, but the carrier's newest bill still carries both as past
+  // due: autopay did not take them. Sollux leaves them owed and Autopay… says why for each, instead of
+  // "Nothing to record now" with no word on the bills it skipped.
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.storefront.id, providerName: 'Coastline Wireless Business (demo)', providerSlug: 'gmail-fallback', category: 'PHONE', accountNumber: '****7310', billingCadence: 'MONTHLY' } });
+    const made: { id: string; dueDate: Date | null }[] = [];
+    for (const [k, amountDue, carried] of [[-66, 194.4, 0], [-36, 171.4, 194.4], [-6, 171.6, 365.8]] as [number, number, number][]) {
+      const issued = addDays(TODAY, k);
+      made.push(await db.statement.create({ data: { utilityAccountId: a.id, statementDate: issued, dueDate: addDays(issued, 18), amountDue, pastDueCarried: carried, balance: amountDue + carried, sourceType: 'MANUAL', rawDataJson: { source: 'pdf_import', demo: true } as Prisma.InputJsonValue } }));
+      c.bump('statements');
+    }
+    await db.utilityAccount.update({ where: { id: a.id }, data: { autopay: true, autopaySince: made[0].dueDate, autopayBankAccountId: B.operating.id } });
+    await settleAutopay(a.id, { today: TODAY });
+    scn('autopay-carried', 'Autopay turned on after the bills it was meant to pay',
+      'Coastline Wireless was put on autopay from two bills back, but its newest bill still carries both as $365.80 past due — the carrier did not take them. Sollux leaves them owed, and Autopay… lists each under "Not recorded" with why (the bill that still carries it); a bill the owner had marked unpaid or whose autopay payment they deleted has "Autopay paid it — record it".',
+      `${P.storefront.nickname} → Coastline Wireless Business → More… → Autopay…`);
+  }
+
   // ── 2f. A water portal whose statement PDF is behind Pay Bill ──────────────────────────────────
   // WaterSmart's View Bill shows only the amount; the agent saved that page as the statement. Known now to
   // give PDFs behind Pay Bill (lib/portalRoutes.ts), the page is a stand-in the next fetch replaces.
