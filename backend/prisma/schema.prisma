@@ -80,6 +80,7 @@ model User {
   outgoingTransactions    OutgoingTransaction[]
   pendingOutflows         PendingOutflow[]
   propertyTaxPayments     PropertyTaxPayment[]
+  financedItems           FinancedItem[]
 
   @@map("users")
 }
@@ -321,6 +322,8 @@ model UtilityAccount {
   insights             AIInsight[]
   paymentPlan          PaymentPlan?
   loan                 Loan?
+  /// Things financed through this account and paid on its bills (a phone on an installment plan).
+  financedItems        FinancedItem[]
   insurancePolicy      InsurancePolicy?
   outgoingTransactions OutgoingTransaction[]
   fetchOutcomes        FetchOutcome[]
@@ -1816,6 +1819,36 @@ model TaxDefault {
 
   @@unique([propertyId, taxYear])
   @@map("tax_defaults")
+}
+
+/// Something financed through a bill account and paid off on its bills: a phone or device on the carrier's
+/// equipment installment plan (T-Mobile's EIPs), equipment on a utility bill. The bill already holds the
+/// monthly payment, so costs never count it again; this says what is left, how many payments, and when it is
+/// paid off. `paymentsMade` and `remaining` were true on `asOf`; each month since is one more payment.
+model FinancedItem {
+  id               String         @id @default(cuid())
+  userId           String
+  user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  utilityAccountId String
+  utilityAccount   UtilityAccount @relation(fields: [utilityAccountId], references: [id], onDelete: Cascade)
+  label            String
+  /// The phone line it is on, last 4 only.
+  lineLast4        String?
+  monthly          Decimal        @db.Decimal(12, 2)
+  /// What it cost in all, when known.
+  totalAmount      Decimal?       @db.Decimal(12, 2)
+  paymentsMade     Int
+  paymentsTotal    Int
+  remaining        Decimal?       @db.Decimal(12, 2)
+  asOf             DateTime
+  /// Paid off early (or ended): no more payments counted.
+  paidOffAt        DateTime?
+  notes            String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([utilityAccountId])
+  @@map("financed_items")
 }
 
 /// Money paid to the county toward a parcel's property tax: an installment of

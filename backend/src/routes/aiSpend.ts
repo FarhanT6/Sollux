@@ -39,6 +39,8 @@ const FEATURES: Record<string, string> = {
   'bill-read': 'Reading a bill PDF',
   'bill-read-image': 'Reading a bill photo',
   'deposit-read': 'Reading a bank deposit (checks)',
+  'tax-receipt-read': 'Reading a property tax receipt',
+  'financed-read': 'Reading a device installment page',
   'bill-transcribe-scan': 'Transcribing a scanned bill',
   'portal-agent': 'Fetching statements from portals',
   'lease-extract': 'Reading a lease',

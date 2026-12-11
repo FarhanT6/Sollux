@@ -193,6 +193,9 @@ html[data-theme="light"] .recharts-default-tooltip {
 
 /* Price-change charts: the light theme's accent (terracotta) as the mark, on white cards. */
 html[data-theme="light"] .price-chart { --pc-mark: #b8674a; --pc-surface: #ffffff; }
+/* Financed on this bill: the paid-off share of each item (components/utility/FinancedOnBill.tsx). */
+html[data-theme="light"] .financed-track { background: rgba(0, 0, 0, 0.08); }
+html[data-theme="light"] .financed-bar { background: #b8674a; }
 
 /* Scrollbars that match the paper. */
 html[data-theme="light"] ::-webkit-scrollbar-thumb { background: #d9d2cb; border-radius: 8px; }

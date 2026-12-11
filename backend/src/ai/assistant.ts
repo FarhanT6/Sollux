@@ -137,8 +137,15 @@ export async function runReadTool(userId: string, name: string, input: any, toda
         },
       });
       if (!a) return { error: 'No such account' };
+      // What is financed on the bill (a phone on an installment plan), where each stands today (lib/financed.ts).
+      const { financedNow } = await import('../lib/financed');
+      const today = new Date().toISOString().slice(0, 10);
+      const financed = (await db.financedItem.findMany({ where: { utilityAccountId: a.id, userId } })).map(f => ({
+        label: f.label, lineLast4: f.lineLast4, monthly: Number(f.monthly), paymentsTotal: f.paymentsTotal, totalAmount: f.totalAmount == null ? null : Number(f.totalAmount),
+        now: financedNow({ monthly: Number(f.monthly), paymentsMade: f.paymentsMade, paymentsTotal: f.paymentsTotal, remaining: f.remaining == null ? null : Number(f.remaining), totalAmount: null, asOf: f.asOf.toISOString().slice(0, 10), paidOffAt: f.paidOffAt ? f.paidOffAt.toISOString().slice(0, 10) : null }, today),
+      }));
       // Only the last four of the account number, as everywhere else.
-      return { ...a, accountNumber: a.accountNumber ? `…${String(a.accountNumber).replace(/\D/g, '').slice(-4)}` : null };
+      return { ...a, accountNumber: a.accountNumber ? `…${String(a.accountNumber).replace(/\D/g, '').slice(-4)}` : null, financedOnBill: financed };
     }
     case 'payments': {
       const where: any = { utilityAccount: { property: { userId } } };
