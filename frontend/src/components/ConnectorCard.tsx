@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { getConnectorDevices, createConnectorDevice, removeConnectorDevice, apiOrigin, type ConnectorDevice } from '../api/client';
+import { getConnector, createConnectorDevice, removeConnectorDevice, apiOrigin, type ConnectorDevice, type ConnectorHistory } from '../api/client';
 import { fmtMoment } from '../lib/date';
 import { toast } from '../lib/toast';
 
@@ -8,7 +8,7 @@ import { toast } from '../lib/toast';
  * runs a Chrome on the owner's computer, and portal fetches go through it from
  * their home internet — sites that turn away cloud servers let it in.
  */
-/** The connector version the server expects (frontend/public/sollux-connector.mjs VERSION). */
+/** The oldest connector that works as it should (frontend/public/sollux-connector.mjs VERSION is 4; v4 only says more about drops). */
 const CONNECTOR_VERSION = 3;
 
 export default function ConnectorCard() {
@@ -16,8 +16,10 @@ export default function ConnectorCard() {
   const [name, setName] = useState('My computer');
   const [made, setMade] = useState<{ name: string; token: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [history, setHistory] = useState<ConnectorHistory | null>(null);
+  const [showDrops, setShowDrops] = useState(false);
 
-  const load = () => getConnectorDevices().then(setDevices).catch(() => setDevices([]));
+  const load = () => getConnector().then(r => { setDevices(r.devices); setHistory(r.history); }).catch(() => setDevices([]));
   useEffect(() => { void load(); }, []);
   // While a new code waits to be used, watch for the computer to come online.
   useEffect(() => {
@@ -72,6 +74,8 @@ export default function ConnectorCard() {
         </div>
       )}
 
+      {history && (history.dropsLastDay > 0 || history.secondCopyAt) && <ConnectionDrops history={history} open={showDrops} toggle={() => setShowDrops(v => !v)} />}
+
       {made ? (
         <div className="mt-4 rounded-lg border border-white/10 p-3 space-y-2 text-xs text-gray-300">
           <p className="text-gray-100">Connect “{made.name}”:</p>
@@ -90,6 +94,44 @@ export default function ConnectorCard() {
           <input className="input-dark text-xs flex-1" value={name} onChange={e => setName(e.target.value)} placeholder="Name for this computer" maxLength={60} />
           <button className="btn btn-primary text-xs whitespace-nowrap" disabled={busy} onClick={() => void create()}>{busy ? 'Creating…' : 'Connect a computer'}</button>
         </div>
+      )}
+    </div>
+  );
+}
+
+const upFor = (sec: number) => (sec < 90 ? `${sec} s` : sec < 5400 ? `${Math.round(sec / 60)} min` : `${Math.round(sec / 3600)} h`);
+
+/**
+ * Each time the computer was cut off from Sollux, why, and when Sollux's server started: a connector that
+ * keeps dropping (every fetch dying as it began) had nothing on screen to say why.
+ */
+function ConnectionDrops({ history, open, toggle }: { history: ConnectorHistory; open: boolean; toggle: () => void }) {
+  const secondCopy = !!history.secondCopyAt && Date.now() - new Date(history.secondCopyAt).getTime() < 3600_000;
+  const flapping = history.dropsLastHour >= 3 || secondCopy;
+  return (
+    <div className="mt-3 text-xs">
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <span className={flapping ? 'text-amber-400' : 'text-gray-500'}>
+          {secondCopy ? `A second copy of the connector tried to connect at ${fmtMoment(history.secondCopyAt)}`
+            : flapping
+            ? `Dropped ${history.dropsLastHour} times in the last hour${history.medianUpSec != null ? `, each after about ${upFor(history.medianUpSec)}` : ''}`
+            : history.dropsLastDay > 0 ? `Dropped ${history.dropsLastDay} time${history.dropsLastDay === 1 ? '' : 's'} in the last day`
+            : `A second copy of the connector tried to connect at ${fmtMoment(history.secondCopyAt)}`}
+        </span>
+        <button className="text-gray-400 hover:text-gray-200 underline" onClick={toggle}>{open ? 'Hide' : 'Why'}</button>
+      </div>
+      {flapping && history.likely && <p className="text-gray-300 mt-1">{history.likely}</p>}
+      {open && (
+        <ul className="mt-2 space-y-0.5 text-gray-400">
+          {history.recent.map((e, i) => (
+            <li key={i}>
+              <span className="text-gray-500">{fmtMoment(e.at)}</span>{' · '}
+              {e.kind === 'start' ? <span className="text-gray-300">Sollux's server started</span>
+                : e.code === 4409 ? <>A second copy tried to connect as {e.device} and was turned away</>
+                : <>{e.device} dropped after {upFor(e.upForSec)}: {e.why}</>}
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

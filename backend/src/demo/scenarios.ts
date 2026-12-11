@@ -822,6 +822,20 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'Taxes; Settings → AI usage → Connector');
   }
 
+  // ── 29b. A connector that keeps being cut off ──────────────────────────────────────────────────
+  // Each drop is kept with why and how long it lasted (services/connectorLog.ts); six cut after about
+  // 40 seconds with no goodbye point to something closing the connection on a timer. Staged as of loading.
+  {
+    await db.connectorDevice.create({ data: { userId, name: 'Office iMac', tokenHash: `demo-${userId}-imac-${Math.random().toString(36).slice(2)}`, lastSeenAt: null, agent: 'macOS 15.2 · Chrome 131 · connector v4' } });
+    const now = Date.now();
+    const drops = [44, 37, 31, 22, 15, 6].map((min, i) => ({ at: new Date(now - min * 60_000).toISOString(), device: 'Office iMac', code: 1006, why: 'cut off with no goodbye', upForSec: [41, 39, 44, 40, 38, 42][i] }));
+    const value = JSON.stringify(drops);
+    await db.appSetting.upsert({ where: { key: `connector-log:${userId}` }, create: { key: `connector-log:${userId}`, value }, update: { value } });
+    scn('connector-drops', 'A connector that keeps dropping',
+      'The office iMac’s connection was cut six times in the last hour, each after about 40 seconds with no goodbye. Fetch from your computer says so and what it points to (something closing the connection on a timer: a VPN, a firewall, the network), and Why lists each drop. A fetch whose connection drops as it begins waits for the computer to reconnect instead of failing.',
+      'Settings → AI usage → Fetch from your computer');
+  }
+
   // ── 30. Loans: a variable rate, parts, an extension ─────────────────────────────────────────────
   {
     for (const [at, rate] of [[D(y - 2, 0, 1), 8.5], [D(y - 1, 8, 19), 8.0], [D(y - 1, 10, 8), 7.75], [D(y - 1, 11, 19), 7.5], [D(y, 8, 18), 7.25]] as const) await db.indexRate.create({ data: { userId, indexName: 'PRIME', rate, effectiveDate: at } });

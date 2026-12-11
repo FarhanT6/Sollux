@@ -23,6 +23,8 @@ import type { Duplex } from 'stream';
 import * as crypto from 'crypto';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import { db } from '../config/db';
+import { dropWhy } from '../lib/connectorLog';
+import { logDrop } from './connectorLog';
 
 export const hashToken = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
 export const newDeviceToken = () => `sxc_${crypto.randomBytes(24).toString('base64url')}`;
@@ -63,7 +65,12 @@ export async function connectorFor(userId: string): Promise<{ wsUrl: string; nam
   return { wsUrl: `${d.relayUrl}/api/connector/cdp/${session}.${sign(session)}`, name: d.name };
 }
 
-interface Helper { ws: WebSocket; deviceId: string; userId: string; /** When the helper last said anything (a ping, Chrome's traffic). */ heard: number }
+interface Helper {
+  ws: WebSocket; deviceId: string; userId: string; name: string; agent?: string;
+  /** When the helper last said anything (a ping, Chrome's traffic). */ heard: number;
+  /** When it connected, for how long each connection lasted (services/connectorLog.ts). */ since: number;
+  /** Sollux cut it off itself: nothing heard for SILENT_MS, or a fetch found it silent for STALE_MS. */ cut?: 'silent' | 'stale';
+}
 interface Session { id: string; worker: WebSocket; helper: Helper; queue: string[]; open: boolean; /** Waiting for Chrome's first answer since the worker asked. */ awaiting?: NodeJS.Timeout | null; answered?: boolean }
 
 /** The connector version this API expects; an older helper is shown as out of date. */
@@ -71,12 +78,19 @@ export const CONNECTOR_VERSION = 3;
 
 // Why each owner's last browser session ended, for the fetch's error message:
 // a "stopped answering" with no reason could not be told apart from a computer asleep.
-const drops = new Map<string, { at: number; why: string }>();
-const dropped = (userId: string, why: string) => { drops.set(userId, { at: Date.now(), why }); console.log(`[Connector] ${why}`); };
+// `agent`: what the connector that dropped reported (its version), so the fetch's error names that copy's
+// version, not some other device's on the account.
+const drops = new Map<string, { at: number; why: string; agent?: string }>();
+const dropped = (userId: string, why: string, agent?: string) => { drops.set(userId, { at: Date.now(), why, agent }); console.log(`[Connector] ${why}`); };
 /** Why the owner's last session ended, if it was in the last ten minutes. */
 export function lastDrop(userId: string): string | null {
   const d = drops.get(userId);
   return d && Date.now() - d.at < 10 * 60_000 ? d.why : null;
+}
+/** What the connector whose session ended last reported (OS, Chrome, its version), if it was in the last ten minutes. */
+export function lastDropAgent(userId: string): string | null {
+  const d = drops.get(userId);
+  return d && Date.now() - d.at < 10 * 60_000 ? d.agent ?? null : null;
 }
 
 // The helpers connected to this process, by owner (the newest wins), and the open browser sessions.
@@ -122,6 +136,33 @@ export function closeTunnelsForRestart(): void {
   for (const h of helpers.values()) h.ws.close(1012, 'Sollux is restarting for an update');
 }
 
+/**
+ * Whether a connected helper still answers: heard from in the last few seconds, else a ping answered within
+ * `ms` (any message or pong). A half-open connection (the computer slept, its network changed) cannot answer.
+ */
+function answers(h: Helper, ms = 4000): Promise<boolean> {
+  if (h.ws.readyState !== WebSocket.OPEN) return Promise.resolve(false);
+  if (Date.now() - h.heard < 5000) return Promise.resolve(true);
+  const before = h.heard;
+  try { h.ws.ping(); } catch { return Promise.resolve(false); }
+  const started = Date.now();
+  return new Promise(resolve => {
+    const t = setInterval(() => {
+      if (h.heard > before) { clearInterval(t); resolve(true); }
+      else if (Date.now() - started > ms || h.ws.readyState !== WebSocket.OPEN) { clearInterval(t); resolve(false); }
+    }, 200);
+  });
+}
+
+// A second copy turned away is kept on record once every ten minutes, not on each of its retries.
+const secondCopyNoted = new Map<string, number>();
+function noteSecondCopy(userId: string, device: string): void {
+  console.log('[Connector] a second copy of the connector was turned away: another copy is connected and answering');
+  if (Date.now() - (secondCopyNoted.get(userId) ?? 0) < 10 * 60_000) return;
+  secondCopyNoted.set(userId, Date.now());
+  void logDrop(userId, { at: new Date().toISOString(), device, code: 4409, why: dropWhy(4409, null, false), upForSec: 0 });
+}
+
 /** Disconnect a device that was removed in Settings. */
 export function disconnectDevice(deviceId: string): void {
   for (const h of helpers.values()) if (h.deviceId === deviceId) h.ws.close(4401, 'removed');
@@ -148,14 +189,27 @@ function onHelper(ws: WebSocket, req: IncomingMessage): void {
       const device = await db.connectorDevice.findUnique({ where: { tokenHash: hashToken(m.token) } }).catch(() => null);
       clearTimeout(hello);
       if (!device) { send(ws, { type: 'denied', message: 'This connection code is not valid any more — create a new one in Sollux (Settings → AI usage → Fetch from your computer).' }); return void ws.close(4401, 'denied'); }
-      helper = { ws, deviceId: device.id, userId: device.userId, heard: Date.now() };
-      helpers.get(device.userId)?.ws.close(4000, 'replaced');
+      // Another copy of the connector already connected for this account and still answering keeps the
+      // connection; this one is turned away. Before, the newest always won: an older copy (it does not stop when
+      // replaced) and a newer one pushed each other off every few seconds, and every fetch died as the other took
+      // over (a credit union's: "the connector program disconnected (code 4000)"). One that no longer answers (a computer
+      // that slept, a network that changed) is replaced as before.
+      const current = helpers.get(device.userId);
+      if (current && current.ws !== ws && await answers(current)) {
+        noteSecondCopy(device.userId, device.name);
+        send(ws, { type: 'taken', message: `Another copy of the Sollux connector is already connected for this account as "${current.name}" (on this computer or another one), so this one stopped. Only one can run at a time: close the other copy — another Terminal window, or the other computer — and run this again if you want this one.` });
+        return void ws.close(4409, 'another copy is connected');
+      }
+      if (ws.readyState !== WebSocket.OPEN) return;
+      helper = { ws, deviceId: device.id, userId: device.userId, name: device.name, agent: typeof m.agent === 'string' ? m.agent.slice(0, 120) : undefined, heard: Date.now(), since: Date.now() };
+      current?.ws.close(4000, 'replaced');
       helpers.set(device.userId, helper);
       // Online only while the computer answers: a silent one is cut off (and shown offline by the close below).
       const touch = () => {
         if (!helper) return;
         if (Date.now() - helper.heard > SILENT_MS) {
-          dropped(helper.userId, 'the computer stopped answering (asleep, closed or offline)');
+          dropped(helper.userId, 'the computer stopped answering (asleep, closed or offline)', helper.agent);
+          helper.cut = 'silent';
           return void ws.terminate();
         }
         try { ws.ping(); } catch { /* closing */ }
@@ -185,9 +239,12 @@ function onHelper(ws: WebSocket, req: IncomingMessage): void {
     if (beat) clearInterval(beat);
     if (!helper) return;
     const why = String(reason ?? '').slice(0, 80);
+    // On record, so a connector that keeps dropping says why (Settings → AI usage, the audit report).
+    void logDrop(helper.userId, { at: new Date().toISOString(), device: helper.name, code, why: dropWhy(code, helper.cut ?? null, restarting), upForSec: Math.round((Date.now() - helper.since) / 1000) });
     if (!restarting) dropped(helper.userId, code === 1006
       ? 'the connector program on the computer stopped or lost its internet connection (no goodbye)'
-      : `the connector program disconnected (code ${code}${why ? `, ${why}` : ''})`);
+      : code === 4000 ? 'it had stopped answering and a new connection from the connector took its place'
+      : `the connector program disconnected (code ${code}${why ? `, ${why}` : ''})`, helper.agent);
     if (helpers.get(helper.userId) === helper) {
       helpers.delete(helper.userId);
       // Offline at once, not 90 seconds from now: the next fetch uses the
@@ -217,7 +274,8 @@ function onWorker(ws: WebSocket, userId: string, id: string): void {
   if (!helper) return void ws.close(4404, 'connector offline');
   // Not heard from in two pings: asleep or gone. Say so now rather than leave the worker waiting 30 seconds.
   if (Date.now() - helper.heard > STALE_MS) {
-    dropped(userId, 'the computer stopped answering (asleep, closed or offline)');
+    dropped(userId, 'the computer stopped answering (asleep, closed or offline)', helper.agent);
+    helper.cut = 'stale';
     helper.ws.terminate();
     return void ws.close(4404, 'the computer is not answering');
   }

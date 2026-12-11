@@ -32,7 +32,8 @@ import billingRouter from './routes/billing';
 import aiSpendRouter from './routes/aiSpend';
 import householdRouter from './routes/household';
 import connectorRouter from './routes/connector';
-import { attachConnector, verifySession, takeFiles, closeTunnelsForRestart, lastDrop } from './services/connector';
+import { attachConnector, verifySession, takeFiles, closeTunnelsForRestart, lastDrop, lastDropAgent } from './services/connector';
+import { noteApiStart } from './services/connectorLog';
 import portalRouter from './routes/portal';
 import rentCollectionRouter from './routes/rentCollection';
 import maintenanceRouter from './routes/maintenance';
@@ -232,7 +233,7 @@ app.use('/api/public/audit-requests', publicAuditRouter);
 app.get('/api/connector/files/:session', (req, res) => {
   const id = verifySession(req.params.session);
   if (!id) return res.status(401).json({ error: 'Not a valid session' });
-  res.json({ files: takeFiles(id).map(f => ({ name: f.name, data: f.data.toString('base64') })), drop: lastDrop(id.split('.')[0]) });
+  res.json({ files: takeFiles(id).map(f => ({ name: f.name, data: f.data.toString('base64') })), drop: lastDrop(id.split('.')[0]), dropAgent: lastDropAgent(id.split('.')[0]) });
 });
 
 // ─── Protected routes ─────────────────────────────────────
@@ -321,6 +322,8 @@ app.use(errorHandler);
 
 const server = app.listen(PORT, () => {
   console.log(`🌅 Sollux API running on http://localhost:${PORT}`);
+  // On record, so a computer's dropped connection that came with a restart (a crash, out of memory) is told apart.
+  if (process.env.NODE_ENV !== 'test') void noteApiStart();
   // Once: lease files stored with a data-URL label decoded into them are restored (services/repairUploads.ts).
   if (process.env.NODE_ENV !== 'test') setTimeout(() => { void repairLeaseUploadsOnce().catch(err => console.warn('[RepairUploads]', err instanceof Error ? err.message : err)); }, 60_000).unref();
 });

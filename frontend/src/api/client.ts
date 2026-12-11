@@ -1952,7 +1952,14 @@ export const addPortalRepairNote = (id: string, body: string) => api.post(`/port
 
 // ─── The Sollux connector: portal fetches through a Chrome on the owner's computer ──
 export interface ConnectorDevice { id: string; name: string; createdAt: string; lastSeenAt: string | null; agent: string | null; online: boolean }
-export const getConnectorDevices = () => api.get<{ devices: ConnectorDevice[] }>('/connector').then(r => r.data.devices);
+/** Each time a computer was cut off from Sollux and why, beside Sollux's server starts (backend lib/connectorLog.ts). */
+export interface ConnectorHistory {
+  dropsLastHour: number; dropsLastDay: number; restartsLastHour: number; medianUpSec: number | null; likely: string | null;
+  /** A second copy of the connector turned away in the last day (the one connected kept its connection). */
+  secondCopyAt: string | null;
+  recent: ({ kind: 'drop'; at: string; device: string; why: string; code: number; upForSec: number } | { kind: 'start'; at: string })[];
+}
+export const getConnector = () => api.get<{ devices: ConnectorDevice[]; history: ConnectorHistory | null }>('/connector').then(r => r.data);
 export const createConnectorDevice = (name: string) => api.post<{ id: string; name: string; token: string }>('/connector', { name }).then(r => r.data);
 export const removeConnectorDevice = (id: string) => api.delete(`/connector/${id}`).then(r => r.data);
 /** The API's own address (no /api), which the connector on the owner's computer dials. */

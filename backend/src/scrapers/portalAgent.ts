@@ -77,6 +77,8 @@ const TURNED_AWAY = /access denied|invalid request|unable to process your reques
 // lock the login: SDG&E was sent twelve sign-ins in five minutes.
 const turnedAway = new Map<string, number>();
 const TURNED_AWAY_MS = 6 * 3600_000;
+/** Playwright's words when the browser went away under it (the owner's computer dropped, or Sollux's browser closed). */
+const BROWSER_GONE = /has been closed|Target closed|browser has disconnected|Connection closed/i;
 const clock = (t: number) => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' });
 
 export interface PortalRun {
@@ -787,6 +789,22 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
     const r = await fetch(filesUrlFor(liveWs ?? connector.wsUrl)).then(x => x.json() as Promise<{ files?: { data: string }[] }>);
     return (r.files ?? []).map(f => Buffer.from(f.data, 'base64'));
   };
+  // What the server saw end the session, and whether the computer runs an old connector.
+  const dropNote = async (): Promise<string> => {
+    let note = '';
+    let agent: string | null = null;
+    try {
+      const r = await fetch(filesUrlFor(liveWs ?? connector!.wsUrl)).then(x => x.json() as Promise<{ drop?: string | null; dropAgent?: string | null }>);
+      if (r.drop) note += ` What happened: ${r.drop}.`;
+      agent = r.dropAgent ?? null;
+    } catch { /* the server is unreachable too */ }
+    // The copy that dropped, else the device seen last. A drop blanks lastSeenAt, and Postgres puts blanks first
+    // when sorting newest first: an old device on the account said "an older version" of the one that ran.
+    if (!agent) agent = (await db.connectorDevice.findFirst({ where: { userId }, orderBy: { lastSeenAt: { sort: 'desc', nulls: 'last' } }, select: { agent: true } }).catch(() => null))?.agent ?? null;
+    const v = Number(agent?.match(/connector v(\d+)/)?.[1] ?? 0);
+    if (agent && v < CONNECTOR_VERSION) note += ' The connector on that computer is an older version that can stop on an error and not reconnect: download it again from Settings → AI usage → Fetch from your computer, and run the new one.';
+    return note;
+  };
   // Why the owner's computer was not used although it is connected, for the status and the error.
   let connectorProblem = '';
   // The browser's memory from the last good run, put back. In a login's own window, only one saved
@@ -811,9 +829,11 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
     await restoreSaved(c);
     return c;
   };
+  // The computer's connection dropped as the run began and did not come back (firstPage): Sollux's own browser from here.
+  let skipComputer = false;
   const prepare = async (http1 = false) => {
     let c: BrowserContext | null = null;
-    if (connector && !http1) {
+    if (connector && !http1 && !skipComputer) {
       try {
         say(`Connecting to ${connector.name}`);
         // A computer that stops answering must not hold the fetch: 45 seconds, then Sollux's own browser.
@@ -852,11 +872,47 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
     return c;
   };
   let ctx = await prepare();
+  /**
+   * The run's first tab. On the owner's computer: a tab of its own, closed afterwards; the window stays.
+   * The connection to the computer can drop the moment the run attaches: Cox's fetch failed there with
+   * Playwright's "browserContext.newPage: Target page, context or browser has been closed", before any
+   * other step and outside the wait that rides out a drop later in the run (reopen). Wait for the
+   * computer to reconnect for up to 90 seconds, as later; not back, Sollux's own browser, saying why.
+   */
+  const firstPage = async (): Promise<Page> => {
+    if (!remote) return ctx.pages()[0] ?? ctx.newPage();
+    try { return await ctx.newPage(); }
+    catch (err) { if (!BROWSER_GONE.test(err instanceof Error ? err.message : String(err))) throw err; }
+    say(`Lost the connection to ${connector!.name} as the fetch began — waiting for it to reconnect`);
+    const why = await dropNote();
+    for (const until = Date.now() + 90_000; Date.now() < until;) {
+      if (opts.cancelled && await opts.cancelled().catch(() => false)) throw new Error('Cancelled by you.');
+      await new Promise(r => setTimeout(r, 3000));
+      const c = await connectorFor(userId);
+      if (!c) continue;
+      const b = await chromium.connectOverCDP(c.wsUrl, { timeout: 15_000 }).catch(() => null);
+      if (!b) continue;
+      try {
+        const next = ownWindow ? await ownContext(b)
+          : b.contexts()[0] ?? await b.newContext({ acceptDownloads: true, viewport: { width: 1366, height: 900 }, locale: 'en-US' });
+        const p = await next.newPage();
+        remote = b; liveWs = c.wsUrl; ctx = next;
+        say(`${connector!.name} is back — carrying on`);
+        return p;
+      } catch { await b.close().catch(() => {}); }
+    }
+    connectorProblem = `${connector!.name} lost its connection to Sollux as the fetch began and was not back within 90 seconds, so this ran in Sollux's own browser.${why}`;
+    console.warn('[PortalAgent] connector dropped at the start, using the cloud one:', connectorProblem);
+    await (remote as Browser | null)?.close().catch(() => {});
+    remote = null; liveWs = null; skipComputer = true;
+    ctx = await prepare();
+    where = "Sollux's browser (your computer's connection dropped)";
+    return ctx.pages()[0] ?? ctx.newPage();
+  };
+  let page = await firstPage();
   // Sollux's own browser closing under the run (out of memory): nothing more can be done in it.
   let ctxClosed = false;
   ctx.on('close', () => { ctxClosed = true; });
-  // On the owner's computer: a tab of its own, closed afterwards; the window stays.
-  let page = remote ? await ctx.newPage() : ctx.pages()[0] ?? await ctx.newPage();
   // A PDF a page downloaded by itself in Sollux's own browser (an embedded bill viewer), outside any download the
   // agent asked for: kept, and filed like one that finished late (cameDown). On the owner's computer the connector
   // hands such files over (remoteFiles). `capturing`: a download the agent asked for is capturePdf's.
@@ -1034,18 +1090,6 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
    * still online (starting again at the sign-in page); otherwise say why and stop.
    * Returns true when back, a message to stop with, or null when the browser is fine.
    */
-  // What the server saw end the session, and whether the computer runs an old connector.
-  const dropNote = async (): Promise<string> => {
-    let note = '';
-    try {
-      const r = await fetch(filesUrlFor(liveWs ?? connector!.wsUrl)).then(x => x.json() as Promise<{ drop?: string | null }>);
-      if (r.drop) note += ` What happened: ${r.drop}.`;
-    } catch { /* the server is unreachable too */ }
-    const d = await db.connectorDevice.findFirst({ where: { userId }, orderBy: { lastSeenAt: 'desc' }, select: { agent: true } }).catch(() => null);
-    const v = Number(d?.agent?.match(/connector v(\d+)/)?.[1] ?? 0);
-    if (v < CONNECTOR_VERSION) note += ' The connector on that computer is an older version that can stop on an error and not reconnect: download it again from Settings → AI usage → Fetch from your computer, and run the new one.';
-    return note;
-  };
   const reopen = async (retry = true): Promise<true | string | null> => {
     if (remote) {
       if ((remote as Browser).isConnected()) return null;
@@ -1811,7 +1855,7 @@ Always end with the finish tool, never with a message. If the page seems gone or
         } catch (err) {
           const why = err instanceof Error ? err.message.split('\n')[0] : String(err);
           content = `Failed: ${why}`;
-          if (!cancelled && /has been closed|Target closed|browser has disconnected|Connection closed/i.test(why)) {
+          if (!cancelled && BROWSER_GONE.test(why)) {
             const back = await reopen();
             if (back === true) content = signedIn && resumeUrl
               ? `The connection to the browser dropped partway through and came back. The sign-in was kept, and the browser is open again on the page you were on: carry on from here. Sign in again only if this page asks for it (and if it asks for a new code, ask_owner_for_code).\n\n${lastPage}`
@@ -1858,7 +1902,7 @@ Always end with the finish tool, never with a message. If the page seems gone or
   } catch (err) {
     run.error = cancelled ? 'Cancelled by you.' : err instanceof Error ? err.message.split('\n')[0] : String(err);
     if ((err as { turnedAway?: boolean })?.turnedAway) run.error = `turned_away ${run.error}`;
-    else if (!cancelled && /has been closed|Target closed|browser has disconnected|Connection closed/i.test(run.error ?? '')) {
+    else if (!cancelled && BROWSER_GONE.test(run.error ?? '')) {
       run.error = (await reopen(false).then(b => (typeof b === 'string' ? b : null), () => null)) ?? run.error;
     }
   } finally {

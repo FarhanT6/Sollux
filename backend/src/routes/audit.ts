@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { outcomeGroups } from '../services/fetchOutcomes';
 import { isPlatformAdmin } from '../lib/plans';
 import { workerStatus } from '../workers/heartbeat';
+import { connectionAudit } from '../services/connectorLog';
 import { syncFailureKind } from '../lib/syncFailure';
 import { timingSafeEqual } from 'crypto';
 import { db } from '../config/db';
@@ -200,6 +201,9 @@ router.get('/report', async (req, res, next) => {
       // Whether anything processes queued jobs (statement fetching, insights,
       // the bookkeeper, autopay). Not 'ok' or 'busy' is a defect to file.
       workers: await workerStatus(),
+      // The owners' connectors that kept dropping in the last day, as counts and reasons, and how often the API
+      // itself started (a deploy, or a crash): drops that follow a start are the server's, not the computer's.
+      connector: await connectionAudit(owners.map(o => o.id)).catch(() => null),
       // The one-time passes the workers run after a deploy: when each ran and what it changed. A pass
       // missing here never ran (the workers were down, or failed before it) — that is a defect.
       maintenance: Object.fromEntries((await db.appSetting.findMany({

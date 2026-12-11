@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
 import { newDeviceToken, hashToken, disconnectDevice } from '../services/connector';
+import { connectionHistory } from '../services/connectorLog';
 
 const router = Router();
 router.use(attachDbUser);
@@ -17,7 +18,9 @@ const ONLINE_MS = 90_000;
 
 router.get('/', async (req: Request, res: Response) => {
   const devices = await db.connectorDevice.findMany({ where: { userId: req.dbUserId! }, orderBy: { createdAt: 'desc' }, select: { id: true, name: true, createdAt: true, lastSeenAt: true, agent: true } });
-  res.json({ devices: devices.map(d => ({ ...d, online: !!d.lastSeenAt && Date.now() - d.lastSeenAt.getTime() < ONLINE_MS })) });
+  // Each time a computer was cut off, why, and when Sollux's server started (services/connectorLog.ts).
+  const history = await connectionHistory(req.dbUserId!).catch(() => null);
+  res.json({ devices: devices.map(d => ({ ...d, online: !!d.lastSeenAt && Date.now() - d.lastSeenAt.getTime() < ONLINE_MS })), history });
 });
 
 router.post('/', async (req: Request, res: Response) => {
