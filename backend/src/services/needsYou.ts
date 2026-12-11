@@ -15,7 +15,7 @@ const asNum = (v: unknown): number | null => (v == null || v === '' || !Number.i
 const last4 = (n: string | null | undefined) => { const d = String(n ?? '').replace(/\D/g, '').slice(-4); return d ? ` ··${d}` : ''; };
 
 export interface NeedsYouItem { title: string; detail?: string; to: string }
-export interface NeedsYouSection { key: 'logins' | 'review' | 'conflicts' | 'loan-payments' | 'transfers' | 'figures' | 'blocked' | 'fetching' | 'codes'; title: string; hint: string; count: number; items: NeedsYouItem[] }
+export interface NeedsYouSection { key: 'logins' | 'review' | 'conflicts' | 'loan-payments' | 'transfers' | 'figures' | 'blocked' | 'fetching' | 'codes' | 'todos'; title: string; hint: string; count: number; items: NeedsYouItem[] }
 
 export async function needsYou(userId: string): Promise<{ total: number; sections: NeedsYouSection[] }> {
   const sections: NeedsYouSection[] = [];
@@ -121,5 +121,20 @@ export async function needsYou(userId: string): Promise<{ total: number; section
     const items = stuck.flatMap(([id, l]) => { const a = where.get(id); return a ? [{ title: `${a.providerName}${last4(a.accountNumber)} · ${a.property.nickname || a.property.address}`, detail: l.action!.text.slice(0, 220), to: accountLink(a) }] : []; });
     if (items.length) sections.push({ key: 'fetching', title: 'Bills Sollux can’t get by itself', hint: 'The website keeps failing or there is no way in: one thing from you keeps the bills coming.', count: items.length, items: items.slice(0, 10) });
   }
+  // To-dos Sollux can't confirm on its own (an email says done, a date passed), and ones past their date (services/todos.ts).
+  const todos = await db.propertyTask.findMany({
+    where: { userId, OR: [{ status: 'REVIEW' }, { status: 'OPEN', dueDate: { lt: new Date(Date.now() - DAY) } }] },
+    select: { id: true, title: true, status: true, dueDate: true, reviewReason: true, propertyId: true, property: { select: { nickname: true, address: true } } },
+    orderBy: [{ status: 'desc' }, { dueDate: 'asc' }], take: 30,
+  });
+  if (todos.length) sections.push({
+    key: 'todos', title: 'To-dos to confirm or overdue', hint: 'Sollux could not confirm these from its records, or their date has passed — say whether each is done.', count: todos.length,
+    items: todos.slice(0, 10).map(t => ({
+      title: `${t.title}${t.property ? ` · ${t.property.nickname || t.property.address}` : ''}`,
+      detail: t.status === 'REVIEW' ? t.reviewReason ?? 'Is it done?' : `Was due ${t.dueDate!.toISOString().slice(0, 10)}`,
+      to: `/todos?focus=${t.id}`,
+    })),
+  });
+
   return { total: sections.filter(s => s.key !== 'blocked').reduce((t, s) => t + s.count, 0), sections };
 }

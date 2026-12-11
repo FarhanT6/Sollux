@@ -32,6 +32,7 @@ const OperatingExpensesPage = lazyPage(() => import('./pages/OperatingExpensesPa
 const TenantsHubPage = lazyPage(() => import('./pages/TenantsHubPage'), { prefetch: true });
 const PortfolioPage = lazyPage(() => import('./pages/PortfolioPage'), { prefetch: true });
 const PropertyHubPage = lazyPage(() => import('./pages/PropertyHubPage'), { prefetch: true });
+const TodosPage = lazyPage(() => import('./pages/TodosPage'), { prefetch: true });
 const LegalPage = lazyPage(() => import('./pages/LegalPage'));
 const ImportPage = lazyPage(() => import('./pages/ImportPage'), { prefetch: true });
 const ScanPage = lazyPage(() => import('./pages/ScanPage'));
@@ -176,6 +177,7 @@ export default function App() {
           {/* ClickUp operations went unused and had no way in; the address goes home. */}
           <Route path="operations" element={<Navigate to="/dashboard" replace />} />
           <Route path="insights" element={<Section group="overview"><InsightsPage /></Section>} />
+          <Route path="todos" element={<Section group="overview"><TodosPage /></Section>} />
           <Route path="settings" element={<SettingsPage />} />
           {/* Phone: everything not in the tab bar. */}
           <Route path="more" element={<MoreScreen />} />

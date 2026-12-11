@@ -869,6 +869,40 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'Settings → AI usage → Fetch from your computer');
   }
 
+  // ── 29c. To-dos for each property ───────────────────────────────────────────────────────────────
+  // From emails (an inspection to schedule, a tenant's leak, an HOA violation to answer — one with no
+  // property), one an email says is done that the records cannot confirm (waits for Yes / No), one of the
+  // owner's whose check the records already meet (done by Sollux), one past its date that Sollux cannot
+  // check (asked). The records' own to-dos (notices, tax installments, renewals, leases ending, repairs,
+  // bills past due) are made when the list is opened.
+  {
+    const water = acct(P.seaview, 'City of Oceanside');
+    const mail = (subject: string, from: string, daysAgo: number) => ({ sourceSubject: subject, sourceFrom: from, sourceAt: addDays(TODAY, -daysAgo) });
+    await db.propertyTask.createMany({ data: [
+      { userId, propertyId: P.seaview.id, source: 'EMAIL', sourceRef: 'email:demo-1:0', title: 'Schedule the backflow device test with the water department', detail: 'The annual backflow test is due; the city asks for the tester’s report by the date given.',
+        category: 'PAPERWORK', priority: 'NORMAL', dueDate: addDays(TODAY, 18), utilityAccountId: water.id, ...mail('Annual backflow test required', 'Water Department <water@sampletown.example>', 3) },
+      { userId, propertyId: P.storefront.id, source: 'EMAIL', sourceRef: 'email:demo-2:0', title: 'Get a plumber to the café for the leak under the sink', detail: 'The tenant writes that water is pooling under the prep sink and asks for someone this week.',
+        category: 'REPAIR', priority: 'HIGH', dueDate: addDays(TODAY, 2), ...mail('Leak under the sink', 'Corner Café <owner@corner-cafe.example>', 1) },
+      { userId, propertyId: null, source: 'EMAIL', sourceRef: 'email:demo-3:0', title: 'Send the signed W-9 to the property manager', detail: 'The manager needs a signed W-9 before year-end statements.',
+        category: 'PAPERWORK', priority: 'LOW', dueDate: addDays(TODAY, 25), ...mail('W-9 needed for your 1099', 'Harbor Property Management <office@harborpm.example>', 6) },
+      // An email says it is done; Sollux cannot see it in its records, so the owner says.
+      { userId, propertyId: P.palmbay.id, source: 'EMAIL', sourceRef: 'email:demo-4:0', title: 'Answer the HOA about the trash bins left out', category: 'LEGAL', priority: 'NORMAL', dueDate: addDays(TODAY, 5),
+        status: 'REVIEW', reviewReason: 'An email says it is done — is it?', reviewEvidence: 'The HOA writes "Thank you, the violation is closed" (email from Heron Cove HOA)', reviewAt: addDays(TODAY, -1),
+        ...mail('Courtesy notice: trash containers', 'Heron Cove HOA <board@heroncove.example>', 9) },
+      // The owner's own, past its date, which Sollux cannot check.
+      { userId, propertyId: P.brawley.id, source: 'OWNER', title: 'Call the county about the weed abatement notice', category: 'LEGAL', priority: 'NORMAL', dueDate: addDays(TODAY, -4),
+        status: 'REVIEW', reviewReason: 'Its date has passed and Sollux has nothing in its records that shows it — is it done?', reviewEvidence: 'due date passed', reviewAt: addDays(TODAY, -1) },
+    ] });
+    // The owner's own with a check the records already meet: water's last payment closed it.
+    await db.propertyTask.create({ data: {
+      userId, propertyId: P.seaview.id, source: 'OWNER', title: 'Pay the City of Oceanside water bill', category: 'BILL', priority: 'NORMAL', utilityAccountId: water.id,
+      checkJson: { kind: 'account_paid', utilityAccountId: water.id, since: ymd(addDays(TODAY, -120)) }, status: 'DONE', doneBy: 'SOLLUX', doneAt: addDays(TODAY, -2), doneNote: 'A payment was logged',
+    } });
+    scn('todos', 'A to-do list for each property',
+      'Home → To do lists every property’s to-dos; each property’s page has a To do tab and an account’s page its own. Read from emails (a backflow test to schedule, a tenant’s leak, a W-9 with no property), made from Sollux’s records (notices, tax installments, renewals, leases ending, repairs, bills past due), and added by you. Sollux closes the ones its records show done (the water bill) and asks about the ones it cannot confirm: the HOA’s email says the violation is closed, and a call to the county is past its date — Yes, it’s done / No, still to do.',
+      'Home → To do; a property → To do; Overview');
+  }
+
   // ── 30. Loans: a variable rate, parts, an extension ─────────────────────────────────────────────
   {
     for (const [at, rate] of [[D(y - 2, 0, 1), 8.5], [D(y - 1, 8, 19), 8.0], [D(y - 1, 10, 8), 7.75], [D(y - 1, 11, 19), 7.5], [D(y, 8, 18), 7.25]] as const) await db.indexRate.create({ data: { userId, indexName: 'PRIME', rate, effectiveDate: at } });

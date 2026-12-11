@@ -177,6 +177,7 @@ model Property {
   complianceItems        ComplianceItem[]
   taxDocuments           TaxDocument[]
   reports                PropertyReport[]
+  tasks                  PropertyTask[]
 
   /// ClickUp list holding this property's operations tasks (created on demand).
   clickupListId   String?
@@ -3028,6 +3029,65 @@ model TenantPortalAccess {
 // owner. Urgency: EMERGENCY | URGENT | ROUTINE. Status: OPEN | SCHEDULED |
 // IN_PROGRESS | COMPLETED | CANCELLED. A completed repair with a cost can be
 // logged as an expense on the property.
+/// A to-do for a property (or for the owner, with no property): added by the owner, read from an email, or
+/// made from Sollux's own records (a shut-off notice, a tax installment, a renewal, a lease ending, a repair,
+/// a past-due bill). Sollux marks one done when its records show it (checkJson, lib/todoChecks.ts); what it
+/// cannot confirm waits for the owner's word (REVIEW: approve or deny). services/todos.ts, routes/todos.ts.
+model PropertyTask {
+  id              String    @id @default(cuid())
+  userId          String
+  propertyId      String?
+  property        Property? @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  title           String
+  detail          String?
+  /// BILL | REPAIR | TENANT | TAX | INSURANCE | LOAN | LEGAL | PAPERWORK | OTHER
+  category        String    @default("OTHER")
+  /// HIGH | NORMAL | LOW
+  priority        String    @default("NORMAL")
+  dueDate         DateTime?
+  /// OPEN | REVIEW (waits on the owner's word) | DONE | DISMISSED
+  status          String    @default("OPEN")
+  /// OWNER | EMAIL | SOLLUX
+  source          String    @default("OWNER")
+  /// What it came from — email:<gmail id>:<n>, notice:<id>, tax:<id>:<n>, … — so one source makes one to-do.
+  sourceRef       String?
+  sourceFrom      String?
+  sourceSubject   String?
+  /// The email in Gmail.
+  sourceUrl       String?
+  sourceAt        DateTime?
+  /// How Sollux tells it is done from its own records, or null when it cannot.
+  checkJson       Json?
+  /// What it is about, for links to the page that holds it.
+  utilityAccountId String?
+  leaseId         String?
+  loanId          String?
+  policyId        String?
+  noticeId        String?
+  repairId        String?
+  taxAssessmentId String?
+  /// Why it waits on the owner, and what showed it may be done.
+  reviewReason    String?
+  reviewEvidence  String?
+  reviewAt        DateTime?
+  /// The owner said it is not done: the evidence turned down is not asked about again.
+  deniedEvidence  String?
+  deniedAt        DateTime?
+  doneAt          DateTime?
+  /// OWNER | SOLLUX
+  doneBy          String?
+  doneNote        String?
+  lastCheckedAt   DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([userId, sourceRef])
+  @@index([userId, status])
+  @@index([propertyId, status])
+  @@index([utilityAccountId])
+  @@map("property_tasks")
+}
+
 model MaintenanceRequest {
   id                String    @id @default(cuid())
   ownerUserId       String

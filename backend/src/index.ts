@@ -85,6 +85,7 @@ import taxDocumentsRouter from './routes/taxDocuments';
 import creditCardsRouter from './routes/creditCards';
 import serviceNoticesRouter from './routes/serviceNotices';
 import financedRouter from './routes/financed';
+import todosRouter from './routes/todos';
 
 // Run the Drive-import and Gmail workers in the API process. Ideally these
 // live in a separate Render service, but a Background Worker costs extra —
@@ -296,6 +297,7 @@ app.use('/api/tax-documents', taxDocumentsRouter);
 app.use('/api/credit-cards', creditCardsRouter);
 app.use('/api/service-notices', serviceNoticesRouter);
 app.use('/api/financed', financedRouter);
+app.use('/api/todos', todosRouter);
 app.use('/api/improvements', improvementsRouter);
 app.use('/api/legal', legalRouter);
 app.use('/api/pnl', pnlRouter);

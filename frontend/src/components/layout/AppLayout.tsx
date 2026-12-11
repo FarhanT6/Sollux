@@ -59,6 +59,11 @@ export const NAV = [
     icon: (z: number) => <Ico size={z}><path d="M4 4h16v16H4z"/><path d="M8 9h8M8 13h8M8 17h5"/></Ico>,
   },
   {
+    // To-dos for every property (pages/TodosPage.tsx); on a computer it is Home's To do tab.
+    group: '', to: '/todos', label: 'To do', phoneOnly: true,
+    icon: (z: number) => <Ico size={z}><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></Ico>,
+  },
+  {
     group: '', to: '/insights', label: 'Insights', phoneOnly: true,
     icon: (z: number) => <Ico size={z} d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 17l-6.2 4.3 2.4-7.4L2 9.4h7.6z" />,
   },

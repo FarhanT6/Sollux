@@ -16,6 +16,7 @@ import { noticeLabel, noticeLine } from '../../lib/noticeWords';
 import NoticeSheet from '../../components/notices/NoticeSheet';
 import AskSollux from '../../components/AskSollux';
 import { useDataRefresh } from '../../lib/dataChanged';
+import { getTodos, type Todo, type TodoCounts } from '../../api/client';
 
 const daysUntil = (iso: string) => Math.round((Date.parse(iso.slice(0, 10)) - Date.parse(todayISO())) / 86400000);
 
@@ -31,6 +32,8 @@ export default function OverviewScreen() {
   const [leases, setLeases] = useState<Lease[]>([]);
   const [payments, setPayments] = useState<RentPayment[]>([]);
   const [askOpen, setAskOpen] = useState(false);
+  // The to-dos (Home → To do): those waiting on the owner and the first open ones.
+  const [todos, setTodos] = useState<{ todos: Todo[]; counts: TodoCounts } | null>(null);
   // A notice opened on its own page: what it says, its PDF, its account (or putting it on one).
   const [openNotice, setOpenNotice] = useState<ServiceNotice | null>(null);
 
@@ -44,6 +47,9 @@ export default function OverviewScreen() {
   ]), []);
   useEffect(() => { void load(); }, [load]);
   useDataRefresh(load);
+  const loadTodos = useCallback(() => getTodos({ status: 'open' }).then(setTodos).catch(() => setTodos(null)), []);
+  useEffect(() => { void loadTodos(); }, [loadTodos]);
+  useDataRefresh(loadTodos);
 
   // Rent this month: what each lease owes for the month vs what went toward it.
   const ym = localMonthKey(new Date());
@@ -109,6 +115,16 @@ export default function OverviewScreen() {
         <Chip k="Open notices" v={String(notices.length)} tone={notices.length ? 'red' : undefined} />
         <Chip k="Insights" v={String(summary?.unreadInsights ?? '—')} />
       </div>
+
+      {todos && todos.todos.length > 0 && (
+        <Section header="To do" action={{ label: 'See all', to: '/todos' }}
+          footer={todos.counts.review ? `${todos.counts.review} waiting on your word — Sollux couldn't confirm ${todos.counts.review === 1 ? 'it' : 'them'} from its records.` : undefined}>
+          {todos.todos.slice(0, 4).map(t => (
+            <Row key={t.id} to={`/todos?focus=${t.id}`} wrap title={t.title} subtitle={[t.propertyName, t.dueDate ? `due ${fmtDate(t.dueDate.slice(0, 10), 'MMM d')}` : null].filter(Boolean).join(' · ') || undefined}
+              value={<span className={`small ${t.status === 'REVIEW' ? 'ios-tint' : t.overdue || t.priority === 'HIGH' ? 'ios-red' : ''}`}>{t.status === 'REVIEW' ? 'Confirm' : t.overdue ? 'Late' : t.priority === 'HIGH' ? 'High' : ''}</span>} />
+          ))}
+        </Section>
+      )}
 
       <Section header="Due soon" action={{ label: 'Pay plan', to: '/payments' }}
         footer={dueSoon.length === 0 && summary ? 'Nothing due in the next week.' : undefined}>

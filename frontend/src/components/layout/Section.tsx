@@ -9,6 +9,7 @@ import { usePhone } from '../../ios';
 export const SECTIONS = {
   overview: [
     { to: '/dashboard', label: 'Today' },
+    { to: '/todos', label: 'To do' },
     { to: '/insights', label: 'Where you can save' },
   ],
   bills: [

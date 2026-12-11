@@ -53,7 +53,7 @@ test('the shared dev login loads the demo, and every staged situation is where t
   assert.equal(await api.db.aiUsage.count({ where: { userId } }), 0, 'no made-up AI spend in a hosted account');
 
   const needs = await json('GET', '/dashboard/needs-you');
-  assert.deepEqual(needs.sections.map((s: any) => s.key).sort(), ['blocked', 'conflicts', 'fetching', 'figures', 'loan-payments', 'logins', 'review', 'transfers']);
+  assert.deepEqual(needs.sections.map((s: any) => s.key).sort(), ['blocked', 'conflicts', 'fetching', 'figures', 'loan-payments', 'logins', 'review', 'todos', 'transfers']);
   const fees = await json('GET', '/statements/carried-fees');
   assert.ok(fees.rows.filter((r: any) => r.provider === 'City of Imperial').length >= 2, 'the 10% folded into the next bill is found');
   // A payment on file the city had not received: the new bill keeps its past due, and the bill before has the 10%.

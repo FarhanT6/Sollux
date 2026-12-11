@@ -90,7 +90,7 @@ export function walk(part: Part | undefined, out: Part[] = []): Part[] {
   for (const p of part.parts ?? []) walk(p, out);
   return out;
 }
-const header = (m: gmail_v1.Schema$Message, name: string) => m.payload?.headers?.find(h => h.name?.toLowerCase() === name.toLowerCase())?.value ?? '';
+export const header = (m: gmail_v1.Schema$Message, name: string) => m.payload?.headers?.find(h => h.name?.toLowerCase() === name.toLowerCase())?.value ?? '';
 export const decode = (data?: string | null) => (data ? Buffer.from(data, 'base64url') : Buffer.alloc(0));
 
 export function htmlToText(html: string): string {
