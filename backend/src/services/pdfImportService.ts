@@ -2251,6 +2251,64 @@ export function applyPreviousBalanceBoxFromText(text: string, ex: ExtractedBillD
 }
 
 /**
+ * A balance-forward invoice, read from its own table (page-ordered text): BALANCE FORWARD (or PREVIOUS
+ * BALANCE) and its amount, the payments received since with their amounts, this period's service lines,
+ * then "CURRENT CHARGES: <charges> <running balance>" — a waste hauler's invoice (EDCO), many small water
+ * and sewer districts. What it carried in is the balance forward less the payments printed on it: a
+ * hauler's invoice opens with "BALANCE FORWARD 210.50", "07 09 INTERNET C/C PAYMENT 210.50" and bills
+ * 105.25 with 105.25 due, but read as a whole it went in as 105.25 carried and 210.50 due, and nothing
+ * checked it. Taken only when the service lines add up to the current charges and forward − payments +
+ * charges is the running balance on that line or a printed amount due.
+ */
+export function applyBalanceLedgerFromText(text: string, ex: ExtractedBillData): void {
+  const lines = text.split('\n');
+  const AMT = /(\(?)-?\$?\s?(\d{1,3}(?:,\d{3})*\.\d{2})\)?(\s?CR\b)?/g;
+  const amountsIn = (s: string) => [...s.matchAll(AMT)].map(m => {
+    const v = Number(m[2].replace(/,/g, ''));
+    return m[1] || m[3] || /^-/.test(m[0].replace(/^\(/, '')) ? -v : v;
+  });
+  const FORWARD = /\b(?:BALANCE\s+FORWARD|PREVIOUS\s+BALANCE)\b:?/i;
+  const CURRENT = /\b(?:TOTAL\s+)?CURRENT\s+CHARGES\b:?/i;
+  const PAYMENT = /\b(?:PAYMENTS?|PYMT|PMT)\b/i;
+  const NOT_PAYMENT = /\bDUE\b|LATE\s+PAY|PAYMENT\s+(?:PLAN|ARRANGEMENT|AGREEMENT)|RETURNED|\bNSF\b|REVERS/i;
+  const f = lines.findIndex(l => FORWARD.test(l));
+  if (f < 0) return;
+  const forwardAmts = amountsIn(lines[f].slice(lines[f].search(FORWARD)));
+  if (!forwardAmts.length) return;
+  const forward = forwardAmts[forwardAmts.length - 1];
+  const c = lines.findIndex((l, i) => i > f && i - f <= 25 && CURRENT.test(l));
+  if (c < 0) return;
+  const currentAmts = amountsIn(lines[c].slice(lines[c].search(CURRENT)));
+  if (!currentAmts.length) return;
+  const current = currentAmts[0];
+  const running = currentAmts.length >= 2 ? currentAmts[currentAmts.length - 1] : null;
+  let paid = 0, itemized = 0, items = 0;
+  for (const l of lines.slice(f + 1, c)) {
+    const amts = amountsIn(l);
+    if (!amts.length) continue;
+    if (PAYMENT.test(l) && !NOT_PAYMENT.test(l)) paid += Math.abs(amts[0]);
+    else { itemized += amts[0]; items++; }
+  }
+  // The lines between are this period's charges and nothing else (no plan balance, no deferral).
+  if (!items || Math.abs(itemized - current) > 0.01) return;
+  const total = Number((forward - paid + current).toFixed(2));
+  const printedDue = (() => {
+    for (let i = 0; i < lines.length; i++) {
+      if (!/\b(?:TOTAL\s+AMOUNT\s+DUE|AMOUNT\s+DUE|TOTAL\s+DUE|BALANCE\s+DUE|AMOUNT\s+NOW\s+DUE|PLEASE\s+PAY)\b/i.test(lines[i])) continue;
+      if (lines.slice(i, i + 3).some(l => amountsIn(l).some(v => Math.abs(v - total) < 0.01))) return true;
+    }
+    return false;
+  })();
+  if (!(running != null && Math.abs(running - total) < 0.01) && !printedDue) return;
+  const carried = Number((forward - paid).toFixed(2));
+  ex.previousBalance = Math.abs(carried) < 0.005 ? null : carried;
+  ex.paymentsReceived = paid > 0 ? Number(paid.toFixed(2)) : null;
+  ex.currentCharges = current;
+  ex.amountDue = current;
+  ex.statedTotalDue = total;
+}
+
+/**
  * IID (Imperial Irrigation District) electric bills: "Invoice Date", "Contract Account", the meter
  * line's service dates, "Previous Balance / Payments Received by …, Thank You. 60.00CR / Total
  * Current Charges Due by 07/20/2026 30.00 / Account Balance $30.00" and the stub's PB / CUR / DUE.
@@ -4507,6 +4565,7 @@ export async function parseBill(
         // Label and amount side by side: only the page-ordered text keeps them on one line.
         applyPreviousBalanceBoxFromText(rowsText, extracted);
         applyIidFromText(rowsText, extracted);
+        applyBalanceLedgerFromText(rowsText, extracted);
       } catch { /* the table stays as Claude read it */ }
     }
     if (!isCard) {

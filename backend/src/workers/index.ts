@@ -159,6 +159,17 @@ setTimeout(() => void (async () => {
   console.log(`[TextRecheck] ${r.checked} statement(s) read again, ${r.fixed} put right, ${r.loans} loan update(s)`);
 })().catch(err => console.warn('[TextRecheck] failed:', err instanceof Error ? err.message : err)), 2 * 60_000);
 
+// Once: every bill on file that says it carried a balance in, read again from its PDF with the free
+// readers, the balance-forward invoice's table among them (services/accountRecheck.ts rereadCarriedBills).
+setTimeout(() => void (async () => {
+  const { db } = await import('../config/db');
+  const KEY = 'balance-ledger:v1';
+  if (await db.appSetting.findUnique({ where: { key: KEY } }).catch(() => null)) return;
+  const r = await (await import('../services/accountRecheck')).rereadCarriedBills();
+  await db.appSetting.upsert({ where: { key: KEY }, create: { key: KEY, value: JSON.stringify({ ...r, at: new Date().toISOString() }) }, update: { value: JSON.stringify({ ...r, at: new Date().toISOString() }) } });
+  console.log(`[BalanceLedger] ${r.checked} bill(s) read again, ${r.fixed} put right on ${r.accounts} account(s), ${r.emailSplit} email bill(s) split again`);
+})().catch(err => console.warn('[BalanceLedger] failed:', err instanceof Error ? err.message : err)), 4 * 60_000);
+
 // Once: portal bill pages saved as statements in the last month are marked as stand-ins, so the
 // PDF is fetched and replaces them (services/pageSaved.ts).
 setTimeout(() => void (async () => {

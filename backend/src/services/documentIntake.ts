@@ -204,7 +204,8 @@ export async function intakeBill(buffer: Buffer, filename: string, userId: strin
     // A "your bill is ready" email and the PDF statement are one bill.
     if (!existing) existing = await sameBillByDue(acct.id, ex);
     // (A re-read is the statement's own PDF: it always replaces the reading.)
-    if (existing && !opts.statementId && thinnerThan(ex, existing)) {
+    // An email about a bill whose statement is already on file confirms it; the statement's figures stand.
+    if (existing && !opts.statementId && (thinnerThan(ex, existing) || (ex.fromEmailBody && !!existing.pdfS3Key))) {
       // It confirms a bill already on file in full; nothing to replace.
       await recordConfirmedPayment(acct.id, existing.id, ex);
       return filed('on-file');
