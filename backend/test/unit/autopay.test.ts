@@ -3,7 +3,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { autopayPlan, autopayDate, autopayMarker, type AutopayBill, type AutopayPayment } from '../../src/lib/autopay';
+import { autopayPlan, autopayReview, autopayDate, autopayMarker, type AutopayBill, type AutopayPayment } from '../../src/lib/autopay';
 
 const d = (s: string) => new Date(`${s}T12:00:00Z`);
 const bill = (id: string, issued: string, due: string, amount: number, extra: Partial<AutopayBill> = {}): AutopayBill => ({
@@ -49,4 +49,25 @@ test('bills due before the start, with no due date or no amount, and credits, ar
   assert.deepEqual(plan({ since: '2026-11-01' }).map(x => x.statementId), ['nov']);
   const odd = [bill('a', '2026-10-05', '2026-10-24', 50, { dueDate: null }), bill('b', '2026-10-05', '2026-10-24', 0, { amountDue: null }), bill('c', '2026-11-05', '2026-11-24', -12)];
   assert.deepEqual(plan({ list: odd }), []);
+});
+
+test("a bill the provider's next bill still carries as past due was not taken: left, and said why", () => {
+  // The Dec bill (Dec 5) carries Oct and Nov unpaid: autopay began after them, or failed.
+  const list = [bill('oct', '2026-10-05', '2026-10-24', 194.4), bill('nov', '2026-11-05', '2026-11-24', 171.4, { pastDueCarried: 194.4 }), bill('dec', '2026-12-05', '2026-12-24', 171.4, { pastDueCarried: 365.8 })];
+  const r = autopayReview({ bills: list, payments: [], since: d('2026-10-01'), daysBefore: 0, today: d('2026-12-10'), removed: new Set() });
+  assert.deepEqual(r.lines, []);
+  assert.deepEqual(r.skipped.map(x => [x.statementId, x.reason, x.carriedBy?.statementId, x.carriedBy?.pastDue]), [['oct', 'carried', 'nov', 194.4], ['nov', 'carried', 'dec', 365.8]]);
+  // The next bill printed before autopay's day is no word on it.
+  const early = [bill('oct', '2026-10-05', '2026-10-24', 194.4), bill('nov', '2026-10-20', '2026-11-24', 171.4, { pastDueCarried: 194.4 })];
+  assert.deepEqual(autopayPlan({ bills: early, payments: [], since: d('2026-10-01'), daysBefore: 0, today: d('2026-11-01'), removed: new Set() }).map(x => x.statementId), ['oct']);
+  // A next bill that carried nothing: taken.
+  const paid = [bill('oct', '2026-10-05', '2026-10-24', 194.4), bill('nov', '2026-11-05', '2026-11-24', 171.4, { pastDueCarried: 0 })];
+  assert.deepEqual(autopayPlan({ bills: paid, payments: [], since: d('2026-10-01'), daysBefore: 0, today: d('2026-11-01'), removed: new Set() }).map(x => x.statementId), ['oct']);
+});
+
+test('each bill left from the start says why: marked, deleted, already paid', () => {
+  const list = bills.map(b => b.id === 'oct' ? { ...b, paidOverride: 'UNPAID' } : b);
+  const r = autopayReview({ bills: list, payments: [{ statementId: 'dec', amount: 171.4, paymentDate: d('2026-12-20'), status: 'PAID', notes: null }], since: d('2026-09-01'), daysBefore: 0, today: d('2026-12-28'), removed: new Set(['nov']) });
+  assert.deepEqual(r.skipped.map(x => [x.statementId, x.reason]), [['oct', 'marked-unpaid'], ['nov', 'removed'], ['dec', 'covered']]);
+  assert.deepEqual(r.lines.map(x => x.statementId), ['sep']);
 });

@@ -1077,8 +1077,17 @@ export const updateUtility = (id: string, data: any) =>
   api.patch<UtilityAccount>(`/utilities/${id}`, data).then(r => r.data);
 export const deleteUtility = (id: string) =>
   api.delete(`/utilities/${id}`);
+/** Queue a fetch: `syncJobId` is the run to follow (getSyncStatus); none with a `message` when nothing was queued. */
 export const syncUtility = (id: string) =>
-  api.post<{ jobId: string }>(`/utilities/${id}/sync`).then(r => r.data);
+  api.post<{ jobId?: string; syncJobId?: string; already?: boolean; message?: string }>(`/utilities/${id}/sync`).then(r => r.data);
+/** One fetch of an account, from queued to done (backend lib/syncRun.ts). */
+export interface SyncRun {
+  state: 'queued' | 'running' | 'done' | 'failed'; stuck: boolean; progress: string | null; error: string | null;
+  createdAt: string; startedAt: string | null; completedAt: string | null; statementsFound: number; costUsd: number | null;
+}
+export interface SyncStatus { run: SyncRun | null; lastSyncStatus: string | null; lastSyncError: string | null; lastSyncedAt: string | null; mfaPrompt: string | null; mfaRequestedAt: string | null }
+/** Where the account's latest fetch stands: light, polled while Sync runs. */
+export const getSyncStatus = (id: string) => api.get<SyncStatus>(`/utilities/${id}/sync-status`).then(r => r.data);
 /** Stop a fetch that is queued or running for this account. */
 export const cancelFetch = (id: string) => api.post<{ cancelled: number }>(`/utilities/${id}/cancel-fetch`).then(r => r.data);
 // The verification code a portal sent, for the portal agent waiting on it.
@@ -1347,8 +1356,18 @@ export interface AutopayLine { statementId: string; dueDate: string; date: strin
  * Put an account on the provider's autopay (or take it off): each bill due from `since` is recorded paid on
  * its autopay day. `preview` says which bills that records now, saving nothing.
  */
-export const setUtilityAutopay = (id: string, body: { autopay: boolean; bankAccountId?: string | null; daysBefore?: number; since?: string | null; preview?: boolean }) =>
-  api.put<{ recorded: AutopayLine[] }>(`/utilities/${id}/autopay`, body).then(r => r.data);
+/**
+ * A bill from the start autopay leaves, and why: the owner marked it, deleted autopay's record of it,
+ * logged payments already pay it, or the provider's next bill still carries it as past due (not taken).
+ */
+export interface AutopaySkip {
+  statementId: string; dueDate: string; amount: number;
+  reason: 'marked-paid' | 'marked-unpaid' | 'removed' | 'carried' | 'covered';
+  carriedBy?: { statementId: string; statementDate: string; pastDue: number };
+}
+/** `force`: bills the owner says autopay paid although they marked them unpaid or deleted the record. */
+export const setUtilityAutopay = (id: string, body: { autopay: boolean; bankAccountId?: string | null; daysBefore?: number; since?: string | null; preview?: boolean; force?: string[] }) =>
+  api.put<{ recorded: AutopayLine[]; skipped?: AutopaySkip[] }>(`/utilities/${id}/autopay`, body).then(r => r.data);
 export const recheckAccount = (utilityAccountId: string, includeOwnerEdited = false) =>
   api.post<AccountRecheckResult>(`/utilities/${utilityAccountId}/recheck`, { includeOwnerEdited }, { timeout: 180_000 }).then(r => r.data);
 export const deleteUtilityLoan = (utilityAccountId: string) =>

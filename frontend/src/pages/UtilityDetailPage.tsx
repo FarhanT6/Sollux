@@ -43,6 +43,7 @@ import { EditUtilityModal } from './PropertyDetailPage';
 import { openFetched } from '../lib/native';
 import { scrollIntoRoot } from '../lib/scrollIntoRoot';
 import { useDataRefresh } from '../lib/dataChanged';
+import { useSyncRun, syncRunLine } from '../lib/useSyncRun';
 
 // The name a bill goes by everywhere on this page: the period it covers, not
 // the month it was issued in. Insurance and haulers bill in advance, so two
@@ -788,6 +789,8 @@ const RUNG_LABEL: Record<string, string> = { COMPUTER: 'your computer', CLOUD: '
 const STEP_LABEL: Record<string, string> = { works: 'works', failing: 'failing', 'not-set-up': 'not set up', 'not-tried': 'not tried' };
 const FETCH_CODE_LABEL = { GOT: 'got the bill', NOTHING_DUE: 'nothing new yet', SIGN_IN: 'couldn’t sign in', BLOCKED: 'blocked by the site', NOT_FOUND: 'couldn’t find the statements', PAGE_ONLY: 'only got the bill’s page', MISREAD: 'bill misread', MISSING: 'bill due but not found', ERROR: 'something went wrong', CANCELLED: 'cancelled' } as const;
 
+const SYNC_TONE = { busy: 'text-amber-300', good: 'text-emerald-400', bad: 'text-red-400', muted: 'text-gray-400' } as const;
+
 export default function UtilityDetailPage() {
   const { propertyId, accountId } = useParams<{ propertyId: string; accountId: string }>();
   const navigate = useNavigate();
@@ -795,7 +798,6 @@ export default function UtilityDetailPage() {
   const [account, setAccount] = useState<any>(null);
   const [editingAccount, setEditingAccount] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [syncing, setSyncing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [tab, setTab] = useState<Tab>('statements');
   // A payment schedule filed ahead (financed premiums, FAIR Plan): only the
@@ -848,6 +850,19 @@ export default function UtilityDetailPage() {
   useEffect(() => { loadAccount(); }, [loadAccount]);
   // Changed elsewhere (another tab, the plan card, a payment applied from Incoming): reloaded in place.
   useDataRefresh(() => reloadAccount().catch(() => {}));
+  // Sync follows its run to the end (lib/useSyncRun.ts): a code the site asks for shows as it is asked,
+  // and what the run filed is loaded when it ends.
+  const sync = useSyncRun(accountId, {
+    onStatus: s => setAccount((prev: any) => prev ? { ...prev, mfaPrompt: s.mfaPrompt, mfaRequestedAt: s.mfaRequestedAt, lastSyncStatus: s.lastSyncStatus, lastSyncError: s.lastSyncError, lastSyncedAt: s.lastSyncedAt } : prev),
+    onEnded: r => {
+      void reloadAccount().catch(() => {});
+      const line = syncRunLine(r);
+      if (line) toast(line.text, r.state === 'failed' ? 'error' : undefined);
+    },
+    onMessage: m => { toast(m); void reloadAccount().catch(() => {}); },
+  });
+  const syncing = sync.active;
+  const syncLine = sync.active || sync.followed ? syncRunLine(sync.run) : null;
 
   function resetPayForm() {
     setFeeRows([]);
@@ -1046,29 +1061,8 @@ export default function UtilityDetailPage() {
   }
 
   async function handleSync() {
-    if (!accountId) return;
-    setSyncing(true);
-    try {
-      const r: any = await syncUtility(accountId);
-      // Nothing was queued (a Gmail-read account, or no login on file): say
-      // why instead of polling for a sync that is not coming.
-      if (!r?.jobId) {
-        toast(r?.message ?? 'Nothing to sync for this account.');
-        setSyncing(false);
-        if (accountId) setAccount(await getUtility(accountId));
-        return;
-      }
-      const poll = async () => {
-        const updated = await getUtility(accountId);
-        setAccount(updated);
-        if (updated.lastSyncStatus === 'PENDING' || updated.lastSyncStatus === null) {
-          setTimeout(poll, 2000);
-        } else {
-          setSyncing(false);
-        }
-      };
-      setTimeout(poll, 2000);
-    } catch { setSyncing(false); }
+    try { await sync.start(); }
+    catch (e) { toast(describeApiError(e, 'Could not start the fetch.'), 'error'); }
   }
 
   async function toggleActive() {
@@ -1683,7 +1677,7 @@ export default function UtilityDetailPage() {
       totalDueOf={s => printedTotalOf(s, payments)} paymentsKey={paymentsKey} addedFeeOf={s => addedFeeOf(s, payments)} addedFeeLabel={s => addedFeeLabel(s, payments)}
       markingPaid={markingPaid} markPaid={s => void handleMarkPaid(s)} markUnpaid={s => void handleMarkUnpaid(s)}
       openPdf={s => void openPdf(s)} editStatement={setEditingStatement}
-      reload={reloadAccount} sync={() => void handleSync()} syncing={syncing}
+      reload={reloadAccount} sync={() => void handleSync()} syncing={syncing} syncLine={syncLine} cancelSync={() => void cancelFetch(account.id).then(() => { toast('Cancelled — the fetch stops within a few seconds.'); return sync.refresh(); }).catch(() => toast('Could not cancel it.', 'error'))}
       setCadence={c => void setCadence(c)} toggleActive={() => void toggleActive()} remove={() => void handleDelete()}
       revealNumber={() => void toggleAccountNumber()} revealedNumber={revealedAccountNumber}
       siteLabel={siteLabel} openWebsite={openWebsite} saveWebsite={() => void saveWebsite()}
@@ -1826,7 +1820,7 @@ export default function UtilityDetailPage() {
             {syncing ? 'Syncing…' : 'Sync'}
           </button>
           {(syncing || account.lastSyncStatus === 'PENDING') && (
-            <button onClick={() => void cancelFetch(account.id).then(() => { toast('Cancelled — the fetch stops within a few seconds.'); setSyncing(false); return getUtility(account.id).then(setAccount); }).catch(() => toast('Could not cancel it.', 'error'))} className="btn text-xs">Cancel</button>
+            <button onClick={() => void cancelFetch(account.id).then(() => { toast('Cancelled — the fetch stops within a few seconds.'); return sync.refresh(); }).catch(() => toast('Could not cancel it.', 'error'))} className="btn text-xs">Cancel</button>
           )}
           {recheck && <RecheckPanel state={recheck} onClose={() => setRecheck(null)} onUsePdf={() => void runRecheck(true)} />}
           {insurerRecords && <InsurerRecordsDialog accountId={account.id} insurer={account.providerName} onClose={() => setInsurerRecords(false)}
@@ -1867,7 +1861,10 @@ export default function UtilityDetailPage() {
       {account.fetchLadder?.action && !syncing && account.syncEnabled !== false && (
         <p className="mx-6 mt-3 text-xs text-amber-400">{account.fetchLadder.action.text}</p>
       )}
-      {account.lastSyncStatus === 'FAILED' && account.lastSyncError && !syncing && (
+      {syncLine && (
+        <p className={`mx-6 mt-3 text-xs ${SYNC_TONE[syncLine.tone]}`}>{syncLine.text}</p>
+      )}
+      {account.lastSyncStatus === 'FAILED' && account.lastSyncError && !syncing && !syncLine && (
         <p className="mx-6 mt-3 text-xs text-red-400">Last sync failed: {account.lastSyncError}</p>
       )}
 

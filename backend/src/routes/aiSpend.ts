@@ -27,6 +27,7 @@ import { scrapeQueue } from '../workers/queues';
 import { workerStatus } from '../workers/heartbeat';
 import { websiteFor, isLookupPage, isLookupAccount, lookupStartFor } from '../lib/providerDirectory';
 
+import { syncRunStatus } from '../lib/syncRun';
 const router = Router();
 router.use(attachDbUser);
 router.use((req, res, next) => (req.isAccountOwner ? next() : res.status(403).json({ error: 'Only the account owner can see AI spend.' })));
@@ -387,14 +388,8 @@ router.get('/test/portal', async (req: Request, res: Response) => {
       syncEnabled: a.syncEnabled, mfaPrompt: a.mfaPrompt, mfaRequestedAt: a.mfaRequestedAt, codeFrom: a.codeFrom, codeFromSetBy: a.codeFromSetBy,
       run: (() => {
         const j = lastJob.get(a.id);
-        if (!j) return null;
-        // Pending with no start time: still in the queue. Not picked up in two minutes means no worker is running.
-        let state = j.status === 'PENDING' ? (j.startedAt ? 'running' : 'queued') : j.status === 'SUCCESS' ? 'done' : 'failed';
-        // A run lasts at most 8 minutes; one still "running" well past that was cut off (the worker restarted).
-        const cutOff = state === 'running' && Date.now() - j.startedAt!.getTime() > 15 * 60_000;
-        if (cutOff) state = 'failed';
-        const stuck = state === 'queued' && Date.now() - j.createdAt.getTime() > 2 * 60_000;
-        return { state, stuck, progress: cutOff ? null : j.progress, error: cutOff ? 'The run stopped without finishing (the background worker restarted). Press Fetch now to try again.' : j.error, createdAt: j.createdAt, startedAt: j.startedAt, completedAt: j.completedAt, statementsFound: j.statementsFound, costUsd: j.costUsd == null ? null : Number(j.costUsd) };
+        // Not picked up in two minutes means no worker is running; still "running" long past its limit was cut off.
+        return j ? syncRunStatus(j) : null;
       })(),
       recipe: recipes.find(r => r.key === `acct:${a.id}`) ?? null,
     })),
