@@ -153,7 +153,10 @@ export async function intakeBill(buffer: Buffer, filename: string, userId: strin
   // account or the account has a bill to attach it to. Unmatched, it also
   // goes to review so the owner can say whose it is.
   if (ex.documentKind === 'past_due_notice') {
-    await recordNotice(userId, utilityAccountId, ex, { source }).catch(err => console.warn('[Intake] notice not recorded:', err instanceof Error ? err.message : err));
+    // The notice itself is kept, so it opens to what it says (an email's body has no file to keep).
+    const pdfS3Key = docBuffer ? `${userId}/notices/${Date.now()}_${sanitizeFilename(filename)}` : null;
+    if (pdfS3Key) await uploadDocument(pdfS3Key, docBuffer!).catch(() => null);
+    await recordNotice(userId, utilityAccountId, ex, { source, pdfS3Key }).catch(err => console.warn('[Intake] notice not recorded:', err instanceof Error ? err.message : err));
   }
   if (utilityAccountId && ex.documentKind === 'past_due_notice') {
     // Not a bill: its aging and shut-off date also go on the newest
