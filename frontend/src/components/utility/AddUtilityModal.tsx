@@ -231,6 +231,31 @@ export default function AddUtilityModal({ propertyId, onClose, onSuccess }: Prop
     }
   }
 
+  // A search across every provider, whatever the category: picking one sets its category.
+  const [providerQuery, setProviderQuery] = useState('');
+  const categoryOf = (name: string): UtilityCategory | undefined =>
+    (customProviders[name]?.category as UtilityCategory | undefined) ?? PROVIDER_CATEGORIES[name];
+  const queryWords = providerQuery.toLowerCase().split(/\s+/).filter(Boolean);
+  const providerMatches = queryWords.length
+    ? Object.keys(allProviders).filter(name => {
+        const hay = `${name} ${CATEGORY_LABELS[categoryOf(name) as UtilityCategory] ?? ''}`.toLowerCase();
+        return queryWords.every(w => hay.includes(w));
+      }).sort((a, b) => Number(!a.toLowerCase().startsWith(queryWords[0])) - Number(!b.toLowerCase().startsWith(queryWords[0])) || a.localeCompare(b))
+    : [];
+  function pickFound(name: string) {
+    const cat = categoryOf(name);
+    if (cat && cat !== form.category) selectCategory(cat);
+    selectProvider(name);
+    setProviderQuery('');
+  }
+  function addTyped() {
+    const name = providerQuery.trim();
+    if (!name) return;
+    setSelectedTile('Other');
+    handleOtherNameChange(name);
+    setProviderQuery('');
+  }
+
   function handleOtherNameChange(value: string) {
     setOtherName(value);
     set('providerName', value);
@@ -302,6 +327,28 @@ export default function AddUtilityModal({ propertyId, onClose, onSuccess }: Prop
     >
       {step === 'provider' ? (
         <div>
+          <Field label="Search providers" htmlFor="provider-search">
+            <Input id="provider-search" autoFocus value={providerQuery}
+              onChange={e => setProviderQuery(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); if (providerMatches[0]) pickFound(providerMatches[0]); else addTyped(); } }}
+              placeholder="e.g. SDG&E, Mohela, Cox, State Farm" />
+          </Field>
+          {queryWords.length > 0 && (
+            <div className="mb-4 -mt-2 space-y-1">
+              {providerMatches.slice(0, 12).map(name => (
+                <button key={name} onClick={() => pickFound(name)}
+                  className="w-full flex items-center justify-between gap-3 text-left text-xs px-3 py-2 rounded-lg border bg-white/5 border-white/10 text-gray-200 hover:border-white/20">
+                  <span>{name}</span>
+                  <span className="text-gray-500">{CATEGORY_LABELS[categoryOf(name) as UtilityCategory] ?? ''}</span>
+                </button>
+              ))}
+              <button onClick={addTyped}
+                className="w-full text-left text-xs px-3 py-2 rounded-lg border border-dashed border-white/15 text-amber-400 hover:text-amber-300">
+                {providerMatches.length ? `Not listed? Add “${providerQuery.trim()}” as ${CATEGORY_LABELS[form.category]}` : `Add “${providerQuery.trim()}” as ${CATEGORY_LABELS[form.category]} — pick the category below if it is something else`}
+              </button>
+            </div>
+          )}
+
           <Field label="Category" htmlFor="category" required>
             <Select
               id="category"
@@ -315,7 +362,8 @@ export default function AddUtilityModal({ propertyId, onClose, onSuccess }: Prop
           </Field>
 
           <Field label="Provider" required hint={providersForCategory.length === 0 ? `No saved providers under ${CATEGORY_LABELS[form.category]} yet — pick "Other" below to add one.` : 'Any provider with a website login can sync: add the login on the account and Sollux fetches its statements.'}>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-52 overflow-y-auto pr-1">
+            {/* One scroll for the whole form (a box scrolling inside it caught the swipe on a phone). */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
               {providersForCategory.map(name => {
                 return (
                   <button

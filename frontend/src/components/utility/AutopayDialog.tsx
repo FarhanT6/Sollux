@@ -4,6 +4,7 @@ import type { BankAccount } from '../../types';
 import { describeApiError } from '../../lib/apiError';
 import { fmtMoney } from '../../lib/money';
 import { billMonthLabel, fmtDate, todayISO } from '../../lib/date';
+import { autopayStarts } from '../../lib/autopayStarts';
 
 const day = (v: string | null | undefined) => (v ? String(v).slice(0, 10) : null);
 
@@ -38,21 +39,9 @@ export default function AutopayDialog({ account, statements, defaultSince, onClo
 
   useEffect(() => { getBankAccounts().then(b => setBanks(b.filter(x => x.isActive !== false))).catch(() => setBanks([])); }, []);
 
-  // The bills to start from: each recent bill's due date, and today for "only bills from now on".
-  const starts = useMemo(() => {
-    const seen = new Set<string>();
-    const out: { value: string; label: string }[] = [];
-    for (const s of statements.slice(0, 12)) {
-      const due = day(s.dueDate);
-      if (!due || seen.has(due)) continue;
-      seen.add(due);
-      out.push({ value: due, label: `The ${billMonthLabel(s)} bill onward (due ${fmtDate(due, 'MMM d')}${s.amountDue != null ? `, ${fmtMoney(Number(s.amountDue))}` : ''})` });
-    }
-    const today = todayISO();
-    if (!seen.has(today)) out.unshift({ value: today, label: 'Only bills due from today on' });
-    if (!out.some(o => o.value === since)) out.push({ value: since, label: `Bills due from ${fmtDate(since, 'MMM d, yyyy')}` });
-    return out;
-  }, [statements, since]);
+  // The bills to start from: the next ones to come (not in Sollux yet) and each recent bill on file.
+  const starts = useMemo(() => autopayStarts(statements, since), [statements, since]);
+  const startsLater = starts.find(o => o.value === since)?.expected;
 
   useEffect(() => {
     if (!on) { setPreview([]); return; }
@@ -127,7 +116,9 @@ export default function AutopayDialog({ account, statements, defaultSince, onClo
                 <select className="input-dark w-full text-sm" value={since} onChange={e => setSince(e.target.value)}>
                   {starts.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>
-                <span className="block text-xs text-gray-600 mt-1">Bills due before this stay as they are.</span>
+                <span className="block text-xs text-gray-600 mt-1">{startsLater
+                  ? 'Recorded paid on its autopay day once Sollux has the bill. Bills due before it stay as they are.'
+                  : 'Bills due before this stay as they are.'}</span>
               </label>
 
               <div className="rounded-lg p-3" style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.06)' }}>

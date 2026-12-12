@@ -186,11 +186,7 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
     <div>
       {adding === 'pick' && (
         <Panel title="Add an account" subtitle="Which property is it for? (Your own bills can be moved to Personal after.)" onClose={() => setAdding(null)}>
-          <div className="space-y-1">
-            {(sheet?.properties ?? []).filter(p => !p.personal && p.id !== 'personal').map(p => (
-              <button key={p.id} onClick={() => setAdding(p.id)} className="block w-full text-left px-3 py-2 rounded hover:bg-white/5 text-sm text-gray-200">{p.name}</button>
-            ))}
-          </div>
+          <PropertyChoice properties={(sheet?.properties ?? []).filter(p => !p.personal && p.id !== 'personal')} onPick={id => setAdding(id)} />
         </Panel>
       )}
       {adding && adding !== 'pick' && <AddUtilityModal propertyId={adding} onClose={() => setAdding(null)} onSuccess={() => { setAdding(null); void load(); }} />}
@@ -505,18 +501,45 @@ function Cell({ bills, onClick }: { bills: Bill[]; onClick: () => void }) {
   );
 }
 
+/** The property a new account is for: typed to narrow by name or address, Enter picks the first. */
+function PropertyChoice({ properties, onPick }: { properties: { id: string; name: string; address: string; city: string; state: string }[]; onPick: (id: string) => void }) {
+  const [q, setQ] = useState('');
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = properties.filter(p => {
+    const hay = `${p.name} ${p.address} ${p.city} ${p.state}`.toLowerCase();
+    return words.every(w => hay.includes(w));
+  });
+  return (
+    <div>
+      <input autoFocus className="input-dark w-full text-sm mb-2" placeholder="Search properties by name or address" value={q}
+        onChange={e => setQ(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && shown[0]) onPick(shown[0].id); }} />
+      <div className="space-y-1">
+        {shown.map(p => (
+          <button key={p.id} onClick={() => onPick(p.id)} className="block w-full text-left px-3 py-2 rounded hover:bg-white/5">
+            <span className="block text-sm text-gray-200">{p.name}</span>
+            {p.address && p.address !== p.name && <span className="block text-xs text-gray-500">{[p.address, p.city].filter(Boolean).join(', ')}</span>}
+          </button>
+        ))}
+        {!shown.length && <p className="text-xs text-gray-500 px-3 py-2">No property matches &ldquo;{q}&rdquo;.</p>}
+      </div>
+    </div>
+  );
+}
+
 function Panel({ title, subtitle, onClose, children }: { title: string; subtitle?: string; onClose: () => void; children: React.ReactNode }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)' }} onClick={onClose}>
-      <div className="w-full max-w-md rounded-xl p-5" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
-        <div className="flex items-start justify-between mb-3">
+    // Held to the window with its body scrolling: with no height limit a long list (every property under
+    // "Add an account") ran off the screen, and a fixed overlay gives nothing to scroll to reach it.
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)', paddingTop: 'calc(16px + var(--safe-top))', paddingBottom: 'calc(16px + var(--safe-bottom))' }} onClick={onClose}>
+      <div className="w-full max-w-md max-h-full flex flex-col rounded-xl" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3 p-5 pb-3 flex-shrink-0">
           <div>
             <p className="font-semibold text-white">{title}</p>
             {subtitle && <p className="text-xs text-gray-500">{subtitle}</p>}
           </div>
           <button onClick={onClose} className="text-gray-500 hover:text-white" aria-label="Close">✕</button>
         </div>
-        {children}
+        <div className="px-5 pb-5 overflow-y-auto min-h-0 flex-1" style={{ WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain' }}>{children}</div>
       </div>
     </div>
   );
