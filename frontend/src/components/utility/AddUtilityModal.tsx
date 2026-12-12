@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
-import { createUtility, getUtilities, getUnits, upsertUtilityLoan, getLoans } from '../../api/client';
+import { createUtility, getUtilities, getUnits, upsertUtilityLoan, getLoans, type ProviderSuggestion } from '../../api/client';
 import { Modal, Field, Input, Select } from '../ui';
+import ProviderInput from './ProviderInput';
 import type { UtilityCategory, Unit, Loan } from '../../types';
 import { CATEGORY_LABELS, LOAN_TYPE_LABELS, INSURANCE_TYPE_LABELS } from '../../types';
 import { describeApiError, normalizeUrlInput } from '../../lib/apiError';
@@ -120,7 +121,6 @@ export default function AddUtilityModal({ propertyId, onClose, onSuccess }: Prop
     lookupName: '',
   });
   const [selectedTile, setSelectedTile] = useState('');
-  const [otherName, setOtherName] = useState('');
   const [customProviders, setCustomProviders] = useState<Record<string, { slug: string; category: string }>>({});
   const [isLoan, setIsLoan] = useState(false);
   const [loanType, setLoanType] = useState('OTHER');
@@ -210,67 +210,56 @@ export default function AddUtilityModal({ propertyId, onClose, onSuccess }: Prop
   }
 
   function selectCategory(category: string) {
-    // Clear the provider selection too — a tile picked under the old
-    // category rarely still makes sense once the category changes.
-    setSelectedTile('');
-    setOtherName('');
+    // The name typed stays: the category is what kind of account it is, not which company.
     // An insurance account that bills monthly is the exception, not the rule,
     // so start it on a term. Switching back to a utility restores monthly.
     setBillingCadence(category === 'INSURANCE' ? 'TERM' : 'MONTHLY');
-    setForm(prev => ({ ...prev, category: category as UtilityCategory, providerName: '', providerSlug: '' }));
+    setForm(prev => ({ ...prev, category: category as UtilityCategory }));
+  }
+
+  // One field for the company: typed, or picked from what it suggests (ProviderInput) or a tile below.
+  function typeProvider(name: string) {
+    setSelectedTile(allProviders[name] ? name : '');
+    setForm(prev => ({ ...prev, providerName: name, providerSlug: allProviders[name] || 'gmail-fallback' }));
   }
 
   function selectProvider(name: string) {
     setSelectedTile(name);
-    if (name === 'Other') {
-      set('providerName', otherName);
-      set('providerSlug', 'gmail-fallback');
-    } else {
-      set('providerName', name);
-      set('providerSlug', allProviders[name] || 'gmail-fallback');
-    }
+    setForm(prev => ({ ...prev, providerName: name, providerSlug: allProviders[name] || 'gmail-fallback' }));
   }
 
-  // A search across every provider, whatever the category: picking one sets its category.
-  const [providerQuery, setProviderQuery] = useState('');
-  const categoryOf = (name: string): UtilityCategory | undefined =>
-    (customProviders[name]?.category as UtilityCategory | undefined) ?? PROVIDER_CATEGORIES[name];
-  const queryWords = providerQuery.toLowerCase().split(/\s+/).filter(Boolean);
-  const providerMatches = queryWords.length
-    ? Object.keys(allProviders).filter(name => {
-        const hay = `${name} ${CATEGORY_LABELS[categoryOf(name) as UtilityCategory] ?? ''}`.toLowerCase();
-        return queryWords.every(w => hay.includes(w));
-      }).sort((a, b) => Number(!a.toLowerCase().startsWith(queryWords[0])) - Number(!b.toLowerCase().startsWith(queryWords[0])) || a.localeCompare(b))
-    : [];
-  function pickFound(name: string) {
-    const cat = categoryOf(name);
-    if (cat && cat !== form.category) selectCategory(cat);
-    selectProvider(name);
-    setProviderQuery('');
-  }
-  function addTyped() {
-    const name = providerQuery.trim();
-    if (!name) return;
-    setSelectedTile('Other');
-    handleOtherNameChange(name);
-    setProviderQuery('');
+  function pickSuggestion(s: ProviderSuggestion) {
+    if (s.category !== form.category) selectCategory(s.category);
+    setSelectedTile(allProviders[s.name] ? s.name : '');
+    setForm(prev => ({
+      ...prev,
+      providerName: s.name,
+      providerSlug: s.slug || allProviders[s.name] || presetSlug(s.name) || 'gmail-fallback',
+      // Its sign-in page, when Sollux knows it for sure and none was typed.
+      loginUrl: prev.loginUrl || s.site || '',
+    }));
   }
 
-  function handleOtherNameChange(value: string) {
-    setOtherName(value);
-    set('providerName', value);
-    set('providerSlug', 'gmail-fallback');
-  }
+  // A suggestion spelled another way than a preset tile ("SDG&E" and "SDGE") keeps the preset's slug.
+  const squash = (n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const presetSlug = (name: string) => Object.entries(allProviders).find(([n]) => squash(n) === squash(name))?.[1];
+
+  // Shown at once while the server is asked: the preset tiles and the owner's own providers.
+  const categoryOf = (name: string): UtilityCategory =>
+    (customProviders[name]?.category as UtilityCategory | undefined) ?? PROVIDER_CATEGORIES[name] ?? 'OTHER';
+  const localSuggestions: ProviderSuggestion[] = Object.keys(allProviders).map(name => ({
+    name, category: categoryOf(name), source: customProviders[name] ? 'yours' : 'catalog',
+  }));
 
   async function handleSubmit() {
-    if (!form.providerName) { setError('Please select a provider'); return; }
+    if (!form.providerName.trim()) { setError('Please enter the provider'); return; }
     if (!form.useGmail && !form.accountNumber.trim()) { setError('Account number is required'); return; }
     setLoading(true);
     setError('');
     try {
       const account = await createUtility({
         propertyId,
-        providerName: form.providerName,
+        providerName: form.providerName.trim(),
         providerSlug: form.useGmail ? 'gmail-fallback' : form.providerSlug,
         category: form.category,
         accountNumber: form.accountNumber || undefined,
@@ -315,7 +304,7 @@ export default function AddUtilityModal({ propertyId, onClose, onSuccess }: Prop
         <>
           <button className="btn text-xs" onClick={onClose}>Cancel</button>
           {step === 'provider'
-            ? <button className="btn btn-primary text-xs" onClick={() => setStep('credentials')} disabled={!form.providerName}>
+            ? <button className="btn btn-primary text-xs" onClick={() => setStep('credentials')} disabled={!form.providerName.trim()}>
                 Next →
               </button>
             : <button className="btn btn-primary text-xs" onClick={handleSubmit} disabled={loading}>
@@ -327,29 +316,12 @@ export default function AddUtilityModal({ propertyId, onClose, onSuccess }: Prop
     >
       {step === 'provider' ? (
         <div>
-          <Field label="Search providers" htmlFor="provider-search">
-            <Input id="provider-search" autoFocus value={providerQuery}
-              onChange={e => setProviderQuery(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); if (providerMatches[0]) pickFound(providerMatches[0]); else addTyped(); } }}
-              placeholder="e.g. SDG&E, Mohela, Cox, State Farm" />
+          <Field label="Provider" htmlFor="provider" required hint="Type the company's name: it suggests your providers, the companies Sollux knows and ones near this property. One that isn't listed is kept as you type it.">
+            <ProviderInput id="provider" autoFocus value={form.providerName} onChange={typeProvider} onPick={pickSuggestion}
+              propertyId={propertyId} local={localSuggestions} />
           </Field>
-          {queryWords.length > 0 && (
-            <div className="mb-4 -mt-2 space-y-1">
-              {providerMatches.slice(0, 12).map(name => (
-                <button key={name} onClick={() => pickFound(name)}
-                  className="w-full flex items-center justify-between gap-3 text-left text-xs px-3 py-2 rounded-lg border bg-white/5 border-white/10 text-gray-200 hover:border-white/20">
-                  <span>{name}</span>
-                  <span className="text-gray-500">{CATEGORY_LABELS[categoryOf(name) as UtilityCategory] ?? ''}</span>
-                </button>
-              ))}
-              <button onClick={addTyped}
-                className="w-full text-left text-xs px-3 py-2 rounded-lg border border-dashed border-white/15 text-amber-400 hover:text-amber-300">
-                {providerMatches.length ? `Not listed? Add “${providerQuery.trim()}” as ${CATEGORY_LABELS[form.category]}` : `Add “${providerQuery.trim()}” as ${CATEGORY_LABELS[form.category]} — pick the category below if it is something else`}
-              </button>
-            </div>
-          )}
 
-          <Field label="Category" htmlFor="category" required>
+          <Field label="Category" htmlFor="category" required hint="Set for you when you pick a suggestion.">
             <Select
               id="category"
               value={form.category}
@@ -361,11 +333,11 @@ export default function AddUtilityModal({ propertyId, onClose, onSuccess }: Prop
             </Select>
           </Field>
 
-          <Field label="Provider" required hint={providersForCategory.length === 0 ? `No saved providers under ${CATEGORY_LABELS[form.category]} yet — pick "Other" below to add one.` : 'Any provider with a website login can sync: add the login on the account and Sollux fetches its statements.'}>
-            {/* One scroll for the whole form (a box scrolling inside it caught the swipe on a phone). */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
-              {providersForCategory.map(name => {
-                return (
+          {providersForCategory.length > 0 && (
+            <Field label={`Or pick one · ${CATEGORY_LABELS[form.category]}`} hint="Any provider with a website login can sync: add the login on the account and Sollux fetches its statements.">
+              {/* One scroll for the whole form (a box scrolling inside it caught the swipe on a phone). */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+                {providersForCategory.map(name => (
                   <button
                     key={name}
                     onClick={() => selectProvider(name)}
@@ -377,38 +349,11 @@ export default function AddUtilityModal({ propertyId, onClose, onSuccess }: Prop
                   >
                     {name}
                   </button>
-                );
-              })}
-              <button
-                onClick={() => selectProvider('Other')}
-                className={`text-xs px-2 py-2 rounded-lg border text-left transition-colors ${
-                  selectedTile === 'Other'
-                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-400 font-medium'
-                    : 'bg-white/5 border-white/10 text-gray-300 hover:border-white/20'
-                }`}
-              >
-                Other
-              </button>
-            </div>
-          </Field>
-
-          {selectedTile === 'Other' && (
-            <Field label="Utility/service name" htmlFor="other-name" required>
-              <Input
-                id="other-name"
-                autoFocus
-                value={otherName}
-                onChange={e => handleOtherNameChange(e.target.value)}
-                placeholder="e.g. Keystone HOA"
-              />
+                ))}
+              </div>
             </Field>
           )}
 
-          {form.providerName && (
-            <p className="text-xs text-gray-400 mt-1">
-              Selected: <span className="font-medium text-gray-700">{form.providerName}</span>
-            </p>
-          )}
         </div>
       ) : (
         <div>
