@@ -903,6 +903,13 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'Home → To do; a property → To do; Overview');
   }
 
+  // ── 29d. Finding the provider as you type ───────────────────────────────────────────────────────
+  // The add-account form had a dozen preset tiles and an "Other" box: a company not among them was typed
+  // blind, in the wrong category as often as not. Provider suggests as it is typed, like the address field.
+  scn('provider-search', 'Finding a provider as you type',
+    'Add an account: Provider suggests companies as you type — your own (Coastal Hauling), the companies Sollux knows with this property’s state first ("edis" → Southern California Edison), the county’s tax collector ("tax" → Imperial County Treasurer-Tax Collector) and organizations near the property from the map — and picking one sets its category. A name not listed is kept as typed. The property picker scrolls and searches.',
+    'Bills → + Add account → a property → Provider');
+
   // ── 30. Loans: a variable rate, parts, an extension ─────────────────────────────────────────────
   {
     for (const [at, rate] of [[D(y - 2, 0, 1), 8.5], [D(y - 1, 8, 19), 8.0], [D(y - 1, 10, 8), 7.75], [D(y - 1, 11, 19), 7.5], [D(y, 8, 18), 7.25]] as const) await db.indexRate.create({ data: { userId, indexName: 'PRIME', rate, effectiveDate: at } });

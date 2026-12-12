@@ -74,7 +74,8 @@ api.interceptors.response.use(
     // Only real failures: a 4xx is an answer the page itself handles (a
     // deleted record, a bad link), not something that "didn't load".
     const status = err.response?.status;
-    if (method === 'get' && (!status || status >= 500) && !String(err.config?.url ?? '').startsWith('/telemetry')) {
+    // A search dropped because more was typed (an aborted request) is not a failure.
+    if (method === 'get' && !axios.isCancel(err) && (!status || status >= 500) && !String(err.config?.url ?? '').startsWith('/telemetry')) {
       toast(err.response ? "Something didn't load. Pull down or reopen the page to try again." : "You're offline or the server didn't answer. Try again in a moment.", 'error');
     }
     return Promise.reject(err);
@@ -2020,6 +2021,20 @@ export const suggestAddresses = (q: string, session: string, signal?: AbortSigna
   api.get<{ suggestions: AddressSuggestion[] }>('/address/suggest', { params: { q, session }, signal }).then(r => r.data.suggestions);
 export const getAddressDetails = (placeId: string, session: string) =>
   api.get<AddressParts>('/address/details', { params: { placeId, session } }).then(r => r.data);
+
+// ─── Provider suggestions (routes/providers.ts) ──────────
+export interface ProviderSuggestion {
+  name: string;
+  category: import('../types').UtilityCategory;
+  /** yours: an account you have; catalog: a company Sollux knows; county: this property's tax collector; nearby: found on the map. */
+  source: 'yours' | 'catalog' | 'county' | 'nearby';
+  detail?: string;
+  slug?: string;
+  /** Its website or sign-in page, when Sollux knows it for sure. */
+  site?: string;
+}
+export const suggestProviders = (q: string, propertyId: string | undefined, signal?: AbortSignal) =>
+  api.get<{ suggestions: ProviderSuggestion[] }>('/providers/suggest', { params: { q, propertyId }, signal }).then(r => r.data.suggestions);
 
 // ─── Back rent from a known figure (routes/leases.ts, lib/arrearsAsOf.ts) ──
 export interface ArrearsAsOf { balance: number; current: number; lastRolled: string | null; saved: boolean; lines: { kind: 'payment' | 'month'; label: string; date: string; amount: number }[] }
