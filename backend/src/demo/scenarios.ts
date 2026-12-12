@@ -253,7 +253,7 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       c.bump('payments', (await settleAutopay(tm.id, { today: TODAY })).length);
     }
     scn('autopay', 'A phone bill on autopay that nobody logs',
-      'The carrier takes each bill two days before it is due. Marked as on autopay (from the operating account), each bill is recorded paid on that day — "Autopay — recorded by Sollux" — so none reads overdue; the next one shows "Autopay takes it …", and the pay planner keeps that money in the operating account. Deleting one of those payments (it did not go through) leaves that bill unpaid for good.',
+      'The carrier takes each bill two days before it is due. Marked as on autopay (from the operating account), each bill is recorded paid on that day — "Autopay — recorded by Sollux" — so none reads overdue; the next one shows "Autopay takes it …", and the pay planner keeps that money in the operating account. Deleting one of those payments (it did not go through) leaves that bill unpaid for good. Autopay… → Paid by autopay from lists the next two bills too (not in Sollux yet, worked out from the bills\' usual due day), so autopay can start with next month\'s bill.',
       `Personal → T-Mobile (Family plan) → More… → Autopay…; Bills → the Autopay tag; Ask Sollux "plan my payments"`);
   }
 
