@@ -159,6 +159,8 @@ export async function buildPayPlan(userId: string, opts: {
    * no utility bill.
    */
   loans?: { loanId: string; amount: number; dueDate: string }[];
+  /** Cash or app money the owner has put toward payments themselves (by the wallet's label): not there to deposit. */
+  fundsHeld?: Record<string, number>;
 } = {}): Promise<PayPlan> {
   const horizonDays = Math.max(1, Math.min(90, opts.horizonDays ?? 14));
   const cushion = Math.max(0, opts.cushion ?? 0);
@@ -237,6 +239,10 @@ export async function buildPayPlan(userId: string, opts: {
       if (Number(w.balance) > 0.005) funds.push({ label: w.label, amount: r2(Number(w.balance)), detail: null, asOf: today.toISOString() });
     }
   } catch { /* wallets not set up */ }
+  for (const f of funds) {
+    const held = Math.max(0, opts.fundsHeld?.[f.label] ?? 0);
+    if (held > 0.005) { f.amount = r2(Math.max(0, f.amount - held)); f.detail = [f.detail, `${money2(held)} of it put toward payments`].filter(Boolean).join(' · '); }
+  }
   for (const a of rawAccounts.filter(x => x.accountType === 'CASH_POOL')) {
     const kind = WALLET_WORDS.find(([re]) => re.test(a.name))?.[1] ?? null;
     const snap = a.balances[0];
@@ -426,7 +432,9 @@ export async function buildPayPlan(userId: string, opts: {
   const paysFrom = (a: PlanAccount) => open.filter(o => o.payFrom[0]?.accountId === a.id);
   const firstDue = (a: PlanAccount) => paysFrom(a)[0]?.dueDate ?? '';
   let short = 0;
-  for (const a of accounts.filter(x => x.remaining < -0.005).sort((x, y) => firstDue(x).localeCompare(firstDue(y)))) {
+  // Only an account the plan pays from: one already below zero from what is pending, with nothing planned from it,
+  // is not this plan's to make up (it was told to take a deposit "short for" nothing).
+  for (const a of accounts.filter(x => x.remaining < -0.005 && x.assigned > 0.005).sort((x, y) => firstDue(x).localeCompare(firstDue(y)))) {
     a.shortBy = r2(-a.remaining);
     const what = paysFrom(a).map(o => o.label).join(', ');
     const why = `${a.name} is ${money2(a.shortBy)} short for ${what}`;

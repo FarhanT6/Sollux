@@ -62,6 +62,22 @@ test('only the loans picked, at the amounts picked; the owner\'s account followe
   assert.equal(plan.totals.short, 0);
 });
 
+test('an account below zero with nothing planned from it takes no deposit; cash put toward a lender is not deposited too', { skip }, async () => {
+  const neg = await api.db.bankAccount.create({ data: { userId: ids.user, name: 'SAVINGS ...3333', bank: 'Example Bank', last4: '3333', accountType: 'SAVINGS' } as any });
+  await api.db.bankBalance.create({ data: { bankAccountId: neg.id, balance: 100, available: 100, asOfDate: new Date(), source: 'plaid' } as any });
+  await api.db.pendingOutflow.create({ data: { userId: ids.user, bankAccountId: neg.id, amount: 400, description: 'A check not cashed yet', kind: 'CHECK', direction: 'OUT', expectedDate: new Date() } as any });
+  const plan = await (await post('/pay-plan/loans', { loans: [{ loanId: ids.a, amount: 1000, dueDate: due }], fundsHeld: { Cash: 600 } })).json() as any;
+  assert.equal(plan.deposits.filter((d: any) => d.intoAccountId === neg.id).length, 0);
+  assert.equal(plan.accounts.find((a: any) => a.id === neg.id).shortBy, 0);
+  assert.equal(plan.funds.find((f: any) => f.label === 'Cash').amount, 400);
+  // Nothing from a bank: the accounts are still listed to allocate by.
+  const none = await (await post('/pay-plan/loans', { loans: [] })).json() as any;
+  assert.ok(none.accounts.length >= 3);
+  assert.equal(none.obligations.length, 0);
+  await api.db.pendingOutflow.deleteMany({ where: { bankAccountId: neg.id } });
+  await api.db.bankAccount.update({ where: { id: neg.id }, data: { isActive: false } });
+});
+
 test('a part already sent and still pending does not make the rest read as sent', { skip }, async () => {
   await api.db.pendingOutflow.create({ data: { userId: ids.user, bankAccountId: ids.x1111, amount: 4000, description: 'Part of the month sent', kind: 'SCHEDULED', direction: 'OUT', expectedDate: new Date(`${due}T00:00:00Z`), loanId: ids.c } as any });
   const plan = await (await post('/pay-plan/loans', { loans: [{ loanId: ids.c, amount: 1000, dueDate: due }] })).json() as any;

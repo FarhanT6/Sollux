@@ -927,6 +927,12 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
   scn('loan-selection', 'Paying several loans at once',
     'Tick loans on Payments by month and Review and pay: what they add up to this month, their balance and interest rate weighted by it, this month\'s interest and principal, what is late and the late fees at stake, which mature within a year; where to pay each from by the bank balances — each from one account, cash and checks on hand deposited first where one comes up short, a transfer for the rest, any account picked by hand followed — and Log them as paid together (pending on each account until the bank shows it; one already logged is skipped and named). Copy the list to work through.',
     'Money → Finances → Loans → Payments by month → tick loans → Review and pay…');
+  scn('loan-selection-money', 'Every account and the cash, to allocate by',
+    'Review and pay lists every checking and savings account (balance, pending out, what it can spend, what these payments take, what is left) and the cash and app balances; Pay from shows each account\'s spendable amount and offers Cash and the apps for a lender paid that way — a payment from Cash comes out of the Cash wallet when logged, and the plan does not also deposit that cash. An account already below zero from pending items, with nothing planned from it, is not told to take a deposit.',
+    'Money → Finances → Loans → Payments by month → tick loans → Review and pay… → Your money');
+  scn('back-rent-why', 'Paid, but the back rent did not go away',
+    'A tenant with back rent: the rent row reads "paid · back rent owed" once the month is paid, and the payment history says which months the back rent is for and why each is short — nothing logged for it, part of it, or its payment put toward back rent instead — with Log it for <month> (paid and not logged) and Set back rent… (not owed). Log payment says the same and where this payment goes.',
+    'Rent & tenants → a tenant with back rent → open the row');
 
   // ── 30. Loans: a variable rate, parts, an extension ─────────────────────────────────────────────
   {
