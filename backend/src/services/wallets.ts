@@ -1,6 +1,13 @@
 /**
  * Cash, check and payment-app balances (Finances -> Income -> Cash, checks & apps).
  *
+ * A wallet counts from its start date with the balance it had that day: everything dated before it —
+ * rent, bank lines, spending, corrections — stays listed as history but is not in the balance, so the
+ * owner can start fresh from a day (startFresh) without deleting what came before. It used to apply the
+ * date to rent alone: every other entry counted whatever its date, so a fresh start from Dec 1 still
+ * carried November's withdrawals and spending. A check counts by the day it came in, and its deposit
+ * with it (one received before the start is history, its deposit too).
+ *
  * One wallet per kind — Cash, Venmo, Cash App, PayPal, Apple Cash, and Checks
  * (checks and money orders received and not yet deposited: each rent check is
  * on hand until it is deposited into a bank account, one or several at a time
@@ -30,6 +37,9 @@ export const MOVEMENT_TYPES = ['TO_BANK', 'FROM_BANK', 'SPENT', 'TO_WALLET', 'FR
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const monthStart = (d = new Date()) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
+/** How far back history before a wallet's start is listed. */
+const HISTORY_MONTHS = 18;
+const monthsBefore = (d: Date, n: number) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - n, d.getUTCDate()));
 
 /** The owner's wallets, made on first use (starting the first of this month). */
 export async function ensureWallets(userId: string) {
@@ -50,6 +60,10 @@ export interface WalletEntry {
   deposited?: { date: string; bankAccountName: string | null } | null;
   /** What money in or spending was for, and the property spending was for. */
   category?: string | null; categoryLabel?: string | null; propertyId?: string | null; propertyName?: string | null;
+  /** The day it counts by: its own date, or for a check's deposit the day the check came in. */
+  countsFrom: string;
+  /** In the balance: counted from the wallet's start date on. Before it, history only. */
+  counted: boolean;
 }
 
 /** Each wallet's balance and what went in and out of it. */
@@ -69,19 +83,28 @@ export async function walletReport(userId: string) {
   for (const w of WALLET_KINDS.map(k => wallets.find(x => x.kind === k)!).filter(Boolean)) {
     const isCheck = w.kind === 'CHECK';
     const rent = await db.rentPayment.findMany({
-      where: { method: { in: METHODS[w.kind as WalletKind] as any[] }, status: 'RECEIVED', paidDate: { gte: w.startedAt }, lease: { unit: { property: { userId } } } },
+      // The history before the start too, to list it (not to count it).
+      where: { method: { in: METHODS[w.kind as WalletKind] as any[] }, status: 'RECEIVED', paidDate: { gte: monthsBefore(w.startedAt, HISTORY_MONTHS) }, lease: { unit: { property: { userId } } } },
       select: { id: true, paidDate: true, amount: true, method: true, notes: true, bankAccountId: true, depositedAt: true, lease: { select: { unit: { select: { unitLabel: true, property: { select: { nickname: true, address: true } } } }, leaseTenants: { select: { tenant: { select: { fullName: true } } }, take: 1 } } } },
       orderBy: [{ paidDate: 'desc' }, { createdAt: 'desc' }],
     });
     // A check with a bank account went in: on the day recorded, else the day it was received.
     const depositOf = (r: (typeof rent)[number]) => (isCheck && r.bankAccountId ? (r.depositedAt ?? r.paidDate) : null);
     const mine = movements.filter(m => m.walletId === w.id);
+    const start = w.startedAt.toISOString().slice(0, 10);
+    const ymd = (d: Date) => d.toISOString().slice(0, 10);
+    // A check's deposit counts by the check: a hand-recorded check's deposit names it.
+    const movementCountsFrom = (m: (typeof mine)[number]) => {
+      const check = m.source === 'check-deposit' ? mine.find(c => c.id === m.sourceRef) : undefined;
+      return ymd(check ? check.date : m.date);
+    };
     const what = (r: (typeof rent)[number]) => `${r.method === 'MONEY_ORDER' ? 'Money order' : isCheck ? 'Check' : 'Rent'} from ${r.lease.leaseTenants[0]?.tenant.fullName ?? 'a tenant'} · ${r.lease.unit.property.nickname || r.lease.unit.property.address}${r.lease.unit.unitLabel ? ` ${r.lease.unit.unitLabel}` : ''}`;
     const entries: WalletEntry[] = [
       ...rent.map(r => {
         const dep = depositOf(r);
         return {
           id: `rent-${r.id}`, date: r.paidDate.toISOString().slice(0, 10), amount: Number(r.amount), kind: 'RENT', description: what(r),
+          countsFrom: ymd(r.paidDate), counted: ymd(r.paidDate) >= start,
           rentPaymentId: r.id, method: r.method, checkNumber: isCheck ? checkNumber(r.notes) : null,
           deposited: dep ? { date: dep.toISOString().slice(0, 10), bankAccountName: bankName(r.bankAccountId) } : null,
         };
@@ -89,6 +112,7 @@ export async function walletReport(userId: string) {
       // Each deposit takes its check out of what is on hand.
       ...rent.filter(r => depositOf(r)).map(r => ({
         id: `dep-${r.id}`, date: depositOf(r)!.toISOString().slice(0, 10), amount: -Number(r.amount), kind: 'CHECK_DEPOSIT',
+        countsFrom: ymd(r.paidDate), counted: ymd(r.paidDate) >= start,
         description: `${checkNumber(r.notes) ? `#${checkNumber(r.notes)} · ` : ''}${what(r)}`, bankAccountId: r.bankAccountId, bankAccountName: bankName(r.bankAccountId), rentPaymentId: r.id,
       })),
       ...mine.map(m => {
@@ -96,30 +120,42 @@ export async function walletReport(userId: string) {
         const dep = isCheck && m.type === 'OTHER_IN' ? mine.find(d => d.source === 'check-deposit' && d.sourceRef === m.id) : undefined;
         return {
           id: m.id, movementId: m.id, date: m.date.toISOString().slice(0, 10), amount: Number(m.amount), kind: isCheck && m.source === 'check-deposit' ? 'CHECK_DEPOSIT' : m.type,
+          countsFrom: movementCountsFrom(m), counted: movementCountsFrom(m) >= start,
           description: m.description ?? '', bankAccountId: m.bankAccountId, bankAccountName: bankName(m.bankAccountId), source: m.source,
           category: m.category, categoryLabel: walletCategory(m.category)?.label ?? null, propertyId: m.propertyId, propertyName: propertyName(m.propertyId),
           ...(isCheck && m.type === 'OTHER_IN' ? { deposited: dep ? { date: dep.date.toISOString().slice(0, 10), bankAccountName: bankName(dep.bankAccountId) } : null } : {}),
         };
       }),
     ].sort((a, b) => b.date.localeCompare(a.date));
-    const rentIn = r2(rent.reduce((t, r) => t + Number(r.amount), 0));
-    const deposited = r2(rent.filter(r => depositOf(r)).reduce((t, r) => t + Number(r.amount), 0));
-    const moved = r2(mine.reduce((t, m) => t + Number(m.amount), 0));
+    // What counts: from the start date on. The rest is listed as history.
+    const counted = entries.filter(e => e.counted);
+    const sum = (l: WalletEntry[]) => r2(l.reduce((t, e) => t + e.amount, 0));
+    const rentIn = sum(counted.filter(e => e.kind === 'RENT'));
     out.push({
-      id: w.id, kind: w.kind, label: WALLET_LABEL[w.kind as WalletKind], startedAt: w.startedAt.toISOString().slice(0, 10), openingBalance: Number(w.openingBalance),
-      rentIn, movedIn: r2(mine.filter(m => Number(m.amount) > 0).reduce((t, m) => t + Number(m.amount), 0)),
-      movedOut: r2(deposited - mine.filter(m => Number(m.amount) < 0).reduce((t, m) => t + Number(m.amount), 0)),
-      balance: r2(Number(w.openingBalance) + rentIn - deposited + moved), entries,
+      id: w.id, kind: w.kind, label: WALLET_LABEL[w.kind as WalletKind], startedAt: start, openingBalance: Number(w.openingBalance),
+      rentIn, movedIn: sum(counted.filter(e => e.kind !== 'RENT' && e.amount > 0)),
+      movedOut: r2(-sum(counted.filter(e => e.amount < 0))),
+      balance: r2(Number(w.openingBalance) + sum(counted)), entries,
       // Checks not deposited yet, oldest first: what to take to the bank.
       ...(isCheck ? { onHand: [
-        ...rent.filter(r => !depositOf(r)).reverse().map(r => ({ rentPaymentId: r.id, movementId: null, date: r.paidDate.toISOString().slice(0, 10), amount: Number(r.amount), checkNumber: checkNumber(r.notes), description: what(r), manual: false })),
+        ...rent.filter(r => !depositOf(r) && ymd(r.paidDate) >= start).reverse().map(r => ({ rentPaymentId: r.id, movementId: null, date: r.paidDate.toISOString().slice(0, 10), amount: Number(r.amount), checkNumber: checkNumber(r.notes), description: what(r), manual: false })),
         // Checks recorded here by hand (not logged as rent), not deposited yet.
-        ...mine.filter(m => m.type === 'OTHER_IN' && !mine.some(d => d.source === 'check-deposit' && d.sourceRef === m.id)).reverse()
+        ...mine.filter(m => m.type === 'OTHER_IN' && ymd(m.date) >= start && !mine.some(d => d.source === 'check-deposit' && d.sourceRef === m.id)).reverse()
           .map(m => ({ rentPaymentId: null, movementId: m.id, date: m.date.toISOString().slice(0, 10), amount: Number(m.amount), checkNumber: checkNumber(m.description), description: m.description || 'Check', manual: true })),
       ].sort((a, b) => a.date.localeCompare(b.date)) } : {}),
     });
   }
   return { wallets: out, total: r2(out.reduce((t, w) => t + w.balance, 0)), categories: { income: INCOME_CATEGORIES, spending: SPEND_CATEGORIES } };
+}
+
+/**
+ * Start fresh: each wallet given counts from the day, with the balance it had that day. Nothing is
+ * deleted — what came before stays listed as history.
+ */
+export async function startFresh(userId: string, date: Date, balances: { walletId: string; openingBalance: number }[]) {
+  const mine = await db.wallet.findMany({ where: { userId, id: { in: balances.map(b => b.walletId) } }, select: { id: true } });
+  if (mine.length !== new Set(balances.map(b => b.walletId)).size) throw Object.assign(new Error('Wallet not found'), { status: 404 });
+  await db.$transaction(balances.map(b => db.wallet.update({ where: { id: b.walletId }, data: { startedAt: date, openingBalance: r2(b.openingBalance) } })));
 }
 
 /** Record money into or out of a wallet. Moving to another wallet records both sides. */

@@ -910,6 +910,19 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     'Add an account: Provider suggests companies as you type — your own (Coastal Hauling), the companies Sollux knows with this property’s state first ("edis" → Southern California Edison), the county’s tax collector ("tax" → Imperial County Treasurer-Tax Collector) and organizations near the property from the map — and picking one sets its category. A name not listed is kept as typed. The property picker scrolls and searches.',
     'Bills → + Add account → a property → Provider');
 
+  // ── 29e. Lost track of the cash for a while: start fresh ───────────────────────────────────────
+  // A wallet's start date used to apply to rent alone: withdrawals, deposits and spending before it
+  // still counted, so starting fresh from the 1st kept the muddled weeks in the balance.
+  {
+    const cash = await db.wallet.findFirst({ where: { userId, kind: 'CASH' } });
+    if (cash) {
+      await db.wallet.update({ where: { id: cash.id }, data: { startedAt: addMonths(firstOf(TODAY), -1), openingBalance: 420 } });
+      scn('wallet-fresh-start', 'Lost track of the cash for a while: start fresh',
+        'Cash counts from the first of last month with the $420.00 counted that day; the months before stay listed under it as history, out of the balance. Running, By month and By year show each period begun with what the one before ended on. Start fresh from a date… takes what you had that day, or what you have now and works back from what is recorded since.',
+        'Money → Income → Cash, checks & apps → Cash');
+    }
+  }
+
   // ── 30. Loans: a variable rate, parts, an extension ─────────────────────────────────────────────
   {
     for (const [at, rate] of [[D(y - 2, 0, 1), 8.5], [D(y - 1, 8, 19), 8.0], [D(y - 1, 10, 8), 7.75], [D(y - 1, 11, 19), 7.5], [D(y, 8, 18), 7.25]] as const) await db.indexRate.create({ data: { userId, indexName: 'PRIME', rate, effectiveDate: at } });

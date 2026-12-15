@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import DepositRead from '../components/income/DepositRead';
 import LogRentPaymentModal from '../components/tenant/LogRentPaymentModal';
-import { getWallets, getLeases, updateWallet, addWalletMovement, updateWalletMovement, deleteWalletMovement, getBankAccounts, getProperties, depositChecks, undoCheckDeposit, type WalletsT, type WalletT, type WalletEntryT, type WalletMovementType, type WalletKind } from '../api/client';
+import { getWallets, getLeases, addWalletMovement, updateWalletMovement, deleteWalletMovement, getBankAccounts, getProperties, depositChecks, undoCheckDeposit, type WalletsT, type WalletT, type WalletEntryT, type WalletMovementType, type WalletKind } from '../api/client';
 import type { BankAccount, Lease, Property, RentPaymentMethod } from '../types';
 import { fmtMoney } from '../lib/money';
 import { fmtDate, todayISO } from '../lib/date';
@@ -10,6 +10,8 @@ import { bankAccountLabel } from '../lib/bankAccountLabel';
 import { Link } from 'react-router-dom';
 import { moneyPicture, BANKING_PAGE } from '../lib/moneyPicture';
 import LeasePicker from '../components/ui/LeasePicker';
+import WalletFreshStart from '../components/income/WalletFreshStart';
+import { walletPeriod, periodChoices, type WalletPeriod, type PeriodView } from '../lib/walletPeriods';
 
 /**
  * Cash, checks & apps: what's sitting in cash, checks not yet deposited, Venmo,
@@ -18,6 +20,11 @@ import LeasePicker from '../components/ui/LeasePicker';
  * start date counts in; a "transferred to your bank" email from the app takes it
  * out to that bank account; the owner records the rest — cash deposited or
  * spent, money moved between apps, a correction.
+ *
+ * Looked at running (from each wallet's start, no month or year break), by month or by year
+ * (lib/walletPeriods.ts) — each period begins with the balance the one before ended on. Start fresh
+ * from a date (components/income/WalletFreshStart.tsx) when the records got away from the owner: what
+ * came before stays listed as history, out of the balance.
  */
 
 /** Where an entry came from, when Sollux recorded it on its own. */
@@ -37,12 +44,16 @@ export default function WalletsPage() {
   const [properties, setProperties] = useState<Property[]>([]);
   const [open, setOpen] = useState<string | null>(null);
   const [err, setErr] = useState('');
+  const [period, setPeriod] = useState<WalletPeriod>({ kind: 'running' });
+  const [fresh, setFresh] = useState<{ only?: string } | null>(null);
   useEffect(() => {
     void getWallets().then(setData).catch(e => setErr(describeApiError(e, 'Could not load balances.')));
     void getBankAccounts().then(b => { setAllAccounts(b); setBanks(b.filter(x => x.accountType !== 'CREDIT_CARD')); }).catch(() => {});
     void getProperties().then(setProperties).catch(() => {});
   }, []);
   if (!data) return err ? <p className="text-sm text-red-400">{err}</p> : <p className="text-sm text-gray-500">Loading…</p>;
+  const choices = periodChoices(data.wallets);
+  const views = new Map(data.wallets.map(w => [w.id, walletPeriod(w, period)]));
   // The bank accounts beside this: one total, the same as Settings → Banking and the Overview.
   const picture = allAccounts ? moneyPicture(allAccounts as any[], data) : null;
   const bankAfter = picture ? picture.banks.accounts.reduce((t, a: any) => t + Number(a.afterPending ?? a.available ?? a.balance ?? 0), 0) : 0;
@@ -62,17 +73,58 @@ export default function WalletsPage() {
         <p className="text-xs text-gray-500 mt-0.5">Rent you log as cash, a check or money order, Venmo, Cash App, PayPal or Apple Cash adds to that balance. A check stays under Checks until you mark it deposited (or pick the bank account when you log it). Sollux watches your connected banks and the apps' emails and records on its own: an app's transfer to your bank, money added to an app from your bank, ATM and cash withdrawals (into Cash) and cash deposits (out of Cash) — the same move seen in both is recorded once. Record the rest yourself: cash spent, money moved between apps, a correction.</p>
       </div>
       {err && <p className="text-sm text-red-400">{err}</p>}
+      <PeriodSwitch period={period} onChange={setPeriod} choices={choices} onFresh={() => setFresh({})} />
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        {data.wallets.map(w => (
-          <button key={w.id} onClick={() => setOpen(open === w.id ? null : w.id)} className={`stat-card text-left ${open === w.id ? 'ring-1 ring-amber-400/60' : ''}`}>
-            <p className="text-xs text-gray-500">{w.label}</p>
-            <p className={`text-lg font-semibold ${w.balance < 0 ? 'text-red-400' : 'text-white'}`}>{fmtMoney(w.balance)}</p>
-            <p className="text-xs text-gray-500">{w.kind === 'CHECK' ? `${w.onHand?.length ?? 0} on hand · ${fmtMoney(w.movedOut)} deposited` : `${fmtMoney(w.rentIn)} rent in · ${fmtMoney(w.movedOut)} out`}</p>
-          </button>
-        ))}
+        {data.wallets.map(w => {
+          const v = views.get(w.id)!;
+          const bal = period.kind === 'running' ? w.balance : v.closing;
+          return (
+            <button key={w.id} onClick={() => setOpen(open === w.id ? null : w.id)} className={`stat-card text-left ${open === w.id ? 'ring-1 ring-amber-400/60' : ''}`}>
+              <p className="text-xs text-gray-500">{w.label}{period.kind !== 'running' && <span className="text-gray-600"> · {v.to < todayISO() ? 'ended' : 'now'}</span>}</p>
+              <p className={`text-lg font-semibold ${bal != null && bal < 0 ? 'text-red-400' : bal == null ? 'text-gray-600' : 'text-white'}`}>{bal == null ? '—' : fmtMoney(bal)}</p>
+              <p className="text-xs text-gray-500">
+                {v.beforeCount === 'all' ? `Before the count (from ${fmtDate(w.startedAt, 'MMM d')})`
+                  : period.kind === 'running' && w.kind === 'CHECK' ? `${w.onHand?.length ?? 0} on hand · ${fmtMoney(w.movedOut)} deposited`
+                  : period.kind === 'running' ? `${fmtMoney(w.rentIn)} rent in · ${fmtMoney(w.movedOut)} out`
+                  : `+${fmtMoney(v.moneyIn)} in · −${fmtMoney(v.moneyOut)} out`}
+              </p>
+              <p className="text-[11px] text-gray-600 mt-0.5">from {fmtDate(w.startedAt, 'MMM d, yyyy')}</p>
+            </button>
+          );
+        })}
       </div>
-      {open && <WalletDetail w={data.wallets.find(x => x.id === open)!} all={data.wallets} banks={banks} properties={properties} cats={data.categories} onChange={setData} />}
+      {open && <WalletDetail w={data.wallets.find(x => x.id === open)!} view={views.get(open)!} period={period} all={data.wallets} banks={banks} properties={properties} cats={data.categories} onChange={setData} onFresh={() => setFresh({ only: open })} />}
+      {fresh && <WalletFreshStart data={data} only={fresh.only} onClose={() => setFresh(null)} onSaved={d => { setData(d); setFresh(null); }} />}
       <OtherMoney data={data} properties={properties} onChange={setData} />
+    </div>
+  );
+}
+
+/**
+ * Running (no month or year break), one month or one year — and Start fresh, for when the records
+ * got away and counting should begin again from a day.
+ */
+function PeriodSwitch({ period, onChange, choices, onFresh }: { period: WalletPeriod; onChange: (p: WalletPeriod) => void; choices: { months: string[]; years: string[] }; onFresh: () => void }) {
+  const chip = (on: boolean) => `text-xs px-2.5 py-1 rounded-lg ${on ? 'text-white' : 'text-gray-500 hover:text-gray-300'}`;
+  const bg = (on: boolean) => ({ background: on ? 'rgba(255,255,255,0.08)' : 'transparent' });
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="flex gap-1 items-center">
+        <button className={chip(period.kind === 'running')} style={bg(period.kind === 'running')} onClick={() => onChange({ kind: 'running' })} title="From each wallet's start, carried on with no month or year break">Running</button>
+        <button className={chip(period.kind === 'month')} style={bg(period.kind === 'month')} onClick={() => onChange({ kind: 'month', ym: period.kind === 'month' ? period.ym : choices.months[0] })}>By month</button>
+        <button className={chip(period.kind === 'year')} style={bg(period.kind === 'year')} onClick={() => onChange({ kind: 'year', y: period.kind === 'year' ? period.y : choices.years[0] })}>By year</button>
+      </div>
+      {period.kind === 'month' && (
+        <select className="input-dark text-xs" value={period.ym} onChange={e => onChange({ kind: 'month', ym: e.target.value })}>
+          {choices.months.map(m => <option key={m} value={m}>{fmtDate(`${m}-01`, 'MMMM yyyy')}</option>)}
+        </select>
+      )}
+      {period.kind === 'year' && (
+        <select className="input-dark text-xs" value={period.y} onChange={e => onChange({ kind: 'year', y: e.target.value })}>
+          {choices.years.map(y => <option key={y} value={y}>{y}</option>)}
+        </select>
+      )}
+      <button onClick={onFresh} className="ml-auto text-xs text-amber-400 hover:text-amber-300" title="Lost track for a while? Count again from a date — what came before stays listed as history">Start fresh from a date…</button>
     </div>
   );
 }
@@ -189,7 +241,7 @@ function OtherMoney({ data, properties, onChange }: { data: WalletsT; properties
   );
 }
 
-function WalletDetail({ w, all, banks, properties, cats, onChange }: { w: WalletT; all: WalletT[]; banks: BankAccount[]; properties: Property[]; cats: Cats; onChange: (d: WalletsT) => void }) {
+function WalletDetail({ w, view, period, all, banks, properties, cats, onChange, onFresh }: { w: WalletT; view: PeriodView; period: WalletPeriod; all: WalletT[]; banks: BankAccount[]; properties: Property[]; cats: Cats; onChange: (d: WalletsT) => void; onFresh: () => void }) {
   // RENT is not an entry of the wallet's own: it is logged on the tenant as rent paid this way, and shows here from there.
   const [form, setForm] = useState({ date: todayISO(), amount: '', type: 'TO_BANK' as WalletMovementType | 'RENT', bankAccountId: '', toWalletId: '', description: '', category: '', propertyId: '' });
   const [leases, setLeases] = useState<Lease[] | null>(null);
@@ -201,8 +253,6 @@ function WalletDetail({ w, all, banks, properties, cats, onChange }: { w: Wallet
       .then(ls => setLeases([...ls].sort((a, b) => leaseLabel(a).localeCompare(leaseLabel(b)))))
       .catch(e => { setLeases([]); setErr(describeApiError(e, 'Could not load tenants.')); });
   }, [form.type, leases]);
-  const [opening, setOpening] = useState(String(w.openingBalance || ''));
-  const [startedAt, setStartedAt] = useState(w.startedAt);
   const [err, setErr] = useState('');
   const input = 'input-dark text-sm w-full';
   const label = 'block text-xs text-gray-500 mb-1';
@@ -230,13 +280,12 @@ function WalletDetail({ w, all, banks, properties, cats, onChange }: { w: Wallet
   return (
     <div className="rounded-xl p-4 space-y-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.06)' }}>
       {w.kind === 'CHECK' && <ChecksOnHand w={w} banks={banks} onChange={onChange} />}
-      <div className="flex flex-wrap items-end gap-3">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <p className="text-sm font-semibold text-white mr-auto">{w.label}</p>
-        <div><span className={label}>Counting from</span><input type="date" className="input-dark text-sm" value={startedAt} onChange={e => setStartedAt(e.target.value)} /></div>
-        <div><span className={label}>Balance on that day</span><input type="number" step="0.01" className="input-dark text-sm w-32" value={opening} onChange={e => setOpening(e.target.value)} placeholder="0.00" /></div>
-        <button className="btn text-xs" disabled={Number(opening || 0) === w.openingBalance && startedAt === w.startedAt}
-          onClick={async () => { try { onChange(await updateWallet(w.id, { openingBalance: Number(opening || 0), startedAt })); } catch (e) { setErr(describeApiError(e, 'Not saved.')); } }}>Save</button>
+        <p className="text-xs text-gray-400">Counting from {fmtDate(w.startedAt, 'MMM d, yyyy')} with {fmtMoney(w.openingBalance)} that day</p>
+        <button onClick={onFresh} className="text-xs text-amber-400 hover:text-amber-300">Start fresh…</button>
       </div>
+      <PeriodLine w={w} view={view} period={period} />
 
       <div className="grid grid-cols-2 md:grid-cols-6 gap-3 items-end">
         <div className="md:col-span-2"><span className={label}>Where it went (or came from)</span>
@@ -287,22 +336,48 @@ function WalletDetail({ w, all, banks, properties, cats, onChange }: { w: Wallet
       )}
 
       <table className="table-base">
-        <thead><tr><th className="pl-0">Date</th><th>What</th><th>Details</th><th className="text-right">Amount</th><th /></tr></thead>
+        <thead><tr><th className="pl-0">Date</th><th>What</th><th>Details</th><th className="text-right">Amount</th><th className="text-right hidden sm:table-cell">Balance</th><th /></tr></thead>
         <tbody>
-          {w.entries.map(e => (
-            <tr key={e.id}>
+          {view.entries.map((e, i) => (
+            <Fragment key={e.id}>
+            {!e.counted && (i === 0 || view.entries[i - 1].counted) && (
+              <tr><td colSpan={6} className="pl-0 pt-3 text-xs text-gray-500" style={{ borderTop: '1px dashed rgba(255,255,255,0.12)' }}>
+                {i > 0 && <span className="block text-gray-400 mb-0.5">Counting starts {fmtDate(w.startedAt, 'MMM d, yyyy')} with {fmtMoney(w.openingBalance)}</span>}
+                Before {fmtDate(w.startedAt, 'MMM d, yyyy')} — history, kept for the record and not in the balance
+              </td></tr>
+            )}
+            <tr className={e.counted ? '' : 'opacity-60'}>
               <td className="pl-0 text-gray-400 whitespace-nowrap">{fmtDate(e.date, 'MMM d, yyyy')}</td>
               <td className="text-gray-300">{e.kind === 'RENT' && e.method === 'MONEY_ORDER' ? 'Money order received' : e.kind === 'RENT' && w.kind === 'CHECK' ? 'Check received' : e.kind === 'OTHER_IN' && w.kind === 'CHECK' ? 'Check received (by hand)' : e.kind === 'FROM_BANK' && w.kind === 'CASH' ? 'Withdrawn from a bank' : e.kind === 'FROM_BANK' ? 'Added from a bank' : TYPE_LABEL[e.kind] ?? e.kind}{e.source && SOURCE_NOTE[e.source] && <span className="block text-xs text-gray-600">{SOURCE_NOTE[e.source]}</span>}</td>
               <td className="text-gray-400 text-xs"><CategoryTag e={e} cats={cats} properties={properties} onChange={onChange} />{(e.kind === 'TO_BANK' || e.kind === 'FROM_BANK' || e.kind === 'CHECK_DEPOSIT') && e.bankAccountName ? `${e.kind === 'CHECK_DEPOSIT' ? `${e.description} → ` : ''}${e.bankAccountName}` : `${e.checkNumber ? `#${e.checkNumber} · ` : ''}${e.description}`}
                 {(e.kind === 'RENT' || e.kind === 'OTHER_IN') && w.kind === 'CHECK' && <span className={`block ${e.deposited ? 'text-gray-600' : 'text-amber-400'}`}>{e.deposited ? `Deposited ${fmtDate(e.deposited.date, 'MMM d')}${e.deposited.bankAccountName ? ` into ${e.deposited.bankAccountName}` : ''}` : 'On hand — not deposited yet'}</span>}</td>
               <td className={`text-right tabular-nums ${e.amount < 0 ? 'text-red-300' : 'text-emerald-400'}`}>{e.amount < 0 ? '−' : '+'}{fmtMoney(Math.abs(e.amount))}</td>
+              <td className="text-right tabular-nums text-gray-400 hidden sm:table-cell">{e.balanceAfter == null ? '' : fmtMoney(e.balanceAfter)}</td>
               <td className="text-right">{e.movementId && <button onClick={async () => { if (confirm('Remove this entry?')) onChange(await deleteWalletMovement(e.movementId!)); }} className="text-xs text-gray-600 hover:text-red-400">✕</button>}
                 {e.kind === 'CHECK_DEPOSIT' && e.rentPaymentId && <button onClick={async () => { if (confirm('Not deposited after all? The check goes back on hand.')) onChange(await undoCheckDeposit(e.rentPaymentId!)); }} className="text-xs text-gray-600 hover:text-amber-400" title="Undo the deposit">Undo</button>}</td>
             </tr>
+            </Fragment>
           ))}
-          {!w.entries.length && <tr><td colSpan={5} className="pl-0 text-sm text-gray-500">Nothing since {fmtDate(w.startedAt, 'MMM d, yyyy')}.</td></tr>}
+          {!view.entries.length && <tr><td colSpan={6} className="pl-0 text-sm text-gray-500">{period.kind === 'running' ? `Nothing since ${fmtDate(w.startedAt, 'MMM d, yyyy')}.` : `Nothing in ${view.label}.`}</td></tr>}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+/** The period in one line: what it began with, what came in and went out, what it ended with. */
+function PeriodLine({ w, view, period }: { w: WalletT; view: PeriodView; period: WalletPeriod }) {
+  if (view.beforeCount === 'all') {
+    return <p className="text-xs text-gray-500">{view.label} is before {w.label} started counting ({fmtDate(w.startedAt, 'MMM d, yyyy')}): listed for the record — {`+${fmtMoney(view.moneyIn)} in · −${fmtMoney(view.moneyOut)} out`} — not in the balance.</p>;
+  }
+  const ended = period.kind === 'running' || view.to >= todayISO() ? 'now' : 'ended';
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs rounded-lg px-3 py-2" style={{ background: 'rgba(255,255,255,0.03)' }}>
+      <span className="text-gray-400 font-medium">{view.label}</span>
+      <span className="text-gray-400">began {fmtMoney(view.opening ?? 0)}{view.beforeCount === 'part' && period.kind !== 'running' ? ` (on ${fmtDate(w.startedAt, 'MMM d')}, when counting starts)` : ''}</span>
+      <span className="text-emerald-400">+{fmtMoney(view.moneyIn)} in</span>
+      <span className="text-red-300">−{fmtMoney(view.moneyOut)} out</span>
+      <span className="text-white">{ended} {fmtMoney(view.closing ?? 0)}</span>
     </div>
   );
 }

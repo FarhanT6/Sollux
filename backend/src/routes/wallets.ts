@@ -7,7 +7,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
-import { walletReport, addMovement, updateMovement, deleteMovement, depositChecks, undoCheckDeposit, MOVEMENT_TYPES } from '../services/wallets';
+import { walletReport, addMovement, updateMovement, deleteMovement, depositChecks, undoCheckDeposit, startFresh, MOVEMENT_TYPES } from '../services/wallets';
 
 const router = Router();
 router.use(attachDbUser);
@@ -22,6 +22,16 @@ router.patch('/:id', async (req, res, next) => {
     const w = await db.wallet.findFirst({ where: { id: req.params.id, userId: req.dbUserId! } });
     if (!w) return res.status(404).json({ error: 'Wallet not found' });
     await db.wallet.update({ where: { id: w.id }, data: d });
+    res.json(await walletReport(req.dbUserId!));
+  } catch (err) { fail(res, next)(err); }
+});
+
+// POST /start { date, wallets: [{ walletId, openingBalance }] } — start fresh from a day: each wallet
+// counts from it with the balance it had then; what came before stays listed as history.
+router.post('/start', async (req, res, next) => {
+  try {
+    const d = z.object({ date: day, wallets: z.array(z.object({ walletId: z.string(), openingBalance: z.number() })).min(1).max(10) }).parse(req.body);
+    await startFresh(req.dbUserId!, d.date, d.wallets);
     res.json(await walletReport(req.dbUserId!));
   } catch (err) { fail(res, next)(err); }
 });
