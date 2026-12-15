@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { getLoans, planLoanPayments, logLoanPaymentsBatch, type LoanTrackerRow } from '../../api/client';
+import { getLoans, planLoanPayments, logLoanPaymentsBatch, getWallets, addWalletMovement, type LoanTrackerRow, type WalletT } from '../../api/client';
 import type { Loan, LoanPaymentMethod, PayPlan } from '../../types';
 import { fmtMoney } from '../../lib/money';
 import { fmtDate, todayISO } from '../../lib/date';
@@ -37,31 +37,54 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
   const paying = rows.filter(r => amountOf(r.loanId) > 0);
   const payTotal = paying.reduce((t, r) => t + amountOf(r.loanId), 0);
 
-  // Where each is paid from: the plan's pick, or the owner's.
+  // Cash and the payment apps: a lender paid in cash or by app is paid from there, not from a bank account.
+  const [wallets, setWallets] = useState<WalletT[]>([]);
+  useEffect(() => { getWallets().then(w => setWallets(w.wallets)).catch(() => setWallets([])); }, []);
+  const payerWallets = wallets.filter(w => w.kind !== 'CHECK');
+  const checksOnHand = wallets.find(w => w.kind === 'CHECK');
+  const walletOf = (choice: string | undefined) => (choice?.startsWith('wallet:') ? wallets.find(w => w.id === choice.slice(7)) ?? null : null);
+
+  // Where each is paid from: the plan's pick, or the owner's (a bank account, or wallet:<id>).
   const [choices, setChoices] = useState<Record<string, string>>({});
+  const byWallet = (r: LoanTrackerRow) => !!walletOf(choices[r.loanId]);
+  const bankPaying = paying.filter(r => !byWallet(r));
   const [plan, setPlan] = useState<PayPlan | null>(null);
   const [planErr, setPlanErr] = useState('');
-  const planKey = JSON.stringify([paying.map(r => [r.loanId, amountOf(r.loanId)]), choices]);
+  // Cash or app money put toward payments here: the planner does not deposit it into a bank as well.
+  const held: Record<string, number> = {};
+  for (const r of paying) { const w = walletOf(choices[r.loanId]); if (w) held[w.label] = Math.round(((held[w.label] ?? 0) + amountOf(r.loanId)) * 100) / 100; }
+  const planKey = JSON.stringify([paying.map(r => [r.loanId, amountOf(r.loanId)]), choices, wallets.length]);
   useEffect(() => {
-    if (!paying.length) { setPlan(null); return; }
     let live = true;
     const t = setTimeout(() => {
       setPlanErr('');
+      // Even with none paid from a bank: every account's balance is listed to allocate by.
       planLoanPayments(
-        paying.map(r => ({ loanId: r.loanId, amount: amountOf(r.loanId), dueDate: r.dueDate })),
-        Object.entries(choices).filter(([id]) => paying.some(r => r.loanId === id)).map(([id, account]) => ({ payment: `loan:${id}`, account })),
+        bankPaying.map(r => ({ loanId: r.loanId, amount: amountOf(r.loanId), dueDate: r.dueDate })),
+        Object.entries(choices).filter(([id, c]) => !c.startsWith('wallet:') && bankPaying.some(r => r.loanId === id)).map(([id, account]) => ({ payment: `loan:${id}`, account })),
+        held,
       ).then(p => { if (live) setPlan(p); }).catch(e => { if (live) setPlanErr(describeApiError(e, 'Could not work out where to pay from.')); });
     }, 250);
     return () => { live = false; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [planKey]);
-  const fromOf = (id: string) => plan?.obligations.find(o => o.id === id && o.kind === 'LOAN')?.payFrom[0]?.accountId ?? null;
+  const fromOf = (id: string) => {
+    if (walletOf(choices[id])) return choices[id];
+    return plan?.obligations.find(o => o.id === id && o.kind === 'LOAN')?.payFrom[0]?.accountId ?? null;
+  };
   const accountById = (id: string | null) => plan?.accounts.find(a => a.id === id) ?? null;
+  const fromName = (id: string | null) => { const w = walletOf(id ?? undefined); if (w) return w.label; const a = accountById(id); return a ? acctName(a) : null; };
+  // What each wallet pays in this plan.
+  const fromWallet = (w: WalletT) => paying.filter(r => choices[r.loanId] === `wallet:${w.id}`).reduce((t, r) => t + amountOf(r.loanId), 0);
 
   // Logging them.
   const [date, setDate] = useState(today);
   const [method, setMethod] = useState<LoanPaymentMethod | ''>('');
-  const usualMethod = (r: LoanTrackerRow) => (method || (r.paymentMethods.includes('AUTOPAY') ? 'AUTOPAY' : r.paymentMethods[0]) || null) as string | null;
+  const usualMethod = (r: LoanTrackerRow) => {
+    const w = walletOf(choices[r.loanId]);
+    if (w) return method || (w.kind === 'CASH' ? 'CASH' : 'OTHER');
+    return (method || (r.paymentMethods.includes('AUTOPAY') ? 'AUTOPAY' : r.paymentMethods[0]) || null) as string | null;
+  };
   const recent = Date.now() - new Date(`${date}T12:00:00`).getTime() < 4 * 86_400_000;
   const [holdTouched, setHoldTouched] = useState<boolean | null>(null);
   const hold = holdTouched ?? (recent || CHECK_METHODS.includes(method));
@@ -75,8 +98,14 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
     try {
       const r = await logLoanPaymentsBatch(paying.map(row => ({
         loanId: row.loanId, date, amount: amountOf(row.loanId), billAmount: row.expected || undefined, status: 'PAID' as const,
-        periodMonth: month, method: usualMethod(row), pendingFrom: hold ? fromOf(row.loanId) : null,
+        periodMonth: month, method: usualMethod(row), pendingFrom: hold && !byWallet(row) ? fromOf(row.loanId) : null,
       })));
+      // Paid from cash or an app: it comes out of that wallet (Cash, checks & apps), for the ones logged.
+      for (const x of r.logged) {
+        const row = paying.find(p => p.loanId === x.loanId);
+        const w = row ? walletOf(choices[row.loanId]) : null;
+        if (row && w) await addWalletMovement(w.id, { date, amount: x.amount, type: 'SPENT', description: `Loan payment — ${row.lender}` }).catch(() => {});
+      }
       const total = r.logged.reduce((t, x) => t + x.amount, 0);
       onLogged([
         `Logged ${r.logged.length} payment${r.logged.length === 1 ? '' : 's'}, ${fmtMoney(total)}${hold && r.logged.length ? ' — pending on the accounts they come from until the bank shows them' : ''}.`,
@@ -89,15 +118,15 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
   const [copied, setCopied] = useState(false);
   function copyList() {
     const lines = paying.map(r => {
-      const a = accountById(fromOf(r.loanId));
-      return `${r.lender}${r.property ? ` — ${r.property}` : ''}: ${fmtMoney(amountOf(r.loanId))}${a ? ` from ${acctName(a)}` : ''}${r.paymentMethods.length ? ` · ${methodsShort(r.paymentMethods)}` : ''}${r.mailingAddress ? ` · mail to ${r.mailingAddress}` : ''} (due ${fmtDate(r.dueDate, 'MMM d')}${r.gracePeriodDays ? `, late after ${fmtDate(r.graceEnds, 'MMM d')}` : ''})`;
+      const from = fromName(fromOf(r.loanId));
+      return `${r.lender}${r.property ? ` — ${r.property}` : ''}: ${fmtMoney(amountOf(r.loanId))}${from ? ` from ${from}` : ''}${r.paymentMethods.length ? ` · ${methodsShort(r.paymentMethods)}` : ''}${r.mailingAddress ? ` · mail to ${r.mailingAddress}` : ''} (due ${fmtDate(r.dueDate, 'MMM d')}${r.gracePeriodDays ? `, late after ${fmtDate(r.graceEnds, 'MMM d')}` : ''})`;
     });
     const moves = (plan?.deposits ?? []).filter(d => d.makeUp !== false).map(d => `${d.kind === 'TRANSFER' ? 'Transfer' : 'Deposit'} ${fmtMoney(d.amount)} from ${d.from} into ${d.into}`);
     void navigator.clipboard?.writeText([`Loan payments — ${fmtMoney(payTotal)}`, ...lines, ...(moves.length ? ['', 'First:', ...moves] : [])].join('\n')).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); });
   }
 
   const short = plan?.accounts.filter(a => (a.stillShort ?? 0) > 0.005) ?? [];
-  const usedAccounts = plan?.accounts.filter(a => a.assigned > 0.005 || (a.madeUp ?? 0) > 0.005) ?? [];
+  const deposits = (plan?.deposits ?? []).filter(d => d.makeUp !== false);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)', paddingTop: 'calc(16px + var(--safe-top))', paddingBottom: 'calc(16px + var(--safe-bottom))' }} onClick={onClose}>
@@ -130,6 +159,31 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
             {facts.balance.estimated > 0 && <li>{facts.balance.estimated} balance{facts.balance.estimated === 1 ? ' is' : 's are'} projected from the schedule, not a statement; the interest figures lean on them.</li>}
           </ul>
 
+          {/* Where the money is, and where it goes */}
+          {paying.length > 0 && (
+            <div>
+              <p className="text-xs font-semibold text-gray-300 mb-1">Your money, and where to pay them from</p>
+              <p className="text-xs text-gray-500 mb-2">Every account&rsquo;s balance less what is pending, and your cash and app balances. Each payment is planned from one account; where one comes up short, cash and checks on hand are deposited first and a transfer covers the rest. Pick an account — or Cash, or an app, for a lender paid that way — in Pay from below and the rest are planned around it.</p>
+              {planErr && <p className="text-xs text-red-400">{planErr}</p>}
+              {!plan && !planErr && <p className="text-xs text-gray-500">Working it out…</p>}
+              {plan && (
+                <>
+                  <YourMoney plan={plan} wallets={payerWallets} checks={checksOnHand ?? null} fromWallet={fromWallet} deposits={deposits} toPay={payTotal} />
+                  {deposits.length > 0 && (
+                    <div className="mt-2 space-y-1">
+                      <p className="text-xs text-gray-300">First:</p>
+                      {deposits.map((d, i) => (
+                        <p key={i} className="text-xs text-amber-300/90">{d.kind === 'TRANSFER' ? 'Transfer' : 'Deposit'} {fmtMoney(d.amount)} from {d.from} into {d.into}<span className="text-gray-500"> — {d.why}</span></p>
+                      ))}
+                    </div>
+                  )}
+                  {short.map(a => <p key={a.id} className="text-xs text-red-400 mt-1">{acctName(a)} is still {fmtMoney(a.stillShort ?? 0)} short after every deposit and transfer — pay less now, or move money in first.</p>)}
+                  {plan.warnings.length > 0 && <ul className="text-[11px] text-gray-500 mt-1 list-disc pl-4">{plan.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
+                </>
+              )}
+            </div>
+          )}
+
           {/* Each payment */}
           <div>
             <p className="text-xs font-semibold text-gray-300 mb-2">Each payment</p>
@@ -150,7 +204,7 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
                         <label className="min-w-0 flex-1"><span className="block text-[11px] text-gray-500 mb-0.5">From{chosen ? ' (your pick)' : ''}</span>
                           <select className="input-dark text-sm w-full" value={chosen ?? from ?? ''} onChange={e => setChoices(c => ({ ...c, [r.loanId]: e.target.value }))}>
                             {!from && !chosen && <option value="">—</option>}
-                            {plan.accounts.map(a => <option key={a.id} value={a.id}>{acctName(a)}</option>)}
+                            <PayFromOptions plan={plan} wallets={payerWallets} />
                           </select>
                         </label>
                       )}
@@ -182,7 +236,7 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
                           {amountOf(r.loanId) > 0 && plan ? (
                             <select className="input-dark text-xs max-w-[13rem]" value={chosen ?? from ?? ''} onChange={e => setChoices(c => ({ ...c, [r.loanId]: e.target.value }))}>
                               {!from && !chosen && <option value="">—</option>}
-                              {plan.accounts.map(a => <option key={a.id} value={a.id}>{acctName(a)}</option>)}
+                              <PayFromOptions plan={plan} wallets={payerWallets} />
                             </select>
                           ) : <span className="text-gray-600">—</span>}
                           {chosen && <span className="block text-[11px] text-gray-500 mt-0.5">your pick</span>}
@@ -199,39 +253,6 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
               </table>
             </div>
           </div>
-
-          {/* Where the money comes from */}
-          {paying.length > 0 && (
-            <div>
-              <p className="text-xs font-semibold text-gray-300 mb-1">Where to pay them from</p>
-              <p className="text-xs text-gray-500 mb-2">Each payment from one account, by today&rsquo;s balances less what is pending; where one comes up short, cash and checks on hand are deposited first and a transfer covers the rest. Pick another account above and the rest are planned around it.</p>
-              {planErr && <p className="text-xs text-red-400">{planErr}</p>}
-              {!plan && !planErr && <p className="text-xs text-gray-500">Working it out…</p>}
-              {plan && (
-                <>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {usedAccounts.map(a => (
-                      <div key={a.id} className="rounded-lg p-3" style={tile}>
-                        <div className="flex justify-between gap-2"><span className="text-gray-200">{acctName(a)}</span><span className={`tabular-nums ${a.remaining < -0.005 ? 'text-red-400' : 'text-gray-300'}`}>{fmtMoney(a.remaining)} left</span></div>
-                        <p className="text-[11px] text-gray-500 mt-0.5">{fmtMoney(a.spendable)} to spend{a.pendingTotal > 0.005 ? ` (after ${fmtMoney(a.pendingTotal)} pending)` : ''}{a.stale ? ' · balance not current' : ''} · pays {plan.obligations.filter(o => o.payFrom[0]?.accountId === a.id).length} · {fmtMoney(a.assigned)}</p>
-                      </div>
-                    ))}
-                  </div>
-                  {(plan.deposits ?? []).filter(d => d.makeUp !== false).length > 0 && (
-                    <div className="mt-2 space-y-1">
-                      <p className="text-xs text-gray-300">First:</p>
-                      {(plan.deposits ?? []).filter(d => d.makeUp !== false).map((d, i) => (
-                        <p key={i} className="text-xs text-amber-300/90">{d.kind === 'TRANSFER' ? 'Transfer' : 'Deposit'} {fmtMoney(d.amount)} from {d.from} into {d.into}<span className="text-gray-500"> — {d.why}</span></p>
-                      ))}
-                    </div>
-                  )}
-                  {short.map(a => <p key={a.id} className="text-xs text-red-400 mt-1">{acctName(a)} is still {fmtMoney(a.stillShort ?? 0)} short after every deposit and transfer — pay less now, or move money in first.</p>)}
-                  {(plan.funds ?? []).length > 0 && <p className="text-[11px] text-gray-500 mt-1">On hand to deposit: {(plan.funds ?? []).map(f => `${f.label} ${fmtMoney(f.amount)}`).join(' · ')} (Cash, checks &amp; apps).</p>}
-                  {plan.warnings.length > 0 && <ul className="text-[11px] text-gray-500 mt-1 list-disc pl-4">{plan.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
-                </>
-              )}
-            </div>
-          )}
 
           {/* Log as paid */}
           <div className="rounded-lg p-3 space-y-2" style={tile}>
@@ -261,6 +282,81 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** "Pay from": each bank account with what it can spend, then cash and the apps with their balances. */
+function PayFromOptions({ plan, wallets }: { plan: PayPlan; wallets: WalletT[] }) {
+  return (
+    <>
+      <optgroup label="Bank accounts">
+        {plan.accounts.map(a => <option key={a.id} value={a.id}>{acctName(a)} — {fmtMoney(a.spendable)} to spend</option>)}
+      </optgroup>
+      {wallets.length > 0 && (
+        <optgroup label="Cash & apps">
+          {wallets.map(w => <option key={w.id} value={`wallet:${w.id}`}>{w.label} — {fmtMoney(w.balance)}</option>)}
+        </optgroup>
+      )}
+    </>
+  );
+}
+
+/**
+ * Every account and wallet, to allocate by: what it holds, what is pending out of it, what it can spend, what these
+ * payments take from it (and what deposits or transfers bring in), and what is left.
+ */
+function YourMoney({ plan, wallets, checks, fromWallet, deposits, toPay }: {
+  plan: PayPlan; wallets: WalletT[]; checks: WalletT | null; fromWallet: (w: WalletT) => number;
+  deposits: NonNullable<PayPlan['deposits']>; toPay: number;
+}) {
+  const out = (label: string) => deposits.filter(d => d.kind === 'DEPOSIT' && d.from === label).reduce((t, d) => t + d.amount, 0)
+    + deposits.filter(d => d.kind === 'TRANSFER' && d.from === label).reduce((t, d) => t + d.amount, 0);
+  const inTo = (id: string) => deposits.filter(d => d.intoAccountId === id).reduce((t, d) => t + d.amount, 0);
+  const shownWallets = wallets.filter(w => Math.abs(w.balance) > 0.005 || fromWallet(w) > 0.005);
+  const rows: { key: string; name: string; note: string | null; balance: number; pending: number; spend: number; paying: number; moved: number; left: number; group: 'bank' | 'cash' }[] = [
+    ...plan.accounts.map(a => {
+      const moved = inTo(a.id) - out(a.name);
+      return { key: a.id, name: acctName(a), note: a.stale ? 'balance not current' : null, balance: a.available ?? a.balance, pending: a.pendingTotal, spend: a.spendable, paying: a.assigned, moved, left: a.remaining, group: 'bank' as const };
+    }),
+    ...shownWallets.map(w => {
+      const paying = fromWallet(w), moved = -out(w.label);
+      return { key: w.id, name: w.label, note: w.kind === 'CASH' ? 'cash on hand' : 'app balance', balance: w.balance, pending: 0, spend: w.balance, paying, moved, left: Math.round((w.balance - paying + moved) * 100) / 100, group: 'cash' as const };
+    }),
+    ...(checks && checks.balance > 0.005 ? [{ key: checks.id, name: 'Checks on hand', note: 'deposit before paying from them', balance: checks.balance, pending: 0, spend: checks.balance, paying: 0, moved: -out('Checks on hand'), left: Math.round((checks.balance - out('Checks on hand')) * 100) / 100, group: 'cash' as const }] : []),
+  ];
+  const total = (k: 'spend' | 'left') => rows.reduce((t, r) => t + r[k], 0);
+  const money = (n: number) => (Math.abs(n) < 0.005 ? '—' : fmtMoney(n));
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs">
+        <thead><tr className="text-gray-500 uppercase tracking-wider border-b border-white/5">
+          <th className="text-left pb-2">Account</th><th className="text-right pb-2">Balance</th><th className="text-right pb-2 hidden sm:table-cell">Pending out</th>
+          <th className="text-right pb-2">To spend</th><th className="text-right pb-2">These payments</th><th className="text-right pb-2 hidden sm:table-cell">Moved in / out</th><th className="text-right pb-2">Left</th>
+        </tr></thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={r.key} className={`border-b border-white/5 ${i > 0 && r.group !== rows[i - 1].group ? 'border-t border-white/10' : ''}`}>
+              <td className="py-1.5 pr-2 text-gray-200">{r.name}{r.note && <span className="block text-[11px] text-gray-500">{r.note}</span>}</td>
+              <td className="py-1.5 text-right tabular-nums text-gray-300">{fmtMoney(r.balance)}</td>
+              <td className="py-1.5 text-right tabular-nums text-gray-500 hidden sm:table-cell">{money(r.pending)}</td>
+              <td className={`py-1.5 text-right tabular-nums ${r.spend < -0.005 ? 'text-red-400' : 'text-gray-300'}`}>{fmtMoney(r.spend)}</td>
+              <td className="py-1.5 text-right tabular-nums text-amber-400">{r.paying > 0.005 ? `−${fmtMoney(r.paying)}` : '—'}</td>
+              <td className={`py-1.5 text-right tabular-nums hidden sm:table-cell ${r.moved > 0.005 ? 'text-emerald-400' : r.moved < -0.005 ? 'text-amber-300' : 'text-gray-600'}`}>{r.moved > 0.005 ? `+${fmtMoney(r.moved)}` : r.moved < -0.005 ? `−${fmtMoney(-r.moved)}` : '—'}</td>
+              <td className={`py-1.5 text-right tabular-nums font-medium ${r.left < -0.005 ? 'text-red-400' : 'text-white'}`}>{fmtMoney(r.left)}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot><tr className="text-white font-semibold">
+          <td className="pt-2">All of it</td><td /><td className="hidden sm:table-cell" />
+          <td className="pt-2 text-right tabular-nums">{fmtMoney(total('spend'))}</td>
+          <td className="pt-2 text-right tabular-nums text-amber-400">−{fmtMoney(toPay)}</td><td className="hidden sm:table-cell" />
+          <td className={`pt-2 text-right tabular-nums ${total('left') < -0.005 ? 'text-red-400' : ''}`}>{fmtMoney(total('left'))}</td>
+        </tr></tfoot>
+      </table>
+      {rows.filter(r => r.group === 'cash' && r.paying > 0.005 && r.left < -0.005).map(r => (
+        <p key={r.key} className="text-xs text-red-400 mt-1">{r.name} has {fmtMoney(Math.max(0, r.balance))} — {fmtMoney(-r.left)} short for what is put on it. Pay part from a bank account, or record the cash you have on Cash, checks &amp; apps.</p>
+      ))}
     </div>
   );
 }

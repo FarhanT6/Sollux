@@ -1452,8 +1452,8 @@ export const updatePendingOutflow = (id: string, data: Partial<Pick<PendingOutfl
 export const deletePendingOutflow = (id: string) =>
   api.delete(`/bank-accounts/pending/${id}`);
 /** Where to pay exactly these loan payments from (Payments by month → select several): each from one account, deposits or a transfer where one comes up short. */
-export const planLoanPayments = (loans: { loanId: string; amount: number; dueDate: string }[], choices?: { payment: string; account: string }[]) =>
-  api.post<PayPlan>('/pay-plan/loans', { loans, choices }).then(r => r.data);
+export const planLoanPayments = (loans: { loanId: string; amount: number; dueDate: string }[], choices?: { payment: string; account: string }[], fundsHeld?: Record<string, number>) =>
+  api.post<PayPlan>('/pay-plan/loans', { loans, choices, fundsHeld }).then(r => r.data);
 /** Several loans' payments logged at once; one already on record is skipped with the one it matches. */
 export const logLoanPaymentsBatch = (items: ({ loanId: string; date: string; amount: number; billAmount?: number; status?: 'PAID'; periodMonth?: string; method?: string | null; pendingFrom?: string | null })[]) =>
   api.post<{ logged: { loanId: string; id: string; amount: number }[]; skipped: { loanId: string; lender: string; why: string }[] }>('/loans/batch-payments', { items }).then(r => r.data);

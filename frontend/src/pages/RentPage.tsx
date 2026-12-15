@@ -3,8 +3,10 @@ import { Link } from 'react-router-dom';
 import {
   getBudgetMonthly, getBudgetDelinquency,
   updateLease,
-  getRentPayments,
+  getRentPayments, getLease,
 } from '../api/client';
+import { backRentMonths, type BackRentMonth } from '../lib/rentMonths';
+import { thisMonthISO } from '../lib/date';
 import RentPaymentTable from '../components/tenant/RentPaymentTable';
 import type { RentPayment } from '../types';
 import type {
@@ -156,6 +158,7 @@ function OverviewTab({ budget, onChanged }: { budget: BudgetSummary; onChanged: 
 }
 
 const fmtDay = (iso: string) => fmtDate(iso, 'MMM d');
+const fmtMoney0 = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /**
  * The month's state in the tiers it is read by (lib/rentDueState.ts): not due before the due day, due
@@ -164,7 +167,9 @@ const fmtDay = (iso: string) => fmtDate(iso, 'MMM d');
 function RentStateChip({ row }: { row: import('../types').BudgetRentRow }) {
   const partial = row.status === 'partial';
   const [label, cls, title] =
-    row.status === 'paid' ? ['paid', 'bg-emerald-900/40 text-emerald-500', undefined]
+    // The month paid with back rent still owed: "paid" alone beside a red back-rent figure read as a contradiction.
+    row.status === 'paid' && row.arrearsBalance > 0.005 ? ['paid · back rent owed', 'bg-amber-900/40 text-amber-400', `This month is paid. ${fmtMoney0(row.arrearsBalance)} of back rent from earlier months is still owed — open the row to see which month.`]
+    : row.status === 'paid' ? ['paid', 'bg-emerald-900/40 text-emerald-500', undefined]
     : row.state === 'not-due' ? [`${partial ? 'partial · ' : ''}due ${fmtDay(row.dueOn!)}`, 'bg-white/5 text-gray-400', 'Not due yet']
     : row.state === 'due' ? [row.dueOn === row.lateAfter ? `${partial ? 'partial · ' : ''}due today` : `${partial ? 'partial · ' : ''}due · late after ${fmtDay(row.lateAfter!)}`, 'bg-amber-900/50 text-amber-500', 'Due, within the grace days']
     : row.state === 'late' ? [`${partial ? 'partial · ' : ''}late`, 'bg-red-900/50 text-red-500', `Past the due day${row.lateAfter && row.lateAfter !== row.dueOn ? ' and grace days' : ''} (due ${fmtDay(row.dueOn!)}); it becomes back rent if still unpaid when the month ends`]
@@ -206,6 +211,8 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
   const [propertyFilter, setPropertyFilter] = useState('all');
   const [q, setQ] = useState('');
   const [logRent, setLogRent] = useState<import('../types').BudgetRentRow | null>(null);
+  // Logged from a back-rent month named under the history: that month, not the one the table shows.
+  const [logMonth, setLogMonth] = useState<string | null>(null);
   // The back-rent figure being set from its row (the Arrears cell).
   const [arrearsFor, setArrearsFor] = useState<import('../types').BudgetRentRow | null>(null);
   // Clicking a name opens that lease's payment history under the row.
@@ -295,7 +302,7 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
       {openLease === row.leaseId && (
         <tr className="border-b border-white/5">
           <td colSpan={8} className="py-3 px-3" style={{ background: 'rgba(255,255,255,0.03)' }}>
-            <PaymentHistory row={row} payments={history[row.leaseId]} onLog={() => setLogRent(row)}
+            <PaymentHistory row={row} payments={history[row.leaseId]} onLog={m => { setLogMonth(m ?? null); setLogRent(row); }}
               onEdited={() => {
                 getRentPayments({ leaseId: row.leaseId }).then(p => setHistory(h => ({ ...h, [row.leaseId]: p }))).catch(() => {});
                 onChanged();
@@ -391,9 +398,9 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
       {logRent && (
         <LogRentPaymentModal
           target={{ leaseId: logRent.leaseId, tenant: logRent.tenant, unit: logRent.unit, property: logRent.property, rent: logRent.expected, arrears: logRent.arrearsBalance, remainingThisMonth: logRent.remaining }}
-          period={period}
-          onClose={() => setLogRent(null)}
-          onSaved={() => { setLogRent(null); onChanged(); }}
+          period={logMonth ?? period}
+          onClose={() => { setLogRent(null); setLogMonth(null); }}
+          onSaved={() => { setLogRent(null); setLogMonth(null); onChanged(); }}
         />
       )}
       {arrearsFor && <ArrearsAsOfDialog leaseId={arrearsFor.leaseId} tenant={arrearsFor.tenant} onClose={() => setArrearsFor(null)} onSaved={onChanged} />}
@@ -598,7 +605,8 @@ function ScoreBar({ score }: { score: number }) {
 function PaymentHistory({ row, payments, onLog, onEdited }: {
   row: import('../types').BudgetRentRow;
   payments: RentPayment[] | 'loading' | undefined;
-  onLog: () => void;
+  /** Log a payment: for the month given (a back-rent month), else the one the table shows. */
+  onLog: (month?: string) => void;
   /** A payment was changed or deleted: reload the history and the table. */
   onEdited: () => void;
 }) {
@@ -617,7 +625,7 @@ function PaymentHistory({ row, payments, onLog, onEdited }: {
           {Array.isArray(payments) && <span className="text-gray-600"> · {money(total12)} received in the last 12 months</span>}
         </p>
         <div className="flex items-center gap-3">
-          <button onClick={onLog} className="text-xs text-amber-400 hover:text-amber-300">Log payment</button>
+          <button onClick={() => onLog()} className="text-xs text-amber-400 hover:text-amber-300">Log payment</button>
           <button onClick={() => setSettingArrears(true)} className="text-xs text-gray-400 hover:text-amber-400" title="Set back rent from a figure you know, like a 3-day notice's total">Set back rent…</button>
           {settingArrears && <ArrearsAsOfDialog leaseId={row.leaseId} tenant={row.tenant} onClose={() => setSettingArrears(false)} onSaved={onEdited} />}
           <button onClick={() => setSettingPartMonth(true)} className="text-xs text-gray-400 hover:text-amber-400" title="Which month at move-in was prorated — the move-in month, or the month after it with the move-in month in full">Part month…</button>
@@ -628,6 +636,7 @@ function PaymentHistory({ row, payments, onLog, onEdited }: {
           {row.tenantId && <Link to={`/tenants/${row.tenantId}`} className="text-xs text-gray-400 hover:text-amber-400">Tenant page →</Link>}
         </div>
       </div>
+      {row.arrearsBalance > 0.005 && <BackRentWhy row={row} payments={payments} onLog={onLog} onSetBackRent={() => setSettingArrears(true)} />}
       {payments === 'loading' || payments === undefined ? (
         <p className="text-xs text-gray-600">Loading…</p>
       ) : list.length === 0 ? (
@@ -635,6 +644,49 @@ function PaymentHistory({ row, payments, onLog, onEdited }: {
       ) : (
         <RentPaymentTable payments={list} onEdited={onEdited} />
       )}
+    </div>
+  );
+}
+
+/**
+ * Which months the back rent is for and why each is short (lib/rentMonths.ts backRentMonths) — nothing logged for
+ * the month, part of it, or its payment put toward back rent instead — with what to do when the records are wrong:
+ * log the payment for that month, or set the back rent to the figure known. A month paid beside a back-rent figure
+ * read as "paid but the arrears didn't go away".
+ */
+function BackRentWhy({ row, payments, onLog, onSetBackRent }: {
+  row: import('../types').BudgetRentRow; payments: RentPayment[] | 'loading' | undefined;
+  onLog: (month?: string) => void; onSetBackRent: () => void;
+}) {
+  const [months, setMonths] = useState<BackRentMonth[] | null>(null);
+  const paymentsKey = Array.isArray(payments) ? payments.map(p => `${p.id}:${p.amount}:${p.appliedToArrears}:${p.periodDate}`).join(',') : '';
+  useEffect(() => {
+    let live = true;
+    getLease(row.leaseId)
+      .then(l => { if (live) setMonths(backRentMonths({ ...l, arrearsBalance: row.arrearsBalance }, thisMonthISO())); })
+      .catch(() => { if (live) setMonths([]); });
+    return () => { live = false; };
+  }, [row.leaseId, row.arrearsBalance, paymentsKey]);
+  if (!months) return null;
+  const named = months.reduce((t, m) => t + m.owed, 0);
+  const rest = Math.round((row.arrearsBalance - named) * 100) / 100;
+  const label = (m: string) => fmtDate(`${m}-01`, 'MMM yyyy');
+  const why = (m: BackRentMonth) =>
+    m.logged <= 0.005 ? 'nothing is logged for it'
+    : m.toBackRent >= m.logged - 0.005 ? `its ${fmtMoney0(m.logged)} payment was put toward back rent (an earlier month) instead`
+    : `${fmtMoney0(m.logged - m.toBackRent)} of ${fmtMoney0(m.rent)} is logged for it`;
+  return (
+    <div className="mb-2 rounded-lg px-3 py-2 text-xs" style={{ background: 'rgba(239,68,68,0.06)', border: '1px solid rgba(239,68,68,0.18)' }}>
+      <p className="text-gray-200">
+        <span className="text-red-400 font-medium">{fmtMoney0(row.arrearsBalance)} back rent</span>
+        {months.length ? <> is for {months.slice(0, 4).map((m, i) => <span key={m.month}>{i ? '; ' : ' '}<span className="text-white">{label(m.month)}</span>{m.owed < m.rent - 0.005 ? ` (${fmtMoney0(m.owed)})` : ''} — {why(m)}</span>)}
+          {months.length > 4 && <>; and {months.length - 4} earlier month{months.length - 4 === 1 ? '' : 's'} ({fmtMoney0(months.slice(4).reduce((t, m) => t + m.owed, 0))}, back to {label(months[months.length - 1].month)})</>}</> : null}
+        {rest > 0.005 && <>{months.length ? '; and ' : ' — '}{fmtMoney0(rest)} not tied to a month here (set by hand, or from before the payments on record)</>}.
+      </p>
+      <p className="text-gray-500 mt-1">
+        Paid and not logged? {months.slice(0, 3).map(m => <button key={m.month} onClick={() => onLog(m.month)} className="text-amber-400 hover:text-amber-300 mr-2">Log it for {label(m.month)}</button>)}
+        Not owed at all? <button onClick={onSetBackRent} className="text-amber-400 hover:text-amber-300">Set back rent…</button>
+      </p>
     </div>
   );
 }

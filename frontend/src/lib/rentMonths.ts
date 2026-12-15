@@ -42,3 +42,40 @@ export function owedByMonth(lease: Pick<Lease, 'rentAmount' | 'rentPayments' | '
   return out;
 }
 
+
+export interface BackRentMonth {
+  month: string;
+  /** What of the back rent is this month's (owedByMonth: the newest months first). */
+  owed: number;
+  rent: number;
+  /** What is logged with this month on it, and how much of that went to back rent instead. */
+  logged: number;
+  toBackRent: number;
+}
+
+/**
+ * Which months a lease's back rent is for, and why each is short — so "paid" beside a back-rent figure is not a riddle:
+ * nothing logged for the month, only part of it, or its payment put toward back rent (an older month) instead.
+ * The months before this one, newest first as owedByMonth puts the back rent on them; at most two years back.
+ */
+export function backRentMonths(
+  lease: Parameters<typeof owedByMonth>[0],
+  thisMonth: string,
+): BackRentMonth[] {
+  const [y, m] = thisMonth.split('-').map(Number);
+  const months: string[] = [];
+  for (let k = 1; k <= 24; k++) { const t = y * 12 + (m - 1) - k; months.push(`${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}`); }
+  const owed = owedByMonth(lease, months, thisMonth);
+  const logged = new Map<string, { all: number; toBack: number }>();
+  for (const p of lease.rentPayments ?? []) {
+    if ((p as { status?: string }).status && (p as { status?: string }).status !== 'RECEIVED') continue;
+    if ((p as { applyTo?: string | null }).applyTo === 'HISTORY') continue;
+    const k = p.periodDate.slice(0, 7);
+    const x = logged.get(k) ?? { all: 0, toBack: 0 };
+    x.all += Number(p.amount); x.toBack += Number(p.appliedToArrears || 0);
+    logged.set(k, x);
+  }
+  return months
+    .map(month => ({ month, ...owed.get(month)!, logged: Math.round((logged.get(month)?.all ?? 0) * 100) / 100, toBackRent: Math.round((logged.get(month)?.toBack ?? 0) * 100) / 100 }))
+    .filter(x => x.owed > 0.005);
+}

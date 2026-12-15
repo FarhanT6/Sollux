@@ -9,7 +9,7 @@ import { todayISO, thisMonthISO } from '../../lib/date';
 import { fmtMoney } from '../../lib/money';
 import { bankAccountLabel } from '../../lib/bankAccountLabel';
 import { describeApiError } from '../../lib/apiError';
-import { owedByMonth } from '../../lib/rentMonths';
+import { owedByMonth, backRentMonths, type BackRentMonth } from '../../lib/rentMonths';
 
 /**
  * Logging a rent payment, the same form wherever it is opened (rent roll,
@@ -90,9 +90,14 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
   const months = useMemo(() => monthOptions(thisMonth), [thisMonth]);
   // What each month still owes, so the amount follows the month picked (September picked: September's rent, less what is logged for it).
   const [owed, setOwed] = useState<Map<string, { rent: number; owed: number }> | null>(null);
+  // The months the back rent is for, to say where this payment goes and what stays owed.
+  const [backMonths, setBackMonths] = useState<BackRentMonth[]>([]);
   const typed = useRef(false);
   useEffect(() => {
-    getLease(target.leaseId).then(l => setOwed(owedByMonth({ ...l, arrearsBalance: target.arrears }, months, thisMonth))).catch(() => setOwed(new Map()));
+    getLease(target.leaseId).then(l => {
+      setOwed(owedByMonth({ ...l, arrearsBalance: target.arrears }, months, thisMonth));
+      if (target.arrears > 0.005) setBackMonths(backRentMonths({ ...l, arrearsBalance: target.arrears }, thisMonth));
+    }).catch(() => setOwed(new Map()));
   }, [target.leaseId, months, thisMonth, target.arrears]);
   const monthFacts = (m: string): { rent: number; owed: number } | null =>
     m === thisMonth && target.remainingThisMonth != null ? { rent: target.rent, owed: target.remainingThisMonth } : owed?.get(m) ?? null;
@@ -207,6 +212,17 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
           <p className="text-sm font-semibold text-white">{kind === 'credit' ? 'Credit toward rent' : `Log ${kind === 'utilities' ? 'utility' : kind === 'split' ? 'a split' : 'rent'} payment`} — {target.tenant}</p>
           <p className="text-xs text-gray-500">{target.unit} · {target.property} · rent {fmtMoney(target.rent)}{target.arrears > 0 ? <span className="text-red-400"> · {fmtMoney(target.arrears)} back rent owed</span> : null}</p>
         </div>
+        {/* With back rent owed: which month it is for, and where this payment goes — a month paid beside back rent that did not move read as a mistake. */}
+        {kind === 'rent' && target.arrears > 0.005 && !recordOnly && (
+          <p className="text-[11px] rounded-lg px-2.5 py-1.5 text-gray-300" style={{ background: 'rgba(239,68,68,0.07)' }}>
+            The {fmtMoney(target.arrears)} back rent is {backMonths.length ? <>for {backMonths.map(m => monthLabel(m.month)).join(', ')}</> : 'from earlier months'}.{' '}
+            {allToArrears
+              ? <>This payment pays it down; {monthLabel(forMonth)} is left as it is.</>
+              : backMonths.some(m => m.month === forMonth)
+                ? <>This payment is for {monthLabel(forMonth)}, so it pays that down.</>
+                : <>This payment is for {monthLabel(forMonth)}; the back rent stays owed unless you pick {backMonths[0] ? monthLabel(backMonths[0].month) : 'that month'} below or tick &ldquo;All of it pays back rent&rdquo;.</>}
+          </p>
+        )}
 
         {/* What it pays: rent, or utilities the tenant pays back. */}
         <div className="flex gap-1 p-0.5 rounded-lg w-fit" style={{ background: 'rgba(255,255,255,0.05)' }}>
