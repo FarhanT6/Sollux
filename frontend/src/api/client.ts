@@ -2075,6 +2075,8 @@ export interface WalletEntryT {
   rentPaymentId?: string | null; checkNumber?: string | null; method?: string | null; deposited?: { date: string; bankAccountName: string | null } | null;
   /** What money in or spending was for (WalletCategoryT ids), and the property spending was for. */
   category?: string | null; categoryLabel?: string | null; propertyId?: string | null; propertyName?: string | null;
+  /** The day it counts by (a check's deposit: the day the check came in), and whether it is in the balance — not before the wallet's start. */
+  countsFrom: string; counted: boolean;
 }
 /** A kind of money in or spending; an income kind with otherIncome makes an other-income record, a spending kind with expense a property expense. */
 export interface WalletCategoryT { id: string; label: string; otherIncome?: string; expense?: string }
@@ -2084,6 +2086,8 @@ export interface WalletT { id: string; kind: WalletKind; label: string; startedA
 export interface WalletsT { wallets: WalletT[]; total: number; categories: { income: WalletCategoryT[]; spending: WalletCategoryT[] } }
 export const getWallets = () => api.get<WalletsT>('/wallets').then(r => r.data);
 export const updateWallet = (id: string, data: { openingBalance?: number; startedAt?: string }) => api.patch<WalletsT>(`/wallets/${id}`, data).then(r => r.data);
+/** Start fresh from a day: each wallet given counts from it with the balance it had then; what came before stays as history. */
+export const startWalletsFresh = (date: string, wallets: { walletId: string; openingBalance: number }[]) => api.post<WalletsT>('/wallets/start', { date, wallets }).then(r => r.data);
 /** Correct an entry: what it was for, the property, the wording, date or amount. */
 export const updateWalletMovement = (mid: string, data: { category?: string | null; propertyId?: string | null; description?: string | null; date?: string; amount?: number }) =>
   api.patch<WalletsT>(`/wallets/movements/${mid}`, data).then(r => r.data);
