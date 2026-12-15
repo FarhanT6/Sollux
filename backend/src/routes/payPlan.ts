@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { attachDbUser } from '../middleware/requireAuth';
 import { buildPayPlan } from '../lib/payPlan';
 import { settlePending } from '../services/pendingMoney';
@@ -20,6 +21,21 @@ router.get('/', async (req, res, next) => {
       includeUtilities: utilities,
     });
     res.json(plan);
+  } catch (err) { next(err); }
+});
+
+// POST /api/pay-plan/loans { loans: [{ loanId, amount, dueDate }], choices?: [{ payment, account }], cushion? }
+// Where to pay exactly these loan payments from (Loans → select several → Review and pay): each from one
+// account, deposits of cash and checks on hand or a transfer where an account comes up short.
+router.post('/loans', async (req, res, next) => {
+  try {
+    const d = z.object({
+      loans: z.array(z.object({ loanId: z.string(), amount: z.number().min(0), dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}/) })).min(1).max(100),
+      choices: z.array(z.object({ payment: z.string().max(200), account: z.string().max(200) })).max(100).optional(),
+      cushion: z.number().min(0).optional(),
+    }).parse(req.body);
+    await settlePending(req.dbUserId!);
+    res.json(await buildPayPlan(req.dbUserId!, { loans: d.loans, choices: d.choices, cushion: d.cushion }));
   } catch (err) { next(err); }
 });
 

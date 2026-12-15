@@ -552,44 +552,70 @@ router.get('/:id/payments', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+/**
+ * Log one payment on a loan — the same path for Log payment and for several at once (batch-payments).
+ * The same payment logged twice reads as a double payment: unless the owner says it really is a second
+ * one, a payment of the same amount for the same month — or, with no month named, within three days of
+ * one on record — is refused with the one it matches. A payment named for another month is not a twin
+ * however close its date (logging January 2025 today is not November's payment again).
+ */
+async function logOnePayment(userId: string, loan: { id: string; lender: string }, body: any): Promise<{ payment: any } | { duplicate: string }> {
+  const { periodMonth, ...data } = LoanPaymentSchema.parse(body);
+  if (!body?.allowDuplicate && data.amount != null && data.date) {
+    const at = new Date(data.date as any).getTime();
+    const amount = { gte: Number(data.amount) - 0.5, lte: Number(data.amount) + 0.5 };
+    let when: Prisma.LoanPaymentWhereInput;
+    if (periodMonth) {
+      const start = new Date(`${periodMonth}-01T00:00:00.000Z`);
+      const end = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1));
+      when = { OR: [{ periodDate: { gte: start, lt: end } }, { periodDate: null, date: { gte: start, lt: end } }] };
+    } else {
+      when = { date: { gte: new Date(at - 3 * 86400000), lte: new Date(at + 3 * 86400000) } };
+    }
+    const twin = await db.loanPayment.findFirst({ where: { loanId: loan.id, amount, ...when }, select: { date: true, amount: true } });
+    if (twin) return { duplicate: `A $${Number(twin.amount).toFixed(2)} payment on ${twin.date.toISOString().slice(0, 10)} is already logged for this loan.` };
+  }
+  const payment = await db.loanPayment.create({
+    data: { ...data, loanId: loan.id, ...(periodMonth ? { periodDate: new Date(`${periodMonth}-01T00:00:00.000Z`) } : {}) },
+  });
+  // Not out of the account yet: pending there until the bank shows it (services/pendingMoney.ts).
+  const pendingFrom = typeof body?.pendingFrom === 'string' ? body.pendingFrom : null;
+  if (pendingFrom) {
+    await pendingForLoanPayment(userId, pendingFrom, { id: payment.id, amount: Number(payment.amount), date: payment.date, method: payment.method, confirmationNumber: payment.confirmationNumber }, loan.lender)
+      .catch(err => console.warn('[Loans] pending payment:', err instanceof Error ? err.message : err));
+  }
+  return { payment };
+}
+
 router.post('/:id/payments', async (req, res, next) => {
   try {
     const loan = await db.loan.findFirst({ where: { id: req.params.id, userId: req.dbUserId! } });
     if (!loan) return res.status(404).json({ error: 'Loan not found' });
-    const { periodMonth, ...data } = LoanPaymentSchema.parse(req.body);
-    // The same payment logged twice reads as a double payment. Unless the owner
-    // says it really is a second one, a payment of the same amount for the same
-    // month — or, with no month named, within three days of one on record — is
-    // refused with the one it matches. A payment named for another month is
-    // not a twin however close its date (logging January 2025 today is not
-    // November's payment again).
-    if (!req.body?.allowDuplicate && data.amount != null && data.date) {
-      const at = new Date(data.date as any).getTime();
-      const amount = { gte: Number(data.amount) - 0.5, lte: Number(data.amount) + 0.5 };
-      let when: Prisma.LoanPaymentWhereInput;
-      if (periodMonth) {
-        const start = new Date(`${periodMonth}-01T00:00:00.000Z`);
-        const end = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1));
-        when = { OR: [{ periodDate: { gte: start, lt: end } }, { periodDate: null, date: { gte: start, lt: end } }] };
-      } else {
-        when = { date: { gte: new Date(at - 3 * 86400000), lte: new Date(at + 3 * 86400000) } };
-      }
-      const twin = await db.loanPayment.findFirst({
-        where: { loanId: loan.id, amount, ...when },
-        select: { date: true, amount: true },
-      });
-      if (twin) return res.status(409).json({ error: `A $${Number(twin.amount).toFixed(2)} payment on ${twin.date.toISOString().slice(0, 10)} is already logged for this loan.`, duplicate: true });
+    const r = await logOnePayment(req.dbUserId!, loan, req.body);
+    if ('duplicate' in r) return res.status(409).json({ error: r.duplicate, duplicate: true });
+    res.status(201).json(serializeLoanPayment(r.payment));
+  } catch (err) { next(err); }
+});
+
+// POST /batch-payments { items: [{ loanId, ...a payment as for /:id/payments }] } — several loans' payments
+// logged at once (Loans → select several → Log as paid). Each is logged or not on its own: one already on
+// record is skipped with the one it matches, the rest go in.
+router.post('/batch-payments', async (req, res, next) => {
+  try {
+    const items = z.array(z.object({ loanId: z.string() }).passthrough()).min(1).max(100).parse(req.body?.items);
+    const loans = await db.loan.findMany({ where: { id: { in: items.map(i => i.loanId) }, userId: req.dbUserId! }, select: { id: true, lender: true } });
+    // Every one is the owner's, checked before anything is written.
+    if (loans.length !== new Set(items.map(i => i.loanId)).size) return res.status(404).json({ error: 'Loan not found' });
+    for (const i of items) LoanPaymentSchema.parse(i);
+    const logged: { loanId: string; id: string; amount: number }[] = [];
+    const skipped: { loanId: string; lender: string; why: string }[] = [];
+    for (const i of items) {
+      const loan = loans.find(l => l.id === i.loanId)!;
+      const r = await logOnePayment(req.dbUserId!, loan, i);
+      if ('duplicate' in r) skipped.push({ loanId: loan.id, lender: loan.lender, why: r.duplicate });
+      else logged.push({ loanId: loan.id, id: r.payment.id, amount: Number(r.payment.amount) });
     }
-    const payment = await db.loanPayment.create({
-      data: { ...data, loanId: req.params.id, ...(periodMonth ? { periodDate: new Date(`${periodMonth}-01T00:00:00.000Z`) } : {}) },
-    });
-    // Not out of the account yet: pending there until the bank shows it (services/pendingMoney.ts).
-    const pendingFrom = typeof req.body?.pendingFrom === 'string' ? req.body.pendingFrom : null;
-    if (pendingFrom) {
-      await pendingForLoanPayment(req.dbUserId!, pendingFrom, { id: payment.id, amount: Number(payment.amount), date: payment.date, method: payment.method, confirmationNumber: payment.confirmationNumber }, loan.lender)
-        .catch(err => console.warn('[Loans] pending payment:', err instanceof Error ? err.message : err));
-    }
-    res.status(201).json(serializeLoanPayment(payment));
+    res.status(201).json({ logged, skipped });
   } catch (err) { next(err); }
 });
 

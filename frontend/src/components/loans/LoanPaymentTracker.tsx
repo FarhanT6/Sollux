@@ -12,6 +12,7 @@ import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, methodsShort } from '../../lib/
 import { describeApiError } from '../../lib/apiError';
 import { onLoansTab } from '../../lib/loanGroups';
 import MonthPicker, { monthsAround } from '../payments/MonthPicker';
+import LoanSelectionPanel from './LoanSelectionPanel';
 
 /** Ways of paying by check: it stays pending until it is cashed. */
 const CHECK_METHODS = ['CHECK', 'CHECK_DROPPED'];
@@ -53,6 +54,12 @@ export default function LoanPaymentTracker({ month: fixedMonth }: { month?: stri
   const [through, setThrough] = useState('');
   const [open, setOpen] = useState<string | null>(null);
   const [logRow, setLogRow] = useState<LoanTrackerRow | null>(null);
+  // Loans ticked to look at and pay together (LoanSelectionPanel); a new month starts with none.
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [reviewing, setReviewing] = useState(false);
+  const [batchNote, setBatchNote] = useState('');
+  useEffect(() => { setPicked(new Set()); }, [month, view]);
+  const togglePick = (id: string) => setPicked(p => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   // A logged payment being changed (the same form, filled in).
   const [editing, setEditing] = useState<{ row: LoanTrackerRow; payment: LoanTrackerPayment } | null>(null);
   const removePayment = async (r: LoanTrackerRow, p: LoanTrackerPayment) => {
@@ -100,6 +107,12 @@ export default function LoanPaymentTracker({ month: fixedMonth }: { month?: stri
   const t = rows.reduce((s, r) => ({ expected: s.expected + r.expected, paid: s.paid + r.paid, remaining: s.remaining + r.remaining, late: s.late + (r.status === 'late' ? r.remaining : 0) }), { expected: 0, paid: 0, remaining: 0, late: 0 });
   const counts = (data?.rows ?? []).filter(inGroup).reduce((m, r) => m.set(r.status, (m.get(r.status) ?? 0) + 1), new Map<string, number>());
   const pct = t.expected > 0 ? Math.min(100, Math.round((t.paid / t.expected) * 100)) : 0;
+  const pickedRows = (data?.rows ?? []).filter(r => picked.has(r.loanId));
+  const pickedToPay = pickedRows.reduce((s, r) => s + Math.max(0, r.remaining), 0);
+  // Ticking the header box takes every shown loan still to pay; ticking it again lets them go.
+  const shownUnpaid = rows.filter(r => r.remaining > 0.005);
+  const allShownPicked = shownUnpaid.length > 0 && shownUnpaid.every(r => picked.has(r.loanId));
+  const pickShown = () => setPicked(p => { const n = new Set(p); if (allShownPicked) shownUnpaid.forEach(r => n.delete(r.loanId)); else shownUnpaid.forEach(r => n.add(r.loanId)); return n; });
   const shift = (d: number) => { const [y, m] = month.split('-').map(Number); const x = new Date(Date.UTC(y, m - 1 + d, 1)); setMonth(x.toISOString().slice(0, 7)); };
 
   return (
@@ -176,7 +189,9 @@ export default function LoanPaymentTracker({ month: fixedMonth }: { month?: stri
           {/* Phones: one card per loan, so whether it is paid shows (the table's Paid and Status columns ran off the screen). */}
           <div className="md:hidden space-y-2">
             {rows.map(r => (
-              <div key={r.loanId} className="rounded-xl px-3 py-2.5" style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)' }}>
+              <div key={r.loanId} className={`rounded-xl px-3 py-2.5 flex gap-2.5 ${picked.has(r.loanId) ? 'ring-1 ring-amber-400/50' : ''}`} style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)' }}>
+                <input type="checkbox" className="mt-1 shrink-0" checked={picked.has(r.loanId)} onChange={() => togglePick(r.loanId)} aria-label={`Select ${r.lender}`} />
+                <div className="min-w-0 flex-1">
                 <button className="w-full text-left" onClick={() => setOpen(o => (o === r.loanId ? null : r.loanId))}>
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -196,6 +211,7 @@ export default function LoanPaymentTracker({ month: fixedMonth }: { month?: stri
                 </button>
                 {r.status !== 'paid' && r.status !== 'none' && <button onClick={() => setLogRow(r)} className="text-xs text-amber-400 hover:text-amber-300 mt-1.5">Log payment</button>}
                 {open === r.loanId && <div className="mt-2 pt-2 border-t border-white/5">{details(r)}</div>}
+                </div>
               </div>
             ))}
             {rows.length > 0 && (
@@ -210,6 +226,7 @@ export default function LoanPaymentTracker({ month: fixedMonth }: { month?: stri
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-gray-500 text-xs uppercase tracking-wider border-b border-white/5">
+                  <th className="text-left pb-2 w-7"><input type="checkbox" checked={allShownPicked} onChange={pickShown} disabled={!shownUnpaid.length} title="Select every loan shown that is still to pay" aria-label="Select every loan shown that is still to pay" /></th>
                   <th className="text-left pb-2">Lender</th>
                   <th className="text-left pb-2">Property</th>
                   <th className="text-left pb-2">Due</th>
@@ -224,7 +241,8 @@ export default function LoanPaymentTracker({ month: fixedMonth }: { month?: stri
               <tbody>
                 {rows.map(r => (
                   <Fragment key={r.loanId}>
-                    <tr className="border-b border-white/5 hover:bg-white/2">
+                    <tr className={`border-b border-white/5 hover:bg-white/2 ${picked.has(r.loanId) ? 'bg-amber-500/[0.06]' : ''}`}>
+                      <td className="py-2"><input type="checkbox" checked={picked.has(r.loanId)} onChange={() => togglePick(r.loanId)} aria-label={`Select ${r.lender}`} /></td>
                       <td className="py-2 text-white font-medium">
                         <button onClick={() => setOpen(o => (o === r.loanId ? null : r.loanId))} className="hover:text-amber-400 text-left">
                           {r.lender} <span className="text-gray-600 text-xs">{open === r.loanId ? '▴' : '▾'}</span>
@@ -246,7 +264,7 @@ export default function LoanPaymentTracker({ month: fixedMonth }: { month?: stri
                     </tr>
                     {open === r.loanId && (
                       <tr className="border-b border-white/5">
-                        <td colSpan={9} className="py-3 px-3" style={{ background: 'rgba(255,255,255,0.03)' }}>
+                        <td colSpan={10} className="py-3 px-3" style={{ background: 'rgba(255,255,255,0.03)' }}>
                           {details(r)}
                         </td>
                       </tr>
@@ -256,7 +274,7 @@ export default function LoanPaymentTracker({ month: fixedMonth }: { month?: stri
               </tbody>
               <tfoot>
                 <tr className="text-sm font-semibold text-white border-t border-white/10">
-                  <td colSpan={3} className="pt-2">Total · {rows.length} loan{rows.length === 1 ? '' : 's'}</td>
+                  <td colSpan={4} className="pt-2">Total · {rows.length} loan{rows.length === 1 ? '' : 's'}</td>
                   <td className="pt-2 text-right">{fmtMoney(t.expected)}</td>
                   <td className="pt-2 text-right text-emerald-500">{fmtMoney(t.paid)}</td>
                   <td className="pt-2 text-right text-amber-500">{t.remaining > 0 ? fmtMoney(t.remaining) : '✓'}</td>
@@ -266,6 +284,23 @@ export default function LoanPaymentTracker({ month: fixedMonth }: { month?: stri
             </table>
             {rows.length === 0 && <p className="text-center text-gray-500 py-8">No loans match the current filters.</p>}
           </div>
+
+          {batchNote && <p className="text-xs text-emerald-400 mt-3">{batchNote} <button onClick={() => setBatchNote('')} className="text-gray-500 hover:text-gray-300 ml-1" aria-label="Dismiss">✕</button></p>}
+          {picked.size === 0 && rows.some(r => r.remaining > 0.005) && <p className="text-xs text-gray-600 mt-2">Tick loans to see what they add up to, where to pay each from, and log them as paid together.</p>}
+          {picked.size > 0 && (
+            <div className="sticky bottom-0 z-10 mt-3 rounded-xl px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2" style={{ background: '#262626', border: '1px solid rgba(245,166,35,0.35)', boxShadow: '0 -6px 20px rgba(0,0,0,0.35)' }}>
+              <span className="text-sm text-white font-medium">{picked.size} selected</span>
+              <span className="text-xs text-gray-400">{fmtMoney(pickedToPay)} to pay{pickedRows.some(r => r.status === 'late') ? <span className="text-red-400"> · {pickedRows.filter(r => r.status === 'late').length} late</span> : null}</span>
+              <div className="ml-auto flex gap-2">
+                <button onClick={() => setPicked(new Set())} className="btn text-xs">Clear</button>
+                <button onClick={() => setReviewing(true)} className="btn btn-primary text-xs">Review and pay…</button>
+              </div>
+            </div>
+          )}
+          {reviewing && pickedRows.length > 0 && (
+            <LoanSelectionPanel rows={pickedRows} month={month} onClose={() => setReviewing(false)}
+              onLogged={note => { setReviewing(false); setPicked(new Set()); setBatchNote(note); load(); }} />
+          )}
         </>
       )}
 

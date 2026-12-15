@@ -153,10 +153,17 @@ export async function buildPayPlan(userId: string, opts: {
   only?: string[];
   /** The owner's choice of account for a payment; it is followed even when it leaves the account short. */
   choices?: PlanChoice[];
+  /**
+   * Exactly these loan payments, as the owner picked them (Loans → select several): each loan's amount
+   * and due date are taken as given instead of worked out, and nothing else is planned — no other loan,
+   * no utility bill.
+   */
+  loans?: { loanId: string; amount: number; dueDate: string }[];
 } = {}): Promise<PayPlan> {
   const horizonDays = Math.max(1, Math.min(90, opts.horizonDays ?? 14));
   const cushion = Math.max(0, opts.cushion ?? 0);
-  const includeUtilities = opts.includeUtilities ?? true;
+  const picked = opts.loans?.filter(x => x.amount > 0.005) ?? null;
+  const includeUtilities = picked ? false : opts.includeUtilities ?? true;
   const now = new Date();
   const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   const horizonEnd = new Date(today.getTime() + horizonDays * DAY);
@@ -175,7 +182,7 @@ export async function buildPayPlan(userId: string, opts: {
     // Only money going out: a deposit on its way in is not spendable until the bank has it.
     db.pendingOutflow.findMany({ where: { userId, cleared: false, direction: 'OUT' }, orderBy: { createdAt: 'asc' } }),
     db.loan.findMany({
-      where: { userId, isActive: true },
+      where: { userId, isActive: true, ...(picked ? { id: { in: picked.map(x => x.loanId) } } : {}) },
       include: {
         property: { select: { id: true, address: true, nickname: true } },
         loanPayments: { where: { OR: [{ date: { gte: lookback } }, { periodDate: { gte: lookback } }] }, select: { date: true, periodDate: true, status: true, amount: true } },
@@ -250,7 +257,7 @@ export async function buildPayPlan(userId: string, opts: {
     sentByLoan.set(k, (sentByLoan.get(k) ?? 0) + Number(p.amount));
   }
 
-  for (const loan of loans) {
+  for (const loan of picked ? [] : loans) {
     const amount = r2(Number(loan.monthlyPayment ?? 0) + Number(loan.escrowAmount ?? 0));
     if (amount <= 0) continue;
     if (loan.maturityDate && loan.maturityDate < lookback) continue;
@@ -284,6 +291,24 @@ export async function buildPayPlan(userId: string, opts: {
       preferredAccountId: loan.payFromBankAccountId ?? null,
       payFrom: [], reason: sent >= amount - 0.005 ? 'Already sent — waiting to clear' : '',
       link: `/loans/${loan.id}`,
+      howToPay: howToPay(loan), payUrl: loan.paymentUrl ?? null,
+    });
+  }
+
+  // The loans the owner picked, at the amounts and dates given.
+  for (const x of picked ?? []) {
+    const loan = loans.find(l => l.id === x.loanId);
+    if (!loan) { warnings.push('A loan picked is not on file (or is closed) — left out.'); continue; }
+    const due = new Date(`${x.dueDate.slice(0, 10)}T00:00:00.000Z`);
+    const amount = r2(x.amount);
+    const property = loan.property ? (loan.property.nickname || loan.property.address) : null;
+    // What is given is what is left to pay: a part already sent and still pending is logged, and
+    // counted out of it already — so it is never "sent" here.
+    obligations.push({
+      key: `loan:${loan.id}`, kind: 'LOAN', id: loan.id, label: loan.lender, detail: property, propertyId: loan.property?.id ?? null,
+      amount, dueDate: due.toISOString(), daysUntil: Math.round((due.getTime() - today.getTime()) / DAY),
+      status: 'DUE', preferredAccountId: loan.payFromBankAccountId ?? null,
+      payFrom: [], reason: '', link: `/loans/${loan.id}`,
       howToPay: howToPay(loan), payUrl: loan.paymentUrl ?? null,
     });
   }
