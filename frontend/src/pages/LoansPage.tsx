@@ -6,36 +6,12 @@ import { todayISO, thisMonthISO, lastMonthISO } from '../lib/date';
 import type { Loan, Property, LoanType } from '../types';
 import { MORTGAGE_PERSONAL_TYPES, onLoansTab, isPropertyLoan } from '../lib/loanGroups';
 import { format } from 'date-fns';
-import { projectLoanBalance } from '../lib/loanMath';
+import { effectiveBalance } from '../lib/loanSelection';
 import PaymentDetailsImport from '../components/loans/PaymentDetailsImport';
 
 const money = (n: number | string | undefined) => n == null ? '—' : Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 // To the cent, for a figure that is checked against the rows it adds up.
 const moneyExact = (n: number | string | undefined) => n == null ? '—' : Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-/**
- * What a loan stands at today. A balance entered by hand is taken as is —
- * unless it still equals the original amount on a loan that has been
- * running for months, which is the untouched default, not a fact. Then,
- * and when no balance was entered at all, the balance is projected from the
- * schedule (rate, payment, origination), the way Auto-calc does, and marked
- * as an estimate. A 2019 mortgage does not still owe every dollar it began
- * with.
- */
-function effectiveBalance(loan: Loan): { balance: number | null; estimated: boolean } {
-  const entered = loan.currentBalance != null ? Number(loan.currentBalance) : null;
-  const original = loan.originalAmount != null ? Number(loan.originalAmount) : null;
-  const originated = loan.originationDate ? new Date(loan.originationDate) : null;
-  const monthsRunning = originated ? (Date.now() - originated.getTime()) / (30.44 * 86400000) : 0;
-  const untouchedDefault = entered != null && original != null && Math.abs(entered - original) < 0.01 && monthsRunning > 1.5;
-  if (entered != null && !untouchedDefault) return { balance: entered, estimated: false };
-  const projected = projectLoanBalance({
-    originalAmount: loan.originalAmount, downPayment: loan.downPayment, interestRate: loan.interestRate,
-    monthlyPayment: loan.monthlyPayment, originationDate: loan.originationDate,
-  });
-  if (projected != null) return { balance: projected, estimated: true };
-  return { balance: entered, estimated: false };
-}
 
 const monthlyOf = (l: Loan) => Number(l.monthlyPayment ?? 0) + Number(l.escrowAmount ?? 0);
 

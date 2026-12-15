@@ -923,6 +923,11 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     }
   }
 
+  // ── 29f. Several loans paid together ───────────────────────────────────────────────────────────
+  scn('loan-selection', 'Paying several loans at once',
+    'Tick loans on Payments by month and Review and pay: what they add up to this month, their balance and interest rate weighted by it, this month\'s interest and principal, what is late and the late fees at stake, which mature within a year; where to pay each from by the bank balances — each from one account, cash and checks on hand deposited first where one comes up short, a transfer for the rest, any account picked by hand followed — and Log them as paid together (pending on each account until the bank shows it; one already logged is skipped and named). Copy the list to work through.',
+    'Money → Finances → Loans → Payments by month → tick loans → Review and pay…');
+
   // ── 30. Loans: a variable rate, parts, an extension ─────────────────────────────────────────────
   {
     for (const [at, rate] of [[D(y - 2, 0, 1), 8.5], [D(y - 1, 8, 19), 8.0], [D(y - 1, 10, 8), 7.75], [D(y - 1, 11, 19), 7.5], [D(y, 8, 18), 7.25]] as const) await db.indexRate.create({ data: { userId, indexName: 'PRIME', rate, effectiveDate: at } });
