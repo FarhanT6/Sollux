@@ -139,6 +139,18 @@ export const applyInsurerRecords = (accountId: string, read: InsurerLedgerRead, 
 export const recordDeposit = (body: { bankAccountId: string; postDate: string; total: number; checks: { leaseId: string; amount: number; month: string; rent: number; utilities: number; payer?: string | null; checkNumber?: string | null; memo?: string | null }[] }) =>
   api.post<{ key: string; rent: number; utilities: number; checks: number }>('/deposits/record', body, { timeout: 120_000 }).then(r => r.data);
 export const undoDeposit = (key: string) => api.post<{ removed: number }>('/deposits/undo', { key }).then(r => r.data);
+/** A check deposit the bank feed showed (its total only) and the tenants whose checks make it, if one set does. */
+export interface DepositPick { leaseId: string; tenant: string | null; place: string | null; amount: number; rent: number; utilities: number; month: string; kind: 'OWED' | 'OWED_WITH_UTILITIES' | 'SAME_AS_LAST' }
+export interface WaitingDeposit {
+  id: string; date: string; total: number; name: string; bankAccountId: string | null; account: string | null; note: string | null;
+  answer: { status: 'ONE' | 'SEVERAL' | 'NONE' | 'TOO_BIG'; among: 'check-payers' | 'all' | null; alsoFits: boolean; sure: boolean; picks: DepositPick[]; alreadyLogged: string[] };
+}
+export interface LoggedDeposit { id: string; date: string; total: number; account: string | null; note: string | null; key: string | null }
+export const getWaitingDeposits = () => api.get<{ waiting: WaitingDeposit[]; logged: LoggedDeposit[] }>('/deposits/waiting', { timeout: 120_000 }).then(r => r.data);
+export const scanWaitingDeposits = () => api.post<{ found: number; waiting: WaitingDeposit[]; logged: LoggedDeposit[] }>('/deposits/waiting/scan', {}, { timeout: 120_000 }).then(r => r.data);
+export const recordWaitingDeposit = (id: string, checks: { leaseId: string; amount: number; month: string; rent: number; utilities: number }[]) =>
+  api.post<{ key: string; rent: number; utilities: number; checks: number }>(`/deposits/waiting/${id}/record`, { checks }).then(r => r.data);
+export const ignoreWaitingDeposit = (id: string) => api.post(`/deposits/waiting/${id}/ignore`, {}).then(r => r.data);
 
 /** Settings → Account → Speed check (routes/speed.ts). The database's region shows to the person who runs Sollux only. */
 export interface SpeedCheckResult {

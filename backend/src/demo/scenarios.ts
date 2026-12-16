@@ -664,9 +664,14 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     const written = await c.writePdf(key, 'First Harbor Bank — deposit details', [['Deposit to Operating Checking ··4821', ''], ['Posted:', ymd(addDays(TODAY, -3))], ['Total:', money(3_120)], ['', ''], ...checks.map(ch => [`Check #${ch.number} — ${ch.who}:`, `${money(ch.amount)}  memo "${ch.memo}"`] as [string, string])], 'Upload in Read a bank deposit… — the bank feed shows only the total.');
     await db.document.create({ data: { userId, propertyId: P.imperial.id, title: 'Deposit details — 2 checks, $3,120.00', category: 'OTHER', s3Key: written ?? key, pageCount: 1, sourceType: 'UPLOAD' } });
     c.bump('documents');
+    // The bank feed's line for it: kept as a check deposit to work out (services/checkDeposits.ts), not dropped.
+    await db.incomingTransaction.create({ data: {
+      userId, bankAccountId: B.operating.id, plaidTransactionId: `demo-${userId}-deposit-checks`, amount: 3_120, date: addDays(TODAY, -3),
+      name: 'DEPOSIT ID NUMBER 100245', source: 'bank', channel: 'DEPOSIT', status: 'DEPOSIT',
+    } });
     scn('deposit', 'A bank deposit of several checks matches no one’s rent',
-      'The feed shows one $3,120.00 DEPOSIT; this month’s rent from the Sandpiper and Palo Verde unit 3 tenants isn’t logged. Read a bank deposit… with the deposit details (Documents) splits it into the two checks, rent first and the rest utilities.',
-      'Money → Income → Incoming payments → Read a bank deposit…; Documents');
+      'The feed shows one $3,120.00 DEPOSIT; this month’s rent from the Sandpiper and Palo Verde unit 3 tenants isn’t logged. Incoming payments → Check deposits keeps it and works out which tenants’ payments add up to it — one set of tenants who pay by check, each paying what they owe and no other set fitting, is logged on its own with Undo; one it is less sure of is offered with Record these — and Read the checks… opens Read a bank deposit for it, where the deposit details (Documents) split it into the two checks, rent first and the rest utilities.',
+      'Money → Income → Incoming payments → Check deposits; Documents');
   }
 
   // ── 18. Checks and deposits in flight; cleared lately; one kept as still pending ────────────────

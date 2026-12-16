@@ -399,8 +399,17 @@ export async function syncTransactionsForItem(plaidItemId: string) {
           const nameMatch = await matchPayer(counterparty, descriptorMemo(name), plaidItem.userId);
           const matchedLeaseId = nameMatch?.leaseId ?? await matchLeaseByAmount(amount, plaidItem.userId);
 
-          // A bank-channel credit we can't tie to a tenant is far more likely
-          // to be payroll or a transfer than rent, so leave it out entirely.
+          // A check deposit ("DEPOSIT ID NUMBER …"): its total, no names — kept and worked out from the tenants who
+          // pay by check (services/checkDeposits.ts), recorded on its own when one set of them makes it exactly.
+          if (!matchedLeaseId && channel === 'DEPOSIT') {
+            const { keepCheckDeposit } = await import('./checkDeposits');
+            const status = await keepCheckDeposit(plaidItem.userId, { bankAccountId: bankAccount.id, plaidTransactionId: tx.transaction_id, amount, date: new Date(tx.date), name })
+              .catch(err => { console.warn('[CheckDeposits] not kept:', err instanceof Error ? err.message : err); return null; });
+            if (status) added += 1;
+            continue;
+          }
+          // Any other bank-channel credit we can't tie to a tenant is far more
+          // likely to be payroll or a transfer than rent, so leave it out entirely.
           if (!matchedLeaseId && !SELF_IDENTIFYING.includes(channel)) continue;
 
           const created = await db.incomingTransaction.create({

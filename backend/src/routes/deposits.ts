@@ -7,6 +7,8 @@ import { z } from 'zod';
 import { attachDbUser } from '../middleware/requireAuth';
 import { detectContentType } from '../services/s3Service';
 import { readDepositPages, draftDeposit, recordDeposit, undoDeposit } from '../services/bankDeposit';
+import { waitingDeposits, recordWaitingDeposit, scanRecentDepositsSoon } from '../services/checkDeposits';
+import { db } from '../config/db';
 
 const router = Router();
 router.use(attachDbUser);
@@ -56,6 +58,44 @@ router.post('/undo', async (req, res, next) => {
     if (err?.status) return res.status(err.status).json({ error: err.message });
     next(err);
   }
+});
+
+// GET /api/deposits/waiting — check deposits the bank feed showed, each with the tenants whose checks make its total
+// (services/checkDeposits.ts), and the ones logged on their own lately. The last 60 days are read once a day.
+router.get('/waiting', async (req, res, next) => {
+  try {
+    await scanRecentDepositsSoon(req.dbUserId!).catch(err => console.warn('[CheckDeposits] scan:', err instanceof Error ? err.message : err));
+    res.json(await waitingDeposits(req.dbUserId!));
+  } catch (err) { next(err); }
+});
+
+// POST /api/deposits/waiting/scan — look at the bank's last 60 days again now.
+router.post('/waiting/scan', async (req, res, next) => {
+  try {
+    const found = await scanRecentDepositsSoon(req.dbUserId!, true);
+    res.json({ found, ...(await waitingDeposits(req.dbUserId!)) });
+  } catch (err) { next(err); }
+});
+
+// POST /api/deposits/waiting/:id/record { checks } — record it as these tenants' checks (Sollux's answer, or changed).
+router.post('/waiting/:id/record', async (req, res, next) => {
+  try {
+    const { checks } = z.object({ checks: z.array(z.object({ leaseId: z.string().min(1), amount: z.number().positive(), month: z.string().regex(/^\d{4}-\d{2}$/), rent: z.number().min(0), utilities: z.number().min(0) })).min(1).max(60) }).parse(req.body);
+    res.json(await recordWaitingDeposit(req.dbUserId!, req.params.id, checks));
+  } catch (err: any) {
+    if (err?.status) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
+});
+
+// POST /api/deposits/waiting/:id/ignore — not tenants' rent (or already logged by hand): off the list.
+router.post('/waiting/:id/ignore', async (req, res, next) => {
+  try {
+    const row = await db.incomingTransaction.findFirst({ where: { id: req.params.id, userId: req.dbUserId!, channel: 'DEPOSIT', status: 'DEPOSIT' } });
+    if (!row) return res.status(404).json({ error: 'Deposit not found' });
+    await db.incomingTransaction.update({ where: { id: row.id }, data: { status: 'IGNORED', reviewNote: 'Not tenants\' rent, or logged by hand' } });
+    res.json({ ok: true });
+  } catch (err) { next(err); }
 });
 
 export default router;
