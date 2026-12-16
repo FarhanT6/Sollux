@@ -7,6 +7,7 @@ import { fmtDate, todayISO } from '../../lib/date';
 import { filesToPayload } from '../../lib/files';
 import { describeApiError } from '../../lib/apiError';
 import { usePhone, Sheet } from '../../ios';
+import Overlay from '../ui/Overlay';
 
 /**
  * Log a tax payment: one payment to the county — a checkout over several
@@ -234,7 +235,7 @@ export default function TaxPaymentDialog({ properties, taxes, defaults, preselec
     </Sheet>
   );
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="card p-5 w-full max-w-2xl space-y-4 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
         <p className="text-sm font-semibold text-white">Log a tax payment</p>
         {body}
@@ -243,6 +244,6 @@ export default function TaxPaymentDialog({ properties, taxes, defaults, preselec
           <button onClick={() => void save()} disabled={saving || !ticked.length} className="btn btn-primary text-xs disabled:opacity-50">{saving ? 'Saving…' : `Log ${fmtMoney(total)} payment`}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }

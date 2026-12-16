@@ -7,6 +7,7 @@ import { fmtMoney } from '../lib/money';
 import { fmtDate, todayISO } from '../lib/date';
 import { describeApiError } from '../lib/apiError';
 import { useDataRefresh } from '../lib/dataChanged';
+import Overlay from '../components/ui/Overlay';
 
 /**
  * Costs: what each property cost, every dollar under one type — utilities,
@@ -227,7 +228,7 @@ function LogCost({ properties, defaultProperty, onClose, onSaved }: {
   }
   const label = 'block text-xs text-gray-500 mb-1';
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)' }} onClick={onClose}>
       <div className="w-full max-w-md rounded-xl p-5 space-y-3" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-start justify-between">
           <div>
@@ -273,6 +274,6 @@ function LogCost({ properties, defaultProperty, onClose, onSaved }: {
           <button onClick={() => void save()} disabled={saving} className="btn-primary text-sm">{saving ? 'Saving…' : 'Save'}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }

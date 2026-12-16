@@ -10,6 +10,7 @@ import { readInsurerRecords, planInsurerRecords, applyInsurerRecords, type Insur
 import { fmtMoney } from '../lib/money';
 import { fmtDate } from '../lib/date';
 import { describeApiError } from '../lib/apiError';
+import Overlay from './ui/Overlay';
 
 const toBase64 = (f: File) => new Promise<string>((resolve, reject) => {
   const fr = new FileReader();
@@ -54,7 +55,7 @@ export default function InsurerRecordsDialog({ accountId, insurer, onClose, onAp
   // The insurer's own payments settle every installment and fee without the fee typed in: it is not charged.
   const feeNotCharged = !!plan && plan.installmentFee > 0 && Math.abs(plan.totals.owedWithoutFee) < 0.01 && plan.totals.owed > 0.005;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="card p-5 w-full max-w-3xl space-y-4 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
         <div>
           <p className="text-sm font-semibold text-white">Line up with {insurer}'s records</p>
@@ -153,6 +154,6 @@ export default function InsurerRecordsDialog({ accountId, insurer, onClose, onAp
         )}
         {err && <p className="text-xs text-red-400">{err}</p>}
       </div>
-    </div>
+    </Overlay>
   );
 }

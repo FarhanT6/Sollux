@@ -13,6 +13,7 @@ import { describeApiError } from '../../lib/apiError';
 import { onLoansTab } from '../../lib/loanGroups';
 import MonthPicker, { monthsAround } from '../payments/MonthPicker';
 import LoanSelectionPanel from './LoanSelectionPanel';
+import Overlay from '../ui/Overlay';
 
 /** Ways of paying by check: it stays pending until it is cashed. */
 const CHECK_METHODS = ['CHECK', 'CHECK_DROPPED'];
@@ -456,7 +457,7 @@ function LogLoanPaymentModal({ row, month, payment, onClose, onSaved }: { row: L
   const input = 'input-dark w-full text-sm';
   const label = 'block text-xs text-gray-500 mb-1';
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="card p-5 w-full max-w-md space-y-3 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
         <div>
           <p className="text-sm font-semibold text-white">{payment ? 'Edit payment' : 'Log payment'} — {row.lender}</p>
@@ -510,7 +511,7 @@ function LogLoanPaymentModal({ row, month, payment, onClose, onSaved }: { row: L
           <button onClick={save} disabled={saving} className="btn btn-primary text-xs disabled:opacity-50">{saving ? 'Saving…' : payment ? 'Save' : 'Log payment'}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -583,7 +584,7 @@ function ReturnedModal({ row, payment, onClose, onSaved }: { row: LoanTrackerRow
   const input = 'input-dark w-full text-sm';
   const label = 'block text-xs text-gray-500 mb-1';
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="card p-5 w-full max-w-md space-y-3" onClick={e => e.stopPropagation()}>
         <div>
           <p className="text-sm font-semibold text-white">{isCheck ? 'Check bounced' : 'Payment came back'} — {row.lender}</p>
@@ -615,6 +616,6 @@ function ReturnedModal({ row, payment, onClose, onSaved }: { row: LoanTrackerRow
           <button onClick={() => void save()} disabled={saving || !/^\d{4}-\d{2}-\d{2}$/.test(returnedOn)} className="btn btn-primary text-xs disabled:opacity-50">{saving ? 'Saving…' : isCheck ? 'Mark bounced' : 'Mark returned'}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }

@@ -81,6 +81,7 @@ export function StatusDot({ status }: { status: 'success' | 'warning' | 'error' 
 // ── InsightCard ──────────────────────────────────────────
 import type { AIInsight } from '../../types';
 import { SEVERITY_PILL } from '../../types';
+import Overlay from './Overlay';
 
 interface InsightCardProps {
   insight: AIInsight;
@@ -205,7 +206,7 @@ export function Modal({ title, onClose, children, footer }: ModalProps) {
   return (
     // Padded rather than flush to the viewport edges, so a tall modal always
     // shows it has more above and below.
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)', paddingTop: 'calc(16px + var(--safe-top))', paddingBottom: 'calc(16px + var(--safe-bottom))' }}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)', paddingTop: 'calc(16px + var(--safe-top))', paddingBottom: 'calc(16px + var(--safe-bottom))' }}>
       {/* A form taller than the window used to be clipped with nothing to
           scroll — the only way to reach the bottom was to zoom the browser
           out. Cap the height and scroll the body, keeping the title and the
@@ -226,7 +227,7 @@ export function Modal({ title, onClose, children, footer }: ModalProps) {
           </div>
         )}
       </div>
-    </div>
+    </Overlay>
   );
 }
 

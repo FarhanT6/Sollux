@@ -55,6 +55,7 @@ import { getAccount, setAlertPhone, inviteAccountMember, cancelAccountInvite, re
   getNotificationPreferences, updateNotificationPreferences } from '../api/client';
 import type { AccountInfo, WalletsT } from '../api/client';
 import { moneyPicture, moneyTiles, balanceOf, WALLET_PAGE } from '../lib/moneyPicture';
+import Overlay from '../components/ui/Overlay';
 
 type SettingsTab = 'account' | 'setup' | 'billing' | 'rent' | 'ai' | 'notifications' | 'banking' | 'rates' | 'audits';
 
@@ -634,7 +635,7 @@ function AddManualAccountModal({ existing, onClose, onSaved }: { existing?: Bank
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.7)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.7)' }} onClick={onClose}>
       <div className="w-full max-w-md rounded-2xl p-6" style={{ background: '#1a1a1a', border: '1px solid rgba(255,255,255,0.1)' }} onClick={e => e.stopPropagation()}>
         <h2 className="text-base font-semibold text-white mb-4">{existing ? 'Edit account' : 'Add account or card'}</h2>
 
@@ -719,7 +720,7 @@ function AddManualAccountModal({ existing, onClose, onSaved }: { existing?: Bank
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 

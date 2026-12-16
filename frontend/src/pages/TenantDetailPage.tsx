@@ -20,6 +20,7 @@ import { usePhone, Screen, Section, Row, Sheet, Field, BarButton, Icon } from '.
 import { openUrl } from '../lib/native';
 import { openFetched } from '../lib/native';
 import { useDataRefresh } from '../lib/dataChanged';
+import Overlay from '../components/ui/Overlay';
 
 const money = (n?: number | string | null) =>
   n == null ? '—' : Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -242,12 +243,12 @@ export default function TenantDetailPage({ tenantId, onClose }: { tenantId?: str
   if (!onClose) return body;
   // A panel over the property page: the property stays behind it, one click away.
   return (
-    <div className="fixed inset-0 z-40 flex justify-end" style={{ background: 'rgba(0,0,0,0.45)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-40 flex justify-end" style={{ background: 'rgba(0,0,0,0.45)' }} onClick={onClose}>
       <div className="h-full w-full max-w-3xl overflow-y-auto shadow-2xl" style={{ background: '#181818', borderLeft: '1px solid rgba(255,255,255,0.08)' }}
         onClick={e => e.stopPropagation()}>
         {body}
       </div>
-    </div>
+    </Overlay>
   );
 }
 

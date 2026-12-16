@@ -5,6 +5,7 @@ import {
 } from '../../api/client';
 import { describeApiError } from '../../lib/apiError';
 import { whoLabel, forgetHousehold } from './BelongsTo';
+import Overlay from '../ui/Overlay';
 
 type Item = { kind: 'card' | 'loan' | 'bill'; id: string; label: string; memberId: string | null };
 
@@ -66,7 +67,7 @@ export default function PeopleDialog({ onClose, onChanged }: { onClose: () => vo
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-xl" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="p-5 pb-3 flex items-start justify-between gap-3">
           <div>
@@ -123,6 +124,6 @@ export default function PeopleDialog({ onClose, onChanged }: { onClose: () => vo
           )}
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
