@@ -377,13 +377,20 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
     if (at < from) at = D(at.getUTCFullYear(), at.getUTCMonth() + 1, s.day);
     let carry = 0, lateFeeNext = 0, deferredTotal = 0, i = 0;
     const lastBills: string[] = [];
+    // A growing bill sways from month to month the same way every year: the same months a year apart differ by the
+    // growth alone, so Where you can save finds it on any day the demo is loaded. A fresh sway each month could
+    // cancel the growth (±12% a month against 32% a year), and which draws a month got depended on the day.
+    const swayOfMonth = new Map<number, number>();
     while (at <= TODAY && !(s.inactive && at > addMonths(TODAY, -3))) {
       if (s.stopEarly && addDays(at, 30 * months) > TODAY) break;
       const due = addDays(at, s.dueAfter ?? 21);
       const periodStart = D(at.getUTCFullYear(), at.getUTCMonth() - months, at.getUTCDate() - 3);
       const flat = s.season === 'flat' || s.category === 'INTERNET' || s.category === 'PHONE' || s.category === 'HOA' || s.category === 'LOAN' || s.category === 'INSURANCE';
       const grown = s.growth ? Math.pow(s.growth, (at.getTime() - START.getTime()) / (365 * DAY)) : 1;
-      let charge = r2(s.base * grown * seasonOf(s, at) * (flat ? 1 : between(0.88, 1.12)) * months);
+      // Drawn either way, so every other account's figures are what they were.
+      let sway = flat ? 1 : between(0.88, 1.12);
+      if (s.growth && !flat) { sway = swayOfMonth.get(at.getUTCMonth()) ?? sway; swayOfMonth.set(at.getUTCMonth(), sway); }
+      let charge = r2(s.base * grown * seasonOf(s, at) * sway * months);
       const lines: Record<string, number> = {};
       for (const [label, share] of SPLITS[s.category] ?? [['Charges', 1]]) lines[label] = r2(charge * share);
       let deferred: number | null = null, notes: string | null = null;
