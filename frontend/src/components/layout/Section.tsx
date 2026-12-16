@@ -20,6 +20,7 @@ export const SECTIONS = {
     { to: '/tenants', label: 'Tenants & rent' },
     { to: '/repairs', label: 'Repairs' },
     { to: '/legal', label: 'Legal' },
+    { to: '/timeline', label: 'Timeline' },
   ],
   money: [
     { to: '/finances', label: 'Finances' },

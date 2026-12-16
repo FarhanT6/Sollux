@@ -356,6 +356,8 @@ function LeaseCard({ lease, maintenance, onChanged, inPanel }: {
         {(lease.utilityCharges?.length ?? 0) > 0 && <Row title="Utilities billed with rent" wrap chevron={false} subtitle={lease.utilityCharges!.map(u => `${u.category.toLowerCase()} ${money(u.amount)}`).join(', ')} />}
         {(lease.paymentAliases?.length ?? 0) > 0 && <Row title="Rent also arrives from" wrap chevron={false} subtitle={lease.paymentAliases!.map(a => a.name).join(', ')} />}
         {lease.notes && <Row title={lease.notes} wrap chevron={false} />}
+        <Row title="Rent ledger" subtitle="Every charge and payment, to print or send" to={`/tenants/ledger/${lease.id}`} />
+        <Row title="Timeline" subtitle="Calls, texts, notices, repairs, payments" to={`/timeline?lease=${lease.id}`} />
         <Row title="Edit lease" tinted chevron={false} onClick={() => setEditing(true)} />
       </Section>
 
@@ -436,6 +438,8 @@ function LeaseCard({ lease, maintenance, onChanged, inPanel }: {
         </div>
         <div className="flex items-center gap-2">
           <span className={`pill text-xs ${lease.status === 'ACTIVE' ? 'pill-green' : lease.status === 'PENDING' ? 'pill-amber' : 'pill-gray'}`}>{lease.status}</span>
+          <Link to={`/tenants/ledger/${lease.id}`} className="text-xs text-gray-400 hover:text-amber-400" title="Every charge and payment with the balance after each, to print or send">Rent ledger</Link>
+          <Link to={`/timeline?lease=${lease.id}`} className="text-xs text-gray-400 hover:text-amber-400" title="Calls, texts, notices, repairs and payments, in order">Timeline</Link>
           {lease.status === 'ACTIVE' && (
             <Link to="/tenants?tab=rent" className="text-xs text-gray-500 hover:text-gray-300">View in Rent</Link>
           )}

@@ -11,6 +11,8 @@ import { extractLeaseTerms } from '../services/leaseExtract';
 import { assessLateFees, waiveCharge } from '../services/rentCharges';
 import { rerollChangedMonths } from '../services/rentPaymentService';
 import { splitFacts } from '../services/paymentSplit';
+import { rentLedgerOf, rentLedgerPdf, rentLedgerFileName } from '../services/rentLedger';
+import { rentLedgerCsv } from '../lib/rentLedger';
 
 const router = Router();
 
@@ -239,6 +241,36 @@ router.get('/:id/past-due-history', async (req, res, next) => {
       now: h.r.now, byPayment: Object.fromEntries(h.r.byPayment),
       adjustments: h.lease.backRentAdjustments.map(a => ({ id: a.id, amount: Number(a.amount), setTo: Number(a.setTo), afterPaymentId: a.afterPaymentId, onDate: a.onDate.toISOString().slice(0, 10), createdAt: a.createdAt })),
     });
+  } catch (err) { next(err); }
+});
+
+// GET /api/leases/:id/ledger?from=YYYY-MM-DD&to=YYYY-MM-DD — the tenant's rent ledger: every charge and payment with
+// the balance after each (services/rentLedger.ts). The range starts where the records do unless given.
+// /ledger.pdf and /ledger.csv are the same ledger as files (`notes=0` leaves the comments out).
+const isoDay = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+router.get('/:id/ledger', async (req, res, next) => {
+  try {
+    const r = await rentLedgerOf(req.params.id, req.dbUserId!, { from: isoDay(req.query.from), to: isoDay(req.query.to) });
+    if (!r) return res.status(404).json({ error: 'Lease not found' });
+    res.json(r);
+  } catch (err) { next(err); }
+});
+router.get('/:id/ledger.:format(pdf|csv)', async (req, res, next) => {
+  try {
+    const r = await rentLedgerOf(req.params.id, req.dbUserId!, { from: isoDay(req.query.from), to: isoDay(req.query.to) });
+    if (!r) return res.status(404).json({ error: 'Lease not found' });
+    const notes = req.query.notes !== '0';
+    const name = rentLedgerFileName(r.heading, req.params.format as 'pdf' | 'csv');
+    const disposition = `${req.query.download === '1' ? 'attachment' : 'inline'}; filename="${name.replace(/[^\x20-\x7e]/g, '')}"`;
+    if (req.params.format === 'csv') {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', disposition);
+      return res.send(rentLedgerCsv(r.ledger, { notes }));
+    }
+    const pdf = await rentLedgerPdf(r.heading, r.ledger, { notes });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', disposition);
+    res.send(Buffer.from(pdf));
   } catch (err) { next(err); }
 });
 

@@ -38,6 +38,8 @@ const ImportPage = lazyPage(() => import('./pages/ImportPage'), { prefetch: true
 const ScanPage = lazyPage(() => import('./pages/ScanPage'));
 const LoanDetailPage = lazyPage(() => import('./pages/LoanDetailPage'));
 const NoticeDetailPage = lazyPage(() => import('./pages/NoticeDetailPage'));
+const RentLedgerPage = lazyPage(() => import('./pages/RentLedgerPage'));
+const TimelinePage = lazyPage(() => import('./pages/TimelinePage'), { prefetch: true });
 const TenantRoute = lazyPage(() => import('./pages/TenantDetailPage').then(m => ({ default: m.TenantRoute })));
 const ReimbursementInvoicePage = lazyPage(() => import('./pages/ReimbursementInvoicePage'));
 const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage'));
@@ -161,7 +163,9 @@ export default function App() {
 
           {/* Tenants hub */}
           <Route path="tenants" element={<Section group="rent"><TenantsHubPage /></Section>} />
+          <Route path="tenants/ledger/:leaseId" element={<RentLedgerPage />} />
           <Route path="tenants/:id" element={<TenantRoute />} />
+          <Route path="timeline" element={<Section group="rent"><TimelinePage /></Section>} />
           <Route path="notices/:id" element={<NoticeDetailPage />} />
           <Route path="repairs" element={<Section group="rent"><RepairsPage /></Section>} />
           <Route path="repairs/:id" element={<RepairDetailPage />} />
