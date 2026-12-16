@@ -46,6 +46,7 @@ import { useDataRefresh } from '../lib/dataChanged';
 import { useSyncRun, syncRunLine } from '../lib/useSyncRun';
 import FinancedOnBill from '../components/utility/FinancedOnBill';
 import TodoList from '../components/todos/TodoList';
+import Overlay from '../components/ui/Overlay';
 
 // The name a bill goes by everywhere on this page: the period it covers, not
 // the month it was issued in. Insurance and haulers bill in advance, so two
@@ -131,7 +132,7 @@ function PaymentPlanModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
       <div className="rounded-2xl p-6 w-96 space-y-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.1)' }}>
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold text-white">Payment Plan</h3>
@@ -218,7 +219,7 @@ function PaymentPlanModal({
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -270,7 +271,7 @@ function LoanModal({ accountId, existing, arrears, onClose, onSave }: {
   const labelCls = 'text-xs text-gray-400 block mb-1';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 overflow-y-auto py-8">
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 overflow-y-auto py-8">
       <div className="rounded-2xl p-6 w-full max-w-md space-y-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.1)' }}>
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold text-white">Loan Details</h3>
@@ -338,7 +339,7 @@ function LoanModal({ accountId, existing, arrears, onClose, onSave }: {
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -2625,7 +2626,7 @@ function StatementModal({ accountId, statement, onClose, onSaved }: {
   const fieldCls = 'w-full rounded-lg px-3 py-2 text-sm text-white bg-white/5 border border-white/10 focus:border-amber-500/50 outline-none';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
       <div className="w-full max-w-sm rounded-2xl p-6 space-y-3" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-white">{isEdit ? 'Edit statement' : 'Add statement'}</h3>
@@ -2701,7 +2702,7 @@ function StatementModal({ accountId, statement, onClose, onSaved }: {
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -2852,7 +2853,7 @@ function RecheckPanel({ state, onClose, onUsePdf }: { state: { running: boolean;
   const r = state.result;
   const word = { fixed: 'Put right', same: 'Already right', 'not-read': "Not a layout the free readers know (an AI re-read can read it)", 'owner-edited': 'Left: you edited it by hand', email: 'From an email (no PDF)' } as const;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="card p-5 w-full max-w-lg space-y-3 max-h-[85vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
         <p className="text-sm font-semibold text-white">Figures checked against the PDFs</p>
         {state.running && <p className="text-sm text-gray-400">Reading the saved PDFs…</p>}
@@ -2888,7 +2889,7 @@ function RecheckPanel({ state, onClose, onUsePdf }: { state: { running: boolean;
         )}
         <div className="flex justify-end"><button onClick={onClose} className="btn text-xs">Close</button></div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 

@@ -7,6 +7,7 @@ import { fmtDate, todayISO } from '../../lib/date';
 import { describeApiError } from '../../lib/apiError';
 import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, methodsShort } from '../../lib/loanPayment';
 import { selectionFacts, USUAL_LATE_FEE } from '../../lib/loanSelection';
+import Overlay from '../ui/Overlay';
 
 const CHECK_METHODS = ['CHECK', 'CHECK_DROPPED'];
 const tile = { background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)' };
@@ -129,7 +130,7 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
   const deposits = (plan?.deposits ?? []).filter(d => d.makeUp !== false);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)', paddingTop: 'calc(16px + var(--safe-top))', paddingBottom: 'calc(16px + var(--safe-bottom))' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)', paddingTop: 'calc(16px + var(--safe-top))', paddingBottom: 'calc(16px + var(--safe-bottom))' }} onClick={onClose}>
       <div className="w-full max-w-4xl max-h-full flex flex-col rounded-xl" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="p-5 pb-3 flex items-start justify-between gap-3 flex-shrink-0">
           <div>
@@ -282,7 +283,7 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
           </div>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { getDriveConnectUrl } from '../api/client';
 import { openOAuth } from '../lib/native';
 import { pickFromDrive, DriveNotConnected } from '../lib/drivePicker';
+import Overlay from './ui/Overlay';
 
 /**
  * "From Google Drive": opens Drive's picker (thumbnails), then shows the
@@ -63,7 +64,7 @@ export function DrivePreview({ files, onImport, onAnother, onCancel }: { files: 
   const kb = Math.max(1, Math.round(f.size / 1024));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onCancel}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onCancel}>
       <div className="w-full max-w-4xl h-[88vh] flex flex-col rounded-xl overflow-hidden" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-center gap-3 px-4 py-3" style={{ borderBottom: '1px solid rgba(255,255,255,0.07)' }}>
           <div className="min-w-0 flex-1">
@@ -90,6 +91,6 @@ export function DrivePreview({ files, onImport, onAnother, onCancel }: { files: 
           <button onClick={onImport} className="btn-primary text-sm px-4 py-2">{files.length > 1 ? `Import these ${files.length}` : 'Import this'}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }

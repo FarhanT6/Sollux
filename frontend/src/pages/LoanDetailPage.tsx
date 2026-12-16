@@ -26,6 +26,7 @@ function firstPaymentLabel(loan: { firstPaymentDate?: string | null; origination
 import { projectLoanBalance } from '../lib/loanMath';
 import LoanComponentsPanel from '../components/LoanComponentsPanel';
 import HowPaidPanel from '../components/loans/HowPaidPanel';
+import Overlay from '../components/ui/Overlay';
 
 const money = (n: number | null | undefined) =>
   n == null ? '—' : n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -327,7 +328,7 @@ function EditModal({ loan, properties, onClose, onSave }: {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div className="rounded-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto"
         style={{ background: '#1a1a1a', border: '1px solid rgba(255,255,255,0.1)' }}>
         <div className="sticky top-0 z-10 flex items-center justify-between px-6 py-4 border-b border-white/8"
@@ -557,7 +558,7 @@ function EditModal({ loan, properties, onClose, onSave }: {
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -1216,7 +1217,7 @@ function ExtendLoanModal({ loan, onClose, onSave }: {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div className="w-full max-w-md rounded-2xl p-6" style={{ background: '#1a1a1a', border: '1px solid rgba(255,255,255,0.1)' }}>
         <div className="flex justify-between items-center mb-4">
           <h3 className="text-lg font-semibold text-white">Extend loan</h3>
@@ -1257,7 +1258,7 @@ function ExtendLoanModal({ loan, onClose, onSave }: {
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 

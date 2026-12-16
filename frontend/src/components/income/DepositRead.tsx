@@ -5,6 +5,7 @@ import { fmtMoney } from '../../lib/money';
 import { fmtDate, fmtMoment } from '../../lib/date';
 import { describeApiError } from '../../lib/apiError';
 import LeasePicker from '../ui/LeasePicker';
+import Overlay from '../ui/Overlay';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const toBase64 = (f: File) => new Promise<string>((resolve, reject) => {
@@ -82,7 +83,7 @@ export default function DepositRead({ onClose, onRecorded }: { onClose: () => vo
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-3" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="card p-5 w-full max-w-4xl max-h-[92vh] overflow-y-auto space-y-3" onClick={e => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -182,6 +183,6 @@ export default function DepositRead({ onClose, onRecorded }: { onClose: () => vo
           </>
         )}
       </div>
-    </div>
+    </Overlay>
   );
 }

@@ -3,6 +3,7 @@ import { arrearsAsOf, type ArrearsAsOf } from '../../api/client';
 import { describeApiError } from '../../lib/apiError';
 import { fmtMoney } from '../../lib/money';
 import { lastMonthISO, todayISO } from '../../lib/date';
+import Overlay from '../ui/Overlay';
 
 /**
  * Back rent from a figure you know — the total on a 3-day notice, a ledger —
@@ -36,7 +37,7 @@ export default function ArrearsAsOfDialog({ leaseId, tenant, onClose, onSaved }:
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="w-full max-w-lg rounded-xl p-5 space-y-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-start justify-between">
           <div>
@@ -74,6 +75,6 @@ export default function ArrearsAsOfDialog({ leaseId, tenant, onClose, onSaved }:
           <button onClick={() => void save()} disabled={!preview || busy} className="btn-primary text-sm px-4 py-2 disabled:opacity-40">{busy ? 'Saving…' : preview ? `Set back rent to ${fmtMoney(preview.balance)}` : 'Set back rent'}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }

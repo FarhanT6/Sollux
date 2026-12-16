@@ -55,6 +55,7 @@ import PropertyTaxes from '../components/taxes/PropertyTaxes';
 import AddressInput from '../components/AddressInput';
 import { openFetched } from '../lib/native';
 import { scrollIntoRoot } from '../lib/scrollIntoRoot';
+import Overlay from '../components/ui/Overlay';
 
 const LEASE_DOC_CATEGORIES = ['LEASE', 'APPLICATION', 'IDENTITY', 'SCREENING', 'OTHER'] as const;
 
@@ -460,7 +461,7 @@ function ReportExportModal({ kind, propertyId, propertyName, onClose }: {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div className="w-full max-w-md rounded-2xl p-6 max-h-[85vh] overflow-y-auto" style={{ background: '#1a1a1a', border: '1px solid rgba(255,255,255,0.1)' }}>
         <div className="flex justify-between items-center mb-1">
           <h3 className="text-lg font-semibold text-white">{kind === 'rentroll' ? 'Export Rent Roll' : 'Export T-12'}</h3>
@@ -510,7 +511,7 @@ function ReportExportModal({ kind, propertyId, propertyName, onClose }: {
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -618,7 +619,7 @@ function PropertyEditModal({ property, onClose, onSave }: {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div className="rounded-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto"
         style={{ background: '#1a1a1a', border: '1px solid rgba(255,255,255,0.1)' }}>
         <div className="sticky top-0 z-10 flex items-center justify-between px-6 py-4 border-b border-white/8" style={{ background: '#1a1a1a' }}>
@@ -741,7 +742,7 @@ function PropertyEditModal({ property, onClose, onSave }: {
           <button onClick={handleSave} disabled={saving || !form.address || !form.city} className="btn btn-primary text-sm">{saving ? '…' : 'Save changes'}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -3125,7 +3126,7 @@ function NewLeaseModal({ propertyId, isCommercial, onClose, onCreated }: {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div className="rounded-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto" style={{ background: '#1a1a1a', border: '1px solid rgba(255,255,255,0.1)' }}>
         <div className="sticky top-0 z-10 flex items-center justify-between px-6 py-4 border-b border-white/8" style={{ background: '#1a1a1a' }}>
           <h2 className="text-base font-semibold text-white">New lease</h2>
@@ -3401,7 +3402,7 @@ function NewLeaseModal({ propertyId, isCommercial, onClose, onCreated }: {
           <button onClick={handleSave} disabled={saving || creatingUnit} className="btn btn-primary text-sm">{saving || creatingUnit ? '…' : 'Create lease'}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 

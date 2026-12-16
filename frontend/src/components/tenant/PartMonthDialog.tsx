@@ -5,6 +5,7 @@ import { describeApiError } from '../../lib/apiError';
 import { fmtMoney } from '../../lib/money';
 import { fmtDate, addMonthsIso } from '../../lib/date';
 import { autoProrated, monthRentDue } from '../../lib/rentDue';
+import Overlay from '../ui/Overlay';
 
 type Choice = 'start' | 'next' | 'none';
 
@@ -112,7 +113,7 @@ export default function PartMonthDialog({ leaseId, tenant, onClose, onSaved }: {
 
 function Shell({ tenant, onClose, children }: { tenant: string; onClose: () => void; children: React.ReactNode }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="w-full max-w-md rounded-xl p-5 space-y-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-start justify-between">
           <div>
@@ -123,6 +124,6 @@ function Shell({ tenant, onClose, children }: { tenant: string; onClose: () => v
         </div>
         {children}
       </div>
-    </div>
+    </Overlay>
   );
 }

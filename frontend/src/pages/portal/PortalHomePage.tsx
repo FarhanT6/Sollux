@@ -6,6 +6,7 @@ import { fmtMoney } from '../../lib/money';
 import { fmtDate } from '../../lib/date';
 import { isNative, openUrl } from '../../lib/native';
 import { toast } from '../../lib/toast';
+import Overlay from '../../components/ui/Overlay';
 
 /** Stripe's pages: the same tab on the web (it comes back here), Safari in the app. */
 const go = (url: string) => (isNative ? openUrl(url) : (window.location.href = url, Promise.resolve()));
@@ -95,7 +96,7 @@ function PaySheet({ lease, onClose }: { lease: PortalLease; onClose: () => void 
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-end sm:items-center justify-center" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl p-5" style={{ background: '#1e1e1e', paddingBottom: 'calc(20px + env(safe-area-inset-bottom))' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold text-white">Pay rent</h2>
@@ -119,6 +120,6 @@ function PaySheet({ lease, onClose }: { lease: PortalLease; onClose: () => void 
         </div>
         <p className="text-[11px] text-gray-500 mt-4">Payments are processed by Stripe and paid to {`your landlord's`} account. {`Paid for ${fmtDate(lease.balance.periodDate, 'MMMM yyyy')}`}.</p>
       </div>
-    </div>
+    </Overlay>
   );
 }

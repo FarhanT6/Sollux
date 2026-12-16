@@ -10,6 +10,7 @@ import { fmtMoney } from '../../lib/money';
 import { bankAccountLabel } from '../../lib/bankAccountLabel';
 import { describeApiError } from '../../lib/apiError';
 import { owedByMonth, backRentMonths, type BackRentMonth } from '../../lib/rentMonths';
+import Overlay from '../ui/Overlay';
 
 /**
  * Logging a rent payment, the same form wherever it is opened (rent roll,
@@ -206,7 +207,7 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="card p-5 w-full max-w-lg space-y-3 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
         <div>
           <p className="text-sm font-semibold text-white">{kind === 'credit' ? 'Credit toward rent' : `Log ${kind === 'utilities' ? 'utility' : kind === 'split' ? 'a split' : 'rent'} payment`} — {target.tenant}</p>
@@ -365,6 +366,6 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
           <button onClick={save} disabled={saving} className="btn btn-primary text-xs disabled:opacity-50">{saving ? 'Saving…' : kind === 'credit' ? `Credit ${amt > 0 ? fmtMoney(amt) : ''}`.trim() : `Log ${amt > 0 ? fmtMoney(amt) : 'payment'}`}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }

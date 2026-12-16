@@ -3,6 +3,7 @@ import { getRentCatchUp, runRentCatchUp, undoRentCatchUp, type RentCatchUp as Pr
 import { fmtMoney } from '../../lib/money';
 import { fmtDate, thisMonthISO } from '../../lib/date';
 import { describeApiError } from '../../lib/apiError';
+import Overlay from '../ui/Overlay';
 
 const lastMonth = () => {
   const [y, m] = thisMonthISO().split('-').map(Number);
@@ -50,7 +51,7 @@ export default function RentCatchUp({ onClose, onDone }: { onClose: () => void; 
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)' }} onClick={onClose}>
       <div className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-xl p-5" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-start justify-between mb-1">
           <p className="font-semibold text-white">Mark rent paid to date</p>
@@ -118,6 +119,6 @@ export default function RentCatchUp({ onClose, onDone }: { onClose: () => void; 
           </>
         )}
       </div>
-    </div>
+    </Overlay>
   );
 }

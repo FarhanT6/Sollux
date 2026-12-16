@@ -4,6 +4,7 @@ import type { Property } from '../../types';
 import { fileToPayload } from '../../lib/files';
 import { fmtMoney } from '../../lib/money';
 import { describeApiError } from '../../lib/apiError';
+import Overlay from '../ui/Overlay';
 
 /**
  * Several tax bills at once: each file is read (the same reader as a single
@@ -66,7 +67,7 @@ export default function BulkTaxUpload({ properties, onClose, onDone, initialFile
   const color: Record<Row['state'], string> = { waiting: 'text-gray-500', reading: 'text-amber-400', saved: 'text-emerald-400', skipped: 'text-amber-400', failed: 'text-red-400' };
   const label: Record<Row['state'], string> = { waiting: 'Waiting', reading: 'Reading…', saved: 'Saved', skipped: 'Needs you', failed: 'Failed' };
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)' }} onClick={running ? undefined : onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)' }} onClick={running ? undefined : onClose}>
       <div className="w-full max-w-xl max-h-[85vh] overflow-y-auto rounded-xl p-5" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <p className="font-semibold text-white">Upload several tax bills</p>
         <p className="text-xs text-gray-500 mt-1 mb-4">Download your bills from the county's tax site (for San Diego County: sdttc.com, search by parcel, "Print bill") and choose them all here. Each is read, matched to its property by parcel number or address, and saved.</p>
@@ -89,6 +90,6 @@ export default function BulkTaxUpload({ properties, onClose, onDone, initialFile
           <button disabled={running} onClick={rows.length ? onDone : onClose} className="btn-ghost text-sm">{running ? 'Reading…' : rows.length ? 'Done' : 'Cancel'}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }

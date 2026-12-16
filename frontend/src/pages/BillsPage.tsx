@@ -21,6 +21,7 @@ import StatementAuditDialog from '../components/utility/StatementAuditDialog';
 import { setUtilitiesPersonal } from '../api/client';
 import { openFetched } from '../lib/native';
 import { useDataRefresh } from '../lib/dataChanged';
+import Overlay from '../components/ui/Overlay';
 
 const OTHER_LOANS = 'other-loans';
 
@@ -401,7 +402,7 @@ function CatchUp({ bills, onClose, onDone }: { bills: Bill[]; onClose: () => voi
   const toggle = (set: Set<string>, id: string) => { const n = new Set(set); n.has(id) ? n.delete(id) : n.add(id); return n; };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)' }} onClick={onClose}>
       <div className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-xl p-5" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-start justify-between mb-1">
           <p className="font-semibold text-white">Catch up</p>
@@ -480,7 +481,7 @@ function CatchUp({ bills, onClose, onDone }: { bills: Bill[]; onClose: () => voi
           </>
         )}
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -530,7 +531,7 @@ function Panel({ title, subtitle, onClose, children }: { title: string; subtitle
   return (
     // Held to the window with its body scrolling: with no height limit a long list (every property under
     // "Add an account") ran off the screen, and a fixed overlay gives nothing to scroll to reach it.
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)', paddingTop: 'calc(16px + var(--safe-top))', paddingBottom: 'calc(16px + var(--safe-bottom))' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)', paddingTop: 'calc(16px + var(--safe-top))', paddingBottom: 'calc(16px + var(--safe-bottom))' }} onClick={onClose}>
       <div className="w-full max-w-md max-h-full flex flex-col rounded-xl" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-3 p-5 pb-3 flex-shrink-0">
           <div>
@@ -541,7 +542,7 @@ function Panel({ title, subtitle, onClose, children }: { title: string; subtitle
         </div>
         <div className="px-5 pb-5 overflow-y-auto min-h-0 flex-1" style={{ WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain' }}>{children}</div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 

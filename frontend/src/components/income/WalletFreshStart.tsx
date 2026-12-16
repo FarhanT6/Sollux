@@ -4,6 +4,7 @@ import { fmtMoney } from '../../lib/money';
 import { fmtDate, todayISO } from '../../lib/date';
 import { describeApiError } from '../../lib/apiError';
 import { openingFromNow, recordedBalanceOn } from '../../lib/walletPeriods';
+import Overlay from '../ui/Overlay';
 
 /**
  * Start fresh from a day (backend startFresh): each wallet ticked counts from it with the balance it had
@@ -55,7 +56,7 @@ export default function WalletFreshStart({ data, only, onClose, onSaved }: {
 
   const label = fmtDate(date, 'MMM d, yyyy');
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)', paddingTop: 'calc(16px + var(--safe-top))', paddingBottom: 'calc(16px + var(--safe-bottom))' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)', paddingTop: 'calc(16px + var(--safe-top))', paddingBottom: 'calc(16px + var(--safe-bottom))' }} onClick={onClose}>
       <div className="w-full max-w-2xl max-h-full flex flex-col rounded-xl" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="p-5 pb-3 flex items-start justify-between gap-3 flex-shrink-0">
           <div>
@@ -116,6 +117,6 @@ export default function WalletFreshStart({ data, only, onClose, onSaved }: {
           </div>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
