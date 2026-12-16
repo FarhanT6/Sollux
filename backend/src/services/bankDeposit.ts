@@ -2,7 +2,7 @@
  * A bank deposit of several checks, read from the bank's "Deposit details"
  * page (screenshots or a PDF, with the checks opened so their images show).
  *
- * The bank connection only sees the deposit's total ("DEPOSIT $5,631.97"),
+ * The bank connection only sees the deposit's total ("DEPOSIT $4,218.40"),
  * which matches no one's rent, so it was left out; the checks in it were never
  * recorded. Here each check is read — amount, the name printed on it, number,
  * memo — matched to a tenant by that name (or their payer names), and split:
@@ -14,6 +14,7 @@
  * kept: they carry account numbers.
  */
 import Anthropic from '@anthropic-ai/sdk';
+import { Prisma } from '@prisma/client';
 import { db } from '../config/db';
 import { askClaude, jsonIn, needsJson } from '../ai/models';
 import { fileBlockForClaude } from './pdfImportService';
@@ -118,9 +119,9 @@ export interface DepositDraft extends DepositRead {
   checks: DraftCheck[];
 }
 
-const recordKey = (userId: string, bankAccountId: string, postDate: string, total: number) => `deposit-read:${userId}:${bankAccountId}:${postDate}:${Math.round(total * 100)}`;
+export const recordKey = (userId: string, bankAccountId: string, postDate: string, total: number) => `deposit-read:${userId}:${bankAccountId}:${postDate}:${Math.round(total * 100)}`;
 
-async function owedOn(leaseId: string, userId: string, period: Date) {
+export async function owedOn(leaseId: string, userId: string, period: Date) {
   const plan = await planPayment(leaseId, userId, 0, period);
   let invoices: { id: string; outstanding: number; periodStart: string }[] = [];
   try { invoices = (await reimbursableItems(leaseId, userId)).invoices.filter(i => i.outstanding > 0.005).sort((a, b) => a.periodStart.localeCompare(b.periodStart)); } catch { /* no utility billing */ }
@@ -203,6 +204,8 @@ export async function draftDeposit(userId: string, read: DepositRead): Promise<D
 
 export interface RecordInput {
   bankAccountId: string; postDate: string; total: number;
+  /** How the checks were known, for each payment's note: read from the deposit details, or worked out from the total. */
+  how?: 'read' | 'total';
   checks: { leaseId: string; amount: number; month: string; rent: number; utilities: number; payer?: string | null; checkNumber?: string | null; memo?: string | null }[];
 }
 
@@ -228,7 +231,7 @@ export async function recordDeposit(userId: string, input: RecordInput): Promise
   const made = { rent: [] as string[], reimb: [] as string[] };
   let rentTotal = 0, utilTotal = 0;
   for (const c of input.checks) {
-    const notes = `Check${c.checkNumber ? ` #${c.checkNumber}` : ''}${c.payer ? ` from ${c.payer}` : ''} — in the ${input.postDate} deposit${c.memo ? ` · "${c.memo}"` : ''}`.slice(0, 500);
+    const notes = `Check${c.checkNumber ? ` #${c.checkNumber}` : ''}${c.payer ? ` from ${c.payer}` : ''} — in the ${input.postDate} deposit${c.memo ? ` · "${c.memo}"` : ''}${input.how === 'total' ? ' · worked out from the deposit\'s total' : ''}`.slice(0, 500);
     if (c.rent > 0.005) {
       const p = await recordRentPayment({ leaseId: c.leaseId, periodDate: new Date(`${c.month}-01T00:00:00.000Z`), amount: c.rent, paidDate: paid, method: 'CHECK' as any, bankAccountId: input.bankAccountId, notes });
       await db.rentPayment.update({ where: { id: p.id }, data: { depositedAt: paid } });
@@ -258,7 +261,8 @@ export async function recordDeposit(userId: string, input: RecordInput): Promise
   });
   const marked: string[] = [];
   for (const l of lines) if (amounts.some(a => Math.abs(Number(l.amount) - a) < 0.005)) {
-    await db.incomingTransaction.update({ where: { id: l.id }, data: { status: 'APPLIED', reviewNote: `Recorded check by check from the ${input.postDate} deposit` } });
+    // The key goes on the line, so its Undo on Incoming payments takes the whole deposit back.
+    await db.incomingTransaction.update({ where: { id: l.id }, data: { status: 'APPLIED', reviewNote: `Recorded check by check from the ${input.postDate} deposit`, appliedRefsJson: { depositKey: key } } });
     marked.push(l.id);
   }
   await db.appSetting.create({ data: { key, value: JSON.stringify({ at: new Date().toISOString(), ...made, marked }) } });
@@ -283,7 +287,16 @@ export async function undoDeposit(userId: string, key: string): Promise<number> 
     n++;
   }
   for (const id of made.reimb) { await deleteReimbursementPayment(id, userId).catch(() => null); n++; }
-  if (made.marked?.length) await db.incomingTransaction.updateMany({ where: { id: { in: made.marked }, userId }, data: { status: 'UNMATCHED', reviewNote: null } });
+  // The bank's lines are back: a check deposit's total waits to be read again (never worked out on its own again);
+  // a check posted on its own is back to match.
+  if (made.marked?.length) {
+    const lines = await db.incomingTransaction.findMany({ where: { id: { in: made.marked }, userId }, select: { id: true, channel: true } });
+    for (const l of lines) {
+      await db.incomingTransaction.update({ where: { id: l.id }, data: l.channel === 'DEPOSIT'
+        ? { status: 'DEPOSIT', reviewNote: 'Undone — read the checks, or record the tenants by hand', appliedRefsJson: { undone: true } }
+        : { status: 'UNMATCHED', reviewNote: null, appliedRefsJson: Prisma.DbNull } });
+    }
+  }
   await db.appSetting.delete({ where: { key } });
   return n;
 }

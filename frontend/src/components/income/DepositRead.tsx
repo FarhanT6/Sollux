@@ -23,12 +23,16 @@ type Row = DepositDraftCheck & { key: number };
  * name on it and split into the month's rent and their utilities, reviewed,
  * recorded — and undone, if need be. The bank connection only sees the total.
  */
-export default function DepositRead({ onClose, onRecorded }: { onClose: () => void; onRecorded?: () => void }) {
+export default function DepositRead({ onClose, onRecorded, prefill }: {
+  onClose: () => void; onRecorded?: () => void;
+  /** Opened from a check deposit the bank showed: its account, date and total. */
+  prefill?: { bankAccountId: string | null; postDate: string; total: number; account?: string | null };
+}) {
   const [files, setFiles] = useState<File[]>([]);
   const [reading, setReading] = useState(false);
   const [draft, setDraft] = useState<DepositDraft | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
-  const [account, setAccount] = useState('');
+  const [account, setAccount] = useState(prefill?.bankAccountId ?? '');
   const [accounts, setAccounts] = useState<{ id: string; label: string }[]>([]);
   const [leases, setLeases] = useState<Lease[]>([]);
   const [saving, setSaving] = useState(false);
@@ -50,7 +54,7 @@ export default function DepositRead({ onClose, onRecorded }: { onClose: () => vo
       const d = await readDeposit(await Promise.all(files.map(async f => ({ fileData: await toBase64(f), filename: f.name }))));
       setDraft(d);
       setRows(d.checks.map((c, i) => ({ ...c, key: i })));
-      setAccount(d.bankAccountId ?? '');
+      setAccount(d.bankAccountId ?? prefill?.bankAccountId ?? '');
     } catch (e) { setErr(describeApiError(e, 'Could not read the deposit.')); }
     finally { setReading(false); }
   }
@@ -89,6 +93,7 @@ export default function DepositRead({ onClose, onRecorded }: { onClose: () => vo
           <div>
             <p className="text-sm font-semibold text-white">Read a bank deposit</p>
             <p className="text-xs text-gray-500">The bank connection only sees a deposit&rsquo;s total. From the bank&rsquo;s deposit details, each check is matched to the tenant whose name is on it and split into rent and their utilities.</p>
+            {prefill && <p className="text-xs text-amber-400 mt-1">The {fmtMoney(prefill.total)} deposit on {fmtDate(prefill.postDate)}{prefill.account ? ` into ${prefill.account}` : ''}.</p>}
           </div>
           <button onClick={onClose} className="text-gray-500 hover:text-gray-300" aria-label="Close">✕</button>
         </div>

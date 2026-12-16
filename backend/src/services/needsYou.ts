@@ -15,7 +15,7 @@ const asNum = (v: unknown): number | null => (v == null || v === '' || !Number.i
 const last4 = (n: string | null | undefined) => { const d = String(n ?? '').replace(/\D/g, '').slice(-4); return d ? ` ··${d}` : ''; };
 
 export interface NeedsYouItem { title: string; detail?: string; to: string }
-export interface NeedsYouSection { key: 'logins' | 'review' | 'conflicts' | 'loan-payments' | 'transfers' | 'figures' | 'blocked' | 'fetching' | 'codes' | 'todos'; title: string; hint: string; count: number; items: NeedsYouItem[] }
+export interface NeedsYouSection { key: 'logins' | 'review' | 'conflicts' | 'loan-payments' | 'transfers' | 'deposits' | 'figures' | 'blocked' | 'fetching' | 'codes' | 'todos'; title: string; hint: string; count: number; items: NeedsYouItem[] }
 
 export async function needsYou(userId: string): Promise<{ total: number; sections: NeedsYouSection[] }> {
   const sections: NeedsYouSection[] = [];
@@ -73,6 +73,16 @@ export async function needsYou(userId: string): Promise<{ total: number; section
   if (transfers.length) sections.push({
     key: 'transfers', title: 'Tenant payments to confirm', hint: 'Transfers Sollux matched but needs your word on, or from someone it does not recognise.', count: transfers.length,
     items: transfers.slice(0, 8).map(t => ({ title: `$${Number(t.amount).toFixed(2)} · ${t.date.toISOString().slice(0, 10)} · ${String(t.name ?? '').slice(0, 40)}`, detail: t.reviewNote ?? (t.status === 'UNMATCHED' ? 'Sender not recognised' : undefined), to: '/finances?tab=income&view=incoming' })),
+  });
+
+  // Check deposits the bank showed that Sollux could not tie to tenants on its own (services/checkDeposits.ts).
+  const deposits = await db.incomingTransaction.findMany({
+    where: { userId, channel: 'DEPOSIT', status: 'DEPOSIT', date: { gte: new Date(Date.now() - 90 * DAY) } },
+    select: { id: true, amount: true, date: true }, orderBy: { date: 'desc' }, take: 20,
+  });
+  if (deposits.length) sections.push({
+    key: 'deposits', title: 'Check deposits to work out', hint: 'The bank shows only a deposit\'s total. Record the tenants Sollux found for it, or read its checks from the bank\'s deposit details.', count: deposits.length,
+    items: deposits.slice(0, 8).map(d => ({ title: `$${Number(d.amount).toFixed(2)} check deposit · ${d.date.toISOString().slice(0, 10)}`, to: '/finances?tab=income&view=incoming' })),
   });
 
   // Bills whose figures still do not add up to what they printed (the nightly check fixes what the bill before can settle).
