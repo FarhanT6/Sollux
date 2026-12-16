@@ -19,6 +19,7 @@ const SECTIONS: Record<string, { bg: string; glyph: string; sub: string }> = {
   Tax:         { bg: '#8e8e93', glyph: '%', sub: 'Assessments and property tax' },
   Compliance:  { bg: '#30d158', glyph: '✓', sub: 'Inspections, permits and licences' },
   Legal:       { bg: '#ff453a', glyph: '§', sub: 'Notices and cases' },
+  Timeline:    { bg: '#5e5ce6', glyph: '◷', sub: 'What happened, calls, texts, payments' },
   Documents:   { bg: '#bf5af2', glyph: '❐', sub: 'Leases, deeds and files' },
 };
 

@@ -87,6 +87,7 @@ import creditCardsRouter from './routes/creditCards';
 import serviceNoticesRouter from './routes/serviceNotices';
 import financedRouter from './routes/financed';
 import todosRouter from './routes/todos';
+import timelineRouter from './routes/timeline';
 
 // Run the Drive-import and Gmail workers in the API process. Ideally these
 // live in a separate Render service, but a Background Worker costs extra —
@@ -179,6 +180,8 @@ app.use('/api/leases', express.json({ limit: '50mb' }));
 app.use('/api/credit-cards', express.json({ limit: '50mb' }));
 app.use('/api/scanned-documents', express.json({ limit: '50mb' }));
 app.use('/api/legal', express.json({ limit: '50mb' }));
+// A timeline entry's photos and screenshots (15 MB each, base64).
+app.use(/^\/api\/timeline\/[^/]+\/files$/, express.json({ limit: '25mb' }));
 // Repair requests carry up to six photos.
 app.use('/api/portal/requests', express.json({ limit: '60mb' }));
 app.use('/api/maintenance', express.json({ limit: '60mb' }));
@@ -300,6 +303,7 @@ app.use('/api/credit-cards', creditCardsRouter);
 app.use('/api/service-notices', serviceNoticesRouter);
 app.use('/api/financed', financedRouter);
 app.use('/api/todos', todosRouter);
+app.use('/api/timeline', timelineRouter);
 app.use('/api/improvements', improvementsRouter);
 app.use('/api/legal', legalRouter);
 app.use('/api/pnl', pnlRouter);

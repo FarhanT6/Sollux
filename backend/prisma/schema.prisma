@@ -178,6 +178,7 @@ model Property {
   taxDocuments           TaxDocument[]
   reports                PropertyReport[]
   tasks                  PropertyTask[]
+  timelineEntries        TimelineEntry[]
 
   /// ClickUp list holding this property's operations tasks (created on demand).
   clickupListId   String?
@@ -3086,6 +3087,38 @@ model PropertyTask {
   @@index([propertyId, status])
   @@index([utilityAccountId])
   @@map("property_tasks")
+}
+
+// What happened, as the owner logged it (Rent & tenants → Timeline, a tenant's or a property's Timeline): a call, a
+// text, a visit, something a tenant did or said, an agreement. Shown beside what Sollux's own records say happened
+// (payments, notices, repairs, legal) by services/timeline.ts. Photos and screenshots are documents linked to it
+// (linkedType 'TimelineEntry').
+model TimelineEntry {
+  id         String    @id @default(cuid())
+  userId     String
+  propertyId String?
+  property   Property? @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  leaseId    String?
+  tenantId   String?
+  /// When it happened; the time of day only when hasTime.
+  occurredAt DateTime
+  hasTime    Boolean   @default(false)
+  /// lib/timeline.ts NOTE_KINDS: CALL | TEXT | EMAIL | IN_PERSON | VISIT | COMPLAINT | VIOLATION | AGREEMENT | INSPECTION | REPAIR | PAYMENT | NOTE
+  kind       String    @default("NOTE")
+  /// Who said or did it: TENANT | OWNER | MANAGER | VENDOR | NEIGHBOR | OTHER.
+  who        String?
+  /// Their name when it is not the tenant on the lease (a neighbor, the plumber).
+  whoName    String?
+  title      String
+  detail     String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([userId, occurredAt])
+  @@index([propertyId])
+  @@index([leaseId])
+  @@index([tenantId])
+  @@map("timeline_entries")
 }
 
 model MaintenanceRequest {

@@ -930,6 +930,35 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
   scn('loan-selection-money', 'Every account and the cash, to allocate by',
     'Review and pay lists every checking and savings account (balance, pending out, what it can spend, what these payments take, what is left) and the cash and app balances; Pay from shows each account\'s spendable amount and offers Cash and the apps for a lender paid that way — a payment from Cash comes out of the Cash wallet when logged, and the plan does not also deposit that cash. An account already below zero from pending items, with nothing planned from it, is not told to take a deposit.',
     'Money → Finances → Loans → Payments by month → tick loans → Review and pay… → Your money');
+  // ── 29g. A tenant's rent ledger, and what happened, in order ───────────────────────────────────
+  // A tenant asking for their history used to get a spreadsheet kept by hand: date, what happened, amount, running
+  // total. Unit C (behind, a 3-day notice served) has its ledger built from the records, and the calls, texts and a
+  // neighbor's complaint logged on its timeline beside the payments, notices and repairs on record.
+  {
+    const unitC = leaseAt(P.seaview, 'C');
+    const who = unitC.tenants[0]!.fullName.split(' ')[0];
+    const at = (days: number, h?: number, m = 0) => {
+      const d = addDays(TODAY, days);
+      return h == null ? { occurredAt: d, hasTime: false } : { occurredAt: new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), h + 8, m)), hasTime: true };
+    };
+    const base = { userId, propertyId: P.seaview.id, leaseId: unitC.id, tenantId: unitC.tenants[0]!.id };
+    await db.timelineEntry.createMany({ data: [
+      { ...base, ...at(-38, 18, 40), kind: 'CALL', who: 'TENANT', title: `${who} called — hours cut at work, asked for more time`, detail: 'Said they could pay half now and the rest with the next two paychecks. Told them the 3-day notice would go out if nothing came by the 5th.' },
+      { ...base, ...at(-33), kind: 'AGREEMENT', who: 'OWNER', title: 'Agreed: $1,350 now, the rest in two payments by the 20th', detail: 'Confirmed by text the same day.' },
+      { ...base, ...at(-21, 9, 15), kind: 'TEXT', who: 'TENANT', title: `${who} texted that the second payment will be late`, detail: '“Can’t do the 20th, I’ll send it Friday for sure.”' },
+      { ...base, ...at(-12, 22, 5), kind: 'COMPLAINT', who: 'NEIGHBOR', whoName: 'Unit D', title: 'Noise complaint from unit D — music after 10 pm', detail: 'Third time this month. Reminded the tenant of the quiet hours in the lease.' },
+      { ...base, ...at(-4), kind: 'PAYMENT', who: 'TENANT', title: 'Said the rest is coming from a rental assistance program', detail: 'Application number to follow. Asked them to forward the approval email.' },
+      { userId, propertyId: P.seaview.id, ...at(-9), kind: 'VISIT', who: 'OWNER', title: 'Walked the property — gate latch broken, replaced it', detail: null },
+    ] });
+    c.bump('timelineEntries', 6);
+    scn('rent-ledger', 'A tenant’s rent ledger, to print or send',
+      'Each lease has a rent ledger: the balance forward where the records begin, then every month’s rent on its due day, late fees, payments (how, from whom, which month or back rent), credits and fixes by hand, with the balance after each — the same figure as the payment history’s past due after and today’s back rent — and the 3-day notice, pending payments and deposits listed for the record. Pick the dates (since the records begin, this year, the last 12 months, since move-in, or your own), and download it as a PDF (to print or hand to the tenant) or a CSV.',
+      'Rent & tenants → unit C’s row → Ledger; a tenant’s page → Rent ledger');
+    scn('timeline', 'What happened, in order',
+      'Rent & tenants → Timeline (and each property’s Timeline tab): what you logged — unit C’s call asking for more time, the agreement, the text that the payment will be late, unit D’s noise complaint, the walk of the property — beside the payments, late fees, the 3-day notice, repairs and what was written on them, legal steps and the lease on record. Filter by Notes, Payments, Repairs, Notices, Legal or Lease, by words and by dates; + Log what happened (when, the tenant or just the property, the kind, who, what was said, photos or screenshots); print it or download it as a PDF or CSV.',
+      'Rent & tenants → Timeline; Seaview → Timeline; unit C’s row → Timeline');
+  }
+
   scn('back-rent-why', 'Paid, but the back rent did not go away',
     'A tenant with back rent: the rent row reads "paid · back rent owed" once the month is paid, and the payment history says which months the back rent is for and why each is short — nothing logged for it, part of it, or its payment put toward back rent instead — with Log it for <month> (paid and not logged) and Set back rent… (not owed). Log payment says the same and where this payment goes.',
     'Rent & tenants → a tenant with back rent → open the row');

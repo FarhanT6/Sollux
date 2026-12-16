@@ -2,6 +2,7 @@ import axios from 'axios';
 import { toast } from '../lib/toast';
 import { markLoad, markFirstAsked } from '../lib/loadTiming';
 import { dataChanged } from '../lib/dataChanged';
+import { filterParams, type TimelineFilter, type TimelineItem } from '../lib/timeline';
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || '/api',
@@ -396,6 +397,44 @@ export const setPastDueAfter = (leaseId: string, body: { paymentId: string; amou
   api.post<{ current: number; setTo: number; delta: number; balanceNow: number; saved: boolean }>(`/leases/${leaseId}/past-due-after${body.save ? '' : '?preview=1'}`, body).then(r => r.data);
 export const undoPastDueSet = (leaseId: string, id: string) =>
   api.delete(`/leases/${leaseId}/past-due-after/${id}`).then(r => r.data);
+
+/** A tenant's rent ledger (GET /api/leases/:id/ledger): each charge and payment with the balance after it. */
+export interface RentLedgerRow {
+  id: string; date: string;
+  kind: 'RENT' | 'LATE_FEE' | 'CHARGE' | 'PAYMENT' | 'CREDIT' | 'ADJUSTMENT' | 'NOTICE' | 'PENDING' | 'DEPOSIT' | 'RENT_CHANGE' | 'LEASE';
+  description: string; charge: number | null; payment: number | null; balance: number | null; note: string | null;
+}
+export interface RentLedger {
+  from: string; to: string; recordsFrom: string; balanceForward: number; closing: number; now: number;
+  totals: { charges: number; payments: number }; rows: RentLedgerRow[];
+}
+export interface RentLedgerHeading {
+  leaseId: string; tenants: string[]; premises: string; property: string; unit: string | null; landlord: string | null;
+  rent: number; rentDueDay: number; leaseStart: string | null; leaseEnd: string | null; leaseType: string; status: string; depositHeld: number; today: string;
+}
+export const getRentLedger = (leaseId: string, range: { from?: string | null; to?: string | null } = {}) =>
+  api.get<{ heading: RentLedgerHeading; ledger: RentLedger }>(`/leases/${leaseId}/ledger`, { params: { from: range.from || undefined, to: range.to || undefined } }).then(r => r.data);
+/** The ledger as a PDF or CSV file; `notes: false` leaves the comments out. */
+export const getRentLedgerFile = (leaseId: string, format: 'pdf' | 'csv', range: { from?: string | null; to?: string | null; notes?: boolean } = {}) =>
+  api.get(`/leases/${leaseId}/ledger.${format}`, { responseType: 'blob', params: { from: range.from || undefined, to: range.to || undefined, notes: range.notes === false ? '0' : undefined } }).then(r => r.data as Blob);
+
+// ─── Timeline (routes/timeline.ts) ───────────────────────
+export interface TimelineEntryFields {
+  occurredAt: string; hasTime: boolean; propertyId?: string | null; leaseId?: string | null; tenantId?: string | null;
+  kind: string; who?: string | null; whoName?: string | null; title: string; detail?: string | null;
+}
+export const getTimeline = (filter: TimelineFilter) =>
+  api.get<{ items: TimelineItem[]; from: string; to: string; truncated: boolean }>('/timeline', { params: filterParams(filter) }).then(r => r.data);
+export const getTimelineFile = (format: 'pdf' | 'csv', filter: TimelineFilter) =>
+  api.get(`/timeline/export.${format}`, { responseType: 'blob', params: filterParams(filter) }).then(r => r.data as Blob);
+export const addTimelineEntry = (f: TimelineEntryFields) => api.post<{ id: string }>('/timeline', f).then(r => r.data);
+export const updateTimelineEntry = (id: string, f: Partial<TimelineEntryFields>) => api.patch(`/timeline/${id}`, f).then(r => r.data);
+export const deleteTimelineEntry = (id: string) => api.delete(`/timeline/${id}`);
+export const addTimelineFile = (id: string, fileData: string, filename: string) =>
+  api.post<{ id: string; title: string }>(`/timeline/${id}/files`, { fileData, filename }).then(r => r.data);
+export const getTimelineFileUrl = (id: string, docId: string) =>
+  api.get<{ url: string }>(`/timeline/${id}/files/${docId}/url`).then(r => r.data.url);
+export const deleteTimelineFile = (id: string, docId: string) => api.delete(`/timeline/${id}/files/${docId}`);
 
 // Notices
 export const getNotices = (params?: { leaseId?: string; propertyId?: string }) =>

@@ -633,6 +633,8 @@ function PaymentHistory({ row, payments, onLog, onEdited }: {
           {(row.arrearsBalance > 0 || row.state === 'late') && (
             <Link to={`/tenants?tab=notices&lease=${row.leaseId}`} className="text-xs text-gray-400 hover:text-amber-400" title="A 3-day notice to pay rent or quit, filled in from this lease">3-day notice…</Link>
           )}
+          <Link to={`/tenants/ledger/${row.leaseId}`} className="text-xs text-gray-400 hover:text-amber-400" title="Every charge and payment with the balance after each, to print or send">Ledger</Link>
+          <Link to={`/timeline?lease=${row.leaseId}`} className="text-xs text-gray-400 hover:text-amber-400" title="What happened with this tenant: calls, texts, notices, repairs, payments">Timeline</Link>
           {row.tenantId && <Link to={`/tenants/${row.tenantId}`} className="text-xs text-gray-400 hover:text-amber-400">Tenant page →</Link>}
         </div>
       </div>

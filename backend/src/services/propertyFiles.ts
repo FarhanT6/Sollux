@@ -82,8 +82,8 @@ export async function listPropertyFiles(userId: string, propertyId: string): Pro
     const matter = d.linkedType === 'LegalMatter' ? matters.find(m => m.id === d.linkedId)?.title : null;
     out.push({
       ref: fileRef('document', d.id), kind: 'document', category: documentCategory(d.category), title: d.title,
-      detail: join(lease && `Lease: ${lease}`, matter && `Legal: ${matter}`, d.pageCount > 1 && `${d.pageCount} pages`, d.notes),
-      date: dayOf(d.createdAt), group: null, tab: d.linkedType === 'Lease' ? 'Tenants' : d.linkedType === 'LegalMatter' ? 'Legal' : null,
+      detail: join(lease && `Lease: ${lease}`, matter && `Legal: ${matter}`, d.linkedType === 'TimelineEntry' && 'On the timeline', d.pageCount > 1 && `${d.pageCount} pages`, d.notes),
+      date: dayOf(d.createdAt), group: null, tab: d.linkedType === 'Lease' ? 'Tenants' : d.linkedType === 'LegalMatter' ? 'Legal' : d.linkedType === 'TimelineEntry' ? 'Timeline' : null,
       uploaded: !d.linkedType,
     });
   }

@@ -50,6 +50,7 @@ import PropertyHubScreen from './phone/PropertyHubScreen';
 import PropertyStrategy from '../components/property/PropertyStrategy';
 import TodoList from '../components/todos/TodoList';
 import PropertyFiles from '../components/property/PropertyFiles';
+import TimelineView from '../components/timeline/TimelineView';
 import PropertyTaxes from '../components/taxes/PropertyTaxes';
 import AddressInput from '../components/AddressInput';
 import { openFetched } from '../lib/native';
@@ -132,7 +133,7 @@ const fmtDate = (d?: string | null) => fmtDateSafe(d);
 // One page per property. Bills is the property's utility accounts (the old
 // /properties/:id page); Tenants holds units and turnover too; Legal holds
 // compliance. Old tab names in links land on the tab that holds them now.
-const TABS = ['Overview', 'To do', 'Strategy', 'Tenants', 'Bills', 'Loans', 'Insurance', 'Tax', 'Repairs', 'Expenses', 'Legal', 'Documents'] as const;
+const TABS = ['Overview', 'To do', 'Strategy', 'Tenants', 'Bills', 'Loans', 'Insurance', 'Tax', 'Repairs', 'Expenses', 'Legal', 'Timeline', 'Documents'] as const;
 type Tab = typeof TABS[number];
 const OLD_TABS: Record<string, Tab> = { Units: 'Tenants', Turnover: 'Tenants', Maintenance: 'Repairs', Compliance: 'Legal', Utilities: 'Bills' };
 
@@ -288,6 +289,8 @@ export default function PropertyHubPage() {
           <Fold title="Compliance"><div className="px-6 py-5"><CompliancePage propertyId={id!} /></div></Fold>
         </>
       )}
+      {/* What happened at the property: what was logged, and the payments, notices, repairs and legal steps on record. */}
+      {activeTab === 'Timeline' && <div className="px-6 py-5"><TimelineView scope={{ propertyId: id! }} compact /></div>}
       {/* Every file Sollux holds for the property, wherever it was filed. */}
       {activeTab === 'Documents' && <PropertyFiles propertyId={id!} onGoTab={t => { if ((TABS as readonly string[]).includes(t)) setTab(t as Tab); }} />}
     </>
