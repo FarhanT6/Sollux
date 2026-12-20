@@ -9,6 +9,7 @@ import { detectContentType } from '../services/s3Service';
 import { readDepositPages, draftDeposit, recordDeposit, undoDeposit } from '../services/bankDeposit';
 import { waitingDeposits, recordWaitingDeposit, scanRecentDepositsSoon } from '../services/checkDeposits';
 import { db } from '../config/db';
+import { returnedDeposits, matchReturnedDeposit, ignoreReturnedDeposit, BounceError } from '../services/bouncedRent';
 
 const router = Router();
 router.use(attachDbUser);
@@ -95,6 +96,29 @@ router.post('/waiting/:id/ignore', async (req, res, next) => {
     if (!row) return res.status(404).json({ error: 'Deposit not found' });
     await db.incomingTransaction.update({ where: { id: row.id }, data: { status: 'IGNORED', reviewNote: 'Not tenants\' rent, or logged by hand' } });
     res.json({ ok: true });
+  } catch (err) { next(err); }
+});
+
+// Checks the bank says came back (its returned-item email or line, services/bouncedRent.ts): those waiting for the owner
+// to say whose payment each was, with what each could be, and the ones tied lately.
+router.get('/returned', async (req, res, next) => {
+  try { res.json(await returnedDeposits(req.dbUserId!)); } catch (err) { next(err); }
+});
+router.post('/returned/:id/match', async (req, res, next) => {
+  try {
+    const body = z.object({ paymentIds: z.array(z.string()).min(1).max(12), tenantFee: z.number().min(0).max(1000).optional().nullable() }).parse(req.body ?? {});
+    const b = await matchReturnedDeposit(req.dbUserId!, req.params.id, body.paymentIds, { tenantFee: body.tenantFee ?? null });
+    res.status(201).json({ id: b.id });
+  } catch (err) {
+    if (err instanceof z.ZodError) return res.status(400).json({ error: 'Pick the payment it was.' });
+    if (err instanceof BounceError) return res.status(400).json({ error: err.message });
+    next(err);
+  }
+});
+router.post('/returned/:id/ignore', async (req, res, next) => {
+  try {
+    if (!(await ignoreReturnedDeposit(req.dbUserId!, req.params.id))) return res.status(404).json({ error: 'Not found' });
+    res.status(204).send();
   } catch (err) { next(err); }
 });
 

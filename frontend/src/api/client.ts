@@ -399,6 +399,32 @@ export const deleteRentPayment = (id: string) =>
 export const rentPaymentToUtilities = (id: string) =>
   api.post<{ note: string }>(`/rent-payments/${id}/utilities`).then(r => r.data);
 
+/** A rent payment that bounced (a check returned unpaid): kept out of the payments, what it paid owed again (services/bouncedRent.ts). */
+export interface BouncedPayment {
+  id: string; leaseId: string; amount: number; paidDate: string; periodDate: string; method: string;
+  bankAccountId: string | null; returnedOn: string; reason: ReturnReason | null;
+  bankFee: number | null; tenantFee: number | null; source: string;
+  payments: { id: string; periodDate: string; amount: number; notes: string | null }[];
+}
+export const getBouncedPayments = (leaseId: string) =>
+  api.get<{ bounced: BouncedPayment[]; lastTenantFee: number | null }>('/rent-payments/bounced', { params: { leaseId } }).then(r => r.data);
+export const markPaymentBounced = (id: string, body: { returnedOn: string; reason?: ReturnReason | null; bankFee?: number | null; tenantFee?: number | null; alsoIds?: string[] }) =>
+  api.post<BouncedPayment>(`/rent-payments/${id}/bounced`, body).then(r => r.data);
+export const undoPaymentBounced = (id: string) => api.post<{ restored: string[] }>(`/rent-payments/bounced/${id}/undo`, {}).then(r => r.data);
+
+/** A check the bank says came back (its email or line), waiting to be tied to a tenant's payment, or tied lately. */
+export interface BounceCandidate { paymentIds: string[]; leaseId: string; amount: number; paidDate: string; bankAccountId: string | null; checkNumbers: string[]; tenant: string; place: string; months: string[] }
+export interface ReturnedDeposit {
+  id: string; amount: number; returnedOn: string; checkNumber: string | null; reason: ReturnReason | null; bankFee: number | null;
+  source: string; detail: string | null; status: 'WAITING' | 'MATCHED' | 'IGNORED'; bouncedId: string | null; account: string | null;
+  candidates: BounceCandidate[];
+  bounced: (BouncedPayment & { tenant: string; place: string }) | null;
+}
+export const getReturnedDeposits = () => api.get<ReturnedDeposit[]>('/deposits/returned').then(r => r.data);
+export const matchReturnedDeposit = (id: string, paymentIds: string[], tenantFee?: number | null) =>
+  api.post<{ id: string }>(`/deposits/returned/${id}/match`, { paymentIds, tenantFee: tenantFee ?? null }).then(r => r.data);
+export const ignoreReturnedDeposit = (id: string) => api.post(`/deposits/returned/${id}/ignore`, {}).then(r => r.data);
+
 /** A past due the owner set by hand on a payment (Set past due here…). */
 export interface PastDueSet { id: string; amount: number; setTo: number; afterPaymentId: string | null; onDate: string; createdAt: string }
 /** What the tenant owed right after each payment (the payment history's Past due column), and today. */
@@ -413,7 +439,7 @@ export const undoPastDueSet = (leaseId: string, id: string) =>
 /** A tenant's rent ledger (GET /api/leases/:id/ledger): each charge and payment with the balance after it. */
 export interface RentLedgerRow {
   id: string; date: string;
-  kind: 'RENT' | 'LATE_FEE' | 'CHARGE' | 'PAYMENT' | 'CREDIT' | 'ADJUSTMENT' | 'NOTICE' | 'PENDING' | 'DEPOSIT' | 'RENT_CHANGE' | 'LEASE';
+  kind: 'RENT' | 'LATE_FEE' | 'CHARGE' | 'PAYMENT' | 'CREDIT' | 'ADJUSTMENT' | 'NOTICE' | 'PENDING' | 'DEPOSIT' | 'RENT_CHANGE' | 'LEASE' | 'RETURNED';
   description: string; charge: number | null; payment: number | null; balance: number | null; note: string | null;
 }
 export interface RentLedger {

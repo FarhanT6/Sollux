@@ -690,6 +690,35 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'Settings → Banking; Ask Sollux → pay plan');
   }
 
+  // ── 18b. A rent check that bounced; another the bank says came back, not sure whose ─────────────
+  {
+    const front = leaseAt(P.orchard, 'Front');
+    const thisPeriod = firstOf(TODAY);
+    let pay = await db.rentPayment.findFirst({ where: { leaseId: front.id, periodDate: thisPeriod } });
+    if (!pay) { pay = await db.rentPayment.create({ data: { leaseId: front.id, periodDate: thisPeriod, amount: front.spec.rent, paidDate: addDays(TODAY, -6), method: 'CHECK', status: 'RECEIVED', bankAccountId: B.operating.id } }); c.bump('rentPayments'); }
+    await db.rentPayment.update({ where: { id: pay.id }, data: { method: 'CHECK', bankAccountId: B.operating.id, notes: 'Check #4410' } });
+    const ret = await db.returnedDeposit.create({ data: {
+      userId, bankAccountId: B.operating.id, amount: pay.amount, returnedOn: addDays(TODAY, -2), checkNumber: '4410', reason: 'NSF', bankFee: 12,
+      source: 'EMAIL+BANK', refs: `email:demo-returned-${userId},plaid:demo-${userId}-returned`, detail: 'DEPOSITED ITEM RETURNED CHK 4410',
+    } });
+    const { markRentBounced } = await import('../services/bouncedRent');
+    await markRentBounced(userId, [pay.id], { returnedOn: ymd(addDays(TODAY, -2)), reason: 'NSF', bankFee: 12, tenantFee: 25, source: 'EMAIL+BANK', returnedDepositId: ret.id });
+    // The bank's email says a check came back but not into which account: two checks could be it.
+    const back = leaseAt(P.orchard, 'Back');
+    const backPay = await db.rentPayment.findFirst({ where: { leaseId: back.id, periodDate: thisPeriod } });
+    if (backPay) {
+      await db.rentPayment.update({ where: { id: backPay.id }, data: { method: 'CHECK' } });
+      await db.returnedDeposit.create({ data: {
+        userId, bankAccountId: null, amount: backPay.amount, returnedOn: addDays(TODAY, -1), source: 'EMAIL', refs: `email:demo-returned-2-${userId}`,
+        detail: 'Returned Deposited Item Notice',
+      } });
+    }
+    c.bump('bouncedRentPayments');
+    scn('bounced', 'A tenant’s rent check bounced',
+      `Orchard Lane Front’s ${money(Number(pay.amount))} check #4410 came back for not enough money: the bank’s email and its DEPOSITED ITEM RETURNED line were one return, tied to the check by its number and marked bounced on its own — off the rent (owed again), the bank’s $12 fee an expense, a $25 returned-check fee charged to the tenant, shown struck through in the payment history with Undo, as paid then returned on the ledger and as Bounced on the timeline. Another returned check from an email that named no account waits in Bounced checks and Needs you for the owner to say whose. Any payment’s Edit has Bounced… (when it came back, why, the fees; the same check’s other payments go with it).`,
+      'Money → Income → Incoming payments → Bounced checks; Rent → Orchard Lane Front’s row → payment history; its Ledger; Overview → Needs you');
+  }
+
   // ── 19. Wallets: moves seen in the bank and the app's email are one entry ──────────────────────
   {
     const venmo = await db.wallet.findFirst({ where: { userId, kind: 'VENMO' } });

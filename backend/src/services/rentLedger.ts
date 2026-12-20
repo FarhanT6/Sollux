@@ -31,7 +31,7 @@ export async function rentLedgerOf(leaseId: string, userId: string, range: { fro
     include: {
       unit: { include: { property: { select: { address: true, nickname: true, city: true, state: true, zip: true, units: { select: { id: true } } } } } },
       leaseTenants: { include: { tenant: { select: { fullName: true } } }, orderBy: { isPrimary: 'desc' } },
-      rentPayments: true, rentCharges: true, rentChanges: true, rentNotices: true, deposits: true,
+      rentPayments: true, rentCharges: true, rentChanges: true, rentNotices: true, deposits: true, bouncedPayments: true,
       backRentAdjustments: { orderBy: { createdAt: 'asc' } },
     },
   });
@@ -49,6 +49,7 @@ export async function rentLedgerOf(leaseId: string, userId: string, range: { fro
     adjustments: lease.backRentAdjustments.map(a => ({ id: a.id, amount: Number(a.amount), setTo: Number(a.setTo), onDate: a.onDate, afterCreatedAt: a.afterCreatedAt, note: a.note })),
     notices: lease.rentNotices.map(n => ({ id: n.id, noticeDate: n.noticeDate, totalDue: Number(n.totalDue) })),
     deposits: lease.deposits.map(d => ({ id: d.id, amount: Number(d.amount), paidDate: d.paidDate, method: d.method, notes: d.notes })),
+    bounced: lease.bouncedPayments.map(b => ({ id: b.id, amount: Number(b.amount), paidDate: b.paidDate, returnedOn: b.returnedOn, method: b.method, reason: b.reason, periodDate: b.periodDate })),
   });
   const p = lease.unit.property;
   const several = p.units.length > 1;
