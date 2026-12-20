@@ -45,7 +45,7 @@ export type TimelineGroup = (typeof GROUPS)[number]['key'];
 export const GROUP_KEYS = GROUPS.map(g => g.key) as unknown as [TimelineGroup, ...TimelineGroup[]];
 
 export type TimelineSource =
-  | 'NOTE' | 'PAYMENT' | 'PENDING_PAYMENT' | 'CHARGE' | 'DEPOSIT' | 'NOTICE' | 'REMINDER'
+  | 'NOTE' | 'PAYMENT' | 'PENDING_PAYMENT' | 'BOUNCED' | 'CHARGE' | 'DEPOSIT' | 'NOTICE' | 'REMINDER'
   | 'REPAIR' | 'REPAIR_UPDATE' | 'REPAIR_DONE' | 'LEGAL' | 'LEASE' | 'RENT_CHANGE';
 
 export interface TimelineItem {
@@ -110,7 +110,7 @@ export function sortTimeline(items: TimelineItem[]): TimelineItem[] {
 }
 
 const SOURCE_LABEL: Record<TimelineSource, string> = {
-  NOTE: 'Note', PAYMENT: 'Payment', PENDING_PAYMENT: 'Payment pending', CHARGE: 'Charge', DEPOSIT: 'Deposit',
+  NOTE: 'Note', PAYMENT: 'Payment', PENDING_PAYMENT: 'Payment pending', BOUNCED: 'Bounced', CHARGE: 'Charge', DEPOSIT: 'Deposit',
   NOTICE: 'Notice', REMINDER: 'Reminder', REPAIR: 'Repair', REPAIR_UPDATE: 'Repair', REPAIR_DONE: 'Repair',
   LEGAL: 'Legal', LEASE: 'Lease', RENT_CHANGE: 'Lease',
 };

@@ -891,6 +891,7 @@ model Lease {
   leaseTenants         LeaseTenant[]
   utilityReimbursement UtilityReimbursement?
   rentPayments         RentPayment[]
+  bouncedPayments      BouncedRentPayment[]
   deposits             LeaseDeposit[]
   rentNotices          RentNotice[]
   rentChanges          RentChange[]
@@ -1308,6 +1309,71 @@ model Loan {
 /// account) or a transfer returned. Kept apart from loan_payments, so nothing that totals payments
 /// counts it as paid; the month is owed again (plus any fee the lender charges for it), and the
 /// owner's bank's returned-item fee is an expense. Undone by putting the payment back.
+/// A tenant's payment that bounced — a check returned unpaid, a transfer reversed (services/bouncedRent.ts). The rent
+/// payment moves out of rent_payments into here, so nothing that totals rent counts it and what it paid is owed again;
+/// kept as it was logged (`payments`, each with what the back-rent balance held of it) to be put back, with its own id,
+/// on undo. The owner's bank's fee for it is an expense (bankFeeExpenseId), the tenant's returned-payment fee a rent
+/// charge (tenantFeeChargeId).
+model BouncedRentPayment {
+  id                 String    @id @default(cuid())
+  userId             String
+  leaseId            String
+  lease              Lease     @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+  /// The rent payments as they were logged (one check can be several: this month and next): [{ row, held }].
+  payments           Json
+  amount             Decimal   @db.Decimal(10, 2)
+  paidDate           DateTime
+  periodDate         DateTime
+  method             String
+  bankAccountId      String?
+  returnedOn         DateTime
+  /// NSF, STOP_PAYMENT, ACCOUNT_CLOSED, OTHER
+  reason             String?
+  bankFee            Decimal?  @db.Decimal(10, 2)
+  bankFeeExpenseId   String?
+  tenantFee          Decimal?  @db.Decimal(10, 2)
+  tenantFeeChargeId  String?
+  /// The tenant's fee went straight onto back rent too (its month was already rolled in).
+  tenantFeeOnBalance Boolean   @default(false)
+  /// Its deposit was still pending on the account: made again on undo.
+  wasPending         Boolean   @default(false)
+  /// OWNER (marked by hand), EMAIL (the bank's returned-item email), BANK (a returned-item line)
+  source             String    @default("OWNER")
+  returnedDepositId  String?
+  createdAt          DateTime  @default(now())
+
+  @@index([leaseId])
+  @@index([userId])
+  @@map("bounced_rent_payments")
+}
+
+/// A deposited item the bank says came back — its returned-item email, or a "DEPOSITED ITEM RETURNED" line — seen once
+/// however many ways it is seen (the email and the line are one row). Tied to the rent check it was when that is sure
+/// (status MATCHED, bouncedId); otherwise it waits on Incoming payments → Bounced checks and in Needs you.
+model ReturnedDeposit {
+  id             String    @id @default(cuid())
+  userId         String
+  bankAccountId  String?
+  amount         Decimal   @db.Decimal(10, 2)
+  returnedOn     DateTime
+  checkNumber    String?
+  reason         String?
+  bankFee        Decimal?  @db.Decimal(10, 2)
+  /// EMAIL, BANK, or both (EMAIL+BANK)
+  source         String
+  /// email:<message id> and/or plaid:<transaction id>, comma separated
+  refs           String
+  /// What it said: the email's subject or the bank's line.
+  detail         String?
+  /// WAITING, MATCHED, IGNORED
+  status         String    @default("WAITING")
+  bouncedId      String?
+  createdAt      DateTime  @default(now())
+
+  @@index([userId, status])
+  @@map("returned_deposits")
+}
+
 model ReturnedPayment {
   id                   String    @id @default(cuid())
   userId               String

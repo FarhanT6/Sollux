@@ -491,7 +491,7 @@ function LeaseCard({ lease, maintenance, onChanged, inPanel }: {
         <details className="mt-3">
           <summary className="text-xs text-gray-500 hover:text-gray-300 cursor-pointer">Payment history ({lease.rentPayments.length})</summary>
           <div className="overflow-x-auto mt-2">
-            <RentPaymentTable payments={lease.rentPayments} onEdited={onChanged} />
+            <RentPaymentTable payments={lease.rentPayments} leaseId={lease.id} onEdited={onChanged} />
           </div>
         </details>
       )}

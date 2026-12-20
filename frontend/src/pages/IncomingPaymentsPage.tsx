@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import DepositRead from '../components/income/DepositRead';
 import CheckDeposits from '../components/income/CheckDeposits';
+import BouncedChecks from '../components/income/BouncedChecks';
 import { format } from 'date-fns';
 import {
   getIncomingTransactions, syncIncomingTransactions, incomingEmailSyncState, matchIncomingTransaction,
@@ -199,6 +200,7 @@ export default function IncomingPaymentsPage({ embedded }: { embedded?: boolean 
       </div>
       {readingDeposit && <DepositRead onClose={() => setReadingDeposit(false)} />}
       {/* Check deposits the bank showed as one total: worked out into tenants, or read. */}
+      <BouncedChecks />
       <CheckDeposits />
 
       {syncMsg && <p className="text-xs text-gray-500 mb-3">{syncMsg}</p>}

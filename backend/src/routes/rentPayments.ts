@@ -7,6 +7,7 @@ import { recordRentPayment, repriceRentPayment, deleteRentPayment } from '../ser
 import { learnSender, forgetSender } from '../services/payerNames';
 import { CREDIT_REASONS, CREDIT_REASON, type CreditReason } from '../lib/rentCredits';
 import { logSplitPayment, SplitError, SplitPartsSchema } from '../services/paymentSplit';
+import { markRentBounced, undoRentBounced, bouncedFor, serializeBounced, BounceError } from '../services/bouncedRent';
 
 const router = Router();
 router.use(attachDbUser);
@@ -235,6 +236,41 @@ router.post('/:id/utilities', async (req, res, next) => {
     const { rentPaymentToUtilities } = await import('../services/incomingRent');
     const r = await rentPaymentToUtilities(req.dbUserId!, req.params.id);
     if (!r) return res.status(404).json({ error: 'Payment not found (a credit toward rent cannot be moved)' });
+    res.json(r);
+  } catch (err) { next(err); }
+});
+
+// A payment that bounced (a check returned unpaid, a transfer reversed): moved out of the payments, so what it paid is
+// owed again; the owner's bank's fee is an expense, a returned-payment fee charged to the tenant a rent charge
+// (services/bouncedRent.ts). GET lists a lease's bounced payments; Undo puts them back as they were.
+router.get('/bounced', async (req, res, next) => {
+  try {
+    const leaseId = typeof req.query.leaseId === 'string' ? req.query.leaseId : null;
+    res.json(await bouncedFor(req.dbUserId!, leaseId));
+  } catch (err) { next(err); }
+});
+router.post('/:id/bounced', async (req, res, next) => {
+  try {
+    const body = z.object({
+      returnedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      reason: z.enum(['NSF', 'STOP_PAYMENT', 'ACCOUNT_CLOSED', 'OTHER']).optional().nullable(),
+      bankFee: z.number().min(0).max(1000).optional().nullable(),
+      tenantFee: z.number().min(0).max(1000).optional().nullable(),
+      // The same check logged as more than one payment (this month and next): they bounce together.
+      alsoIds: z.array(z.string()).max(12).optional(),
+    }).parse(req.body ?? {});
+    const b = await markRentBounced(req.dbUserId!, [req.params.id, ...(body.alsoIds ?? [])], { ...body, source: 'OWNER' });
+    res.status(201).json(serializeBounced(b));
+  } catch (err) {
+    if (err instanceof z.ZodError) return res.status(400).json({ error: 'Give the day it came back (and any fees as amounts).' });
+    if (err instanceof BounceError) return res.status(400).json({ error: err.message });
+    next(err);
+  }
+});
+router.post('/bounced/:id/undo', async (req, res, next) => {
+  try {
+    const r = await undoRentBounced(req.dbUserId!, req.params.id);
+    if (!r) return res.status(404).json({ error: 'Not found' });
     res.json(r);
   } catch (err) { next(err); }
 });

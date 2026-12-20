@@ -123,11 +123,23 @@ export async function timelineItems(userId: string, f: TimelineFilter): Promise<
   }
 
   if (leaseIds.length && want('payments')) {
-    const [payments, charges, deposits] = await Promise.all([
+    const [payments, charges, deposits, bounced] = await Promise.all([
       db.rentPayment.findMany({ where: { leaseId: { in: leaseIds }, paidDate: inRange }, select: { id: true, leaseId: true, amount: true, appliedToArrears: true, periodDate: true, paidDate: true, method: true, status: true, notes: true, applyTo: true, expectedDate: true } }),
       db.rentCharge.findMany({ where: { leaseId: { in: leaseIds } }, select: { id: true, leaseId: true, amount: true, periodDate: true, kind: true, note: true, chargedOn: true } }),
       db.leaseDeposit.findMany({ where: { leaseId: { in: leaseIds }, paidDate: inRange }, select: { id: true, leaseId: true, amount: true, paidDate: true, method: true, notes: true } }),
+      db.bouncedRentPayment.findMany({ where: { leaseId: { in: leaseIds }, returnedOn: inRange }, select: { id: true, leaseId: true, amount: true, paidDate: true, returnedOn: true, method: true, reason: true, bankFee: true, tenantFee: true } }),
     ]);
+    // A payment that bounced: when it came back (services/bouncedRent.ts).
+    const REASON: Record<string, string> = { NSF: 'not enough money in their account', STOP_PAYMENT: 'they stopped payment', ACCOUNT_CLOSED: 'their account is closed' };
+    for (const b of bounced) {
+      const how = methodLabel(b.method);
+      items.push({
+        id: `bounced:${b.id}`, source: 'BOUNCED', groups: ['payments'], at: atDay(dayIso(b.returnedOn)), hasTime: false,
+        title: `${b.method === 'MONEY_ORDER' ? 'Money order' : ['CHECK', 'BANK_DEPOSIT'].includes(b.method) ? 'Check' : 'Payment'} bounced · ${usd(Number(b.amount))}${how ? ` · ${how}` : ''}`,
+        detail: [`paid ${dayIso(b.paidDate)}`, b.reason ? REASON[b.reason] ?? null : null, b.tenantFee ? `${usd(Number(b.tenantFee))} returned-payment fee charged` : null, b.bankFee ? `bank's fee ${usd(Number(b.bankFee))}` : null].filter(Boolean).join(' · ') || null,
+        amount: Number(b.amount), ...base(b.leaseId), who: null, kind: null, link: `/tenants/ledger/${b.leaseId}`,
+      });
+    }
     for (const p of payments) {
       const how = methodLabel(p.method);
       const amount = Number(p.amount);

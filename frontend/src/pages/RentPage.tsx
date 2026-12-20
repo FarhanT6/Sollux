@@ -641,10 +641,8 @@ function PaymentHistory({ row, payments, onLog, onEdited }: {
       {row.arrearsBalance > 0.005 && <BackRentWhy row={row} payments={payments} onLog={onLog} onSetBackRent={() => setSettingArrears(true)} />}
       {payments === 'loading' || payments === undefined ? (
         <p className="text-xs text-gray-600">Loading…</p>
-      ) : list.length === 0 ? (
-        <p className="text-xs text-gray-600">No payments logged for this lease.</p>
       ) : (
-        <RentPaymentTable payments={list} onEdited={onEdited} />
+        <RentPaymentTable payments={list} leaseId={row.leaseId} onEdited={onEdited} />
       )}
     </div>
   );

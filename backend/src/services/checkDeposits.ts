@@ -194,9 +194,22 @@ export async function scanRecentDeposits(userId: string, now = new Date()): Prom
       console.warn('[CheckDeposits] bank lines:', err instanceof Error ? err.message : err);
       continue;
     }
+    const { returnedItemLine } = await import('../lib/returnedItem');
+    const { noteReturnedLine } = await import('./bouncedRent');
+    const returnedOf = (t: (typeof lines)[number]) => (t.amount > 0 ? returnedItemLine(`${t.name ?? ''} ${t.merchant_name ?? ''}`) : null);
+    // Returns before fees, so a fee finds the return it is for.
+    lines.sort((a, b) => Number(returnedOf(a) === 'FEE') - Number(returnedOf(b) === 'FEE'));
     for (const t of lines) {
       const bankAccountId = byPlaid.get(t.account_id);
-      if (!bankAccountId || t.pending || t.amount >= 0) continue;
+      if (!bankAccountId || t.pending) continue;
+      // A check deposited that came back, and the bank's fee for it (services/bouncedRent.ts) — seen once however often read.
+      const returned = returnedOf(t);
+      if (returned) {
+        await noteReturnedLine(userId, bankAccountId, { id: t.transaction_id, amount: t.amount, date: t.date, name: t.name || t.merchant_name || '' }, returned)
+          .catch(err => console.warn('[Bounced] bank line not kept:', err instanceof Error ? err.message : err));
+        continue;
+      }
+      if (t.amount >= 0) continue;
       const name = t.merchant_name || t.name || '';
       if (detectChannel(name) !== 'DEPOSIT') continue;
       if (walletLineOf({ name: `${t.name ?? ''} ${t.merchant_name ?? ''}`.trim(), amount: t.amount, category: t.personal_finance_category?.detailed ?? null })) continue;

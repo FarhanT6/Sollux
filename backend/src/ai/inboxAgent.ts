@@ -27,6 +27,8 @@ import { intakeBill, type ReviewItem } from '../services/documentIntake';
 import { parseP2PEmail, recordP2PEmail } from '../services/p2pPaymentEmails';
 import { parseOutgoingP2P, recordOutgoingP2P } from '../services/outgoingP2PEmails';
 import { parseLenderPaymentEmail, recordLenderPayment } from '../services/lenderPaymentEmails';
+import { parseReturnedDepositEmail } from '../lib/returnedItem';
+import { recordReturnedEmail } from '../services/bouncedRent';
 import { parseWithdrawalEmail, recordWithdrawal, parseTopUpEmail, recordTopUp } from '../services/walletEmails';
 import { intakeManagerStatement, isManagerStatementPdf, managerForSender } from '../services/managerStatementEmail';
 
@@ -44,6 +46,9 @@ const MAX_DOCUMENTS_PER_RUN = Number(process.env.INBOX_MAX_DOCUMENTS_PER_RUN) ||
 
 const BILL_SUBJECT = /\b(bill|statement|invoice|payment (is )?due|amount due|balance due|past due|premium|renewal|notice|e-?bill|autopay|tax|cancell?ation|disconnect)/i;
 // A servicer's payment confirmation (lenderPaymentEmails.ts), as Gmail searches for it.
+/** A bank's email that a check the owner deposited came back (services/bouncedRent.ts). */
+const RETURNED_SUBJECTS = '"deposited item" OR "returned item" OR "returned deposit" OR "deposit returned" OR "returned check" OR "check returned" OR "item returned" OR "deposited check"';
+const RETURNED_SUBJECT = /deposited (?:item|check)|returned (?:deposited )?(?:item|deposit|check)|deposit(?:ed)? (?:item )?returned|check returned|item returned/i;
 const LENDER_PAID_SUBJECTS = '"payment confirmation" OR "payment received" OR "thank you for your payment" OR "payment scheduled" OR "payment processed" OR "payment successful" OR "received your payment" OR "payment submitted" OR "payment posted"';
 const PAYMENT_CONFIRMATION = /thank you for (your )?payment|payment (received|confirmation|processed|successful)|we received your payment|receipt for your payment|your receipt from|^receipt\b/i;
 // "Your bill is ready / available / posted", "New bill notification": the bill
@@ -381,6 +386,15 @@ export async function runInboxAgent(userId: string, opts: { tokenId?: string } =
             }
           }
 
+          // A check the owner deposited that came back: marked bounced on the tenant's payment, or waiting (bouncedRent.ts).
+          if (RETURNED_SUBJECT.test(subject)) {
+            try {
+              const html = await textOf('text/html');
+              const text = html ? htmlToText(html) : await textOf('text/plain');
+              const ret = parseReturnedDepositEmail(from, subject, text, receivedAt);
+              if (ret) { const r = await recordReturnedEmail(userId, ret, rfcMessageId ?? messageId); sum.applied++; await record(r.outcome, r.detail); continue; }
+            } catch { /* read as before */ }
+          }
           // A loan paid on the servicer's website: logged on the loan (lenderPaymentEmails.ts).
           if (PAYMENT_CONFIRMATION.test(subject) || /payment (?:scheduled|submitted|posted)/i.test(subject)) {
             try {
@@ -549,6 +563,10 @@ async function applyMoneyEmail(userId: string, from: string, subject: string, te
     const r = await recordLenderPayment(userId, lent, ref);
     if (r.outcome !== 'skipped') return { outcome: r.outcome === 'loan' ? 'applied' : r.outcome, detail: r.detail };
   }
+  // The bank saying a check the owner deposited came back: marked bounced on the tenant's payment when it is sure
+  // whose (services/bouncedRent.ts), else waiting on Incoming payments; the owner is told either way.
+  const returned = parseReturnedDepositEmail(from, subject, text, receivedAt);
+  if (returned) return recordReturnedEmail(userId, returned, ref);
   return null;
 }
 
@@ -570,12 +588,19 @@ export async function checkMoneyEmailsNow(): Promise<number> {
       // Loans paid on the servicer's site: their confirmations, the last 60 days once, then the last two.
       const backKey = `lender-receipts:${token.id}`;
       const lookBack = !(await db.appSetting.findUnique({ where: { key: backKey } }).catch(() => null));
-      const q = `newer_than:2d -category:promotions (from:(venmo.com OR cash.app OR square.com OR squareup.com OR paypal.com OR apple.com) OR subject:(zelle OR "sent you" OR "paid you" OR "you sent" OR "you paid" OR "received money" OR "got money" OR ${LENDER_PAID_SUBJECTS}))`;
+      const q = `newer_than:2d -category:promotions (from:(venmo.com OR cash.app OR square.com OR squareup.com OR paypal.com OR apple.com) OR subject:(zelle OR "sent you" OR "paid you" OR "you sent" OR "you paid" OR "received money" OR "got money" OR ${LENDER_PAID_SUBJECTS} OR ${RETURNED_SUBJECTS}))`;
       const ids = ((await gmail.users.messages.list({ userId: 'me', q, maxResults: 50 })).data.messages ?? []).map(m => m.id).filter((id): id is string => !!id);
       if (lookBack) {
         const back = await gmail.users.messages.list({ userId: 'me', q: `newer_than:60d -category:promotions subject:(${LENDER_PAID_SUBJECTS})`, maxResults: 150 }).catch(() => null);
         for (const m of back?.data.messages ?? []) if (m.id && !ids.includes(m.id)) ids.push(m.id);
         await db.appSetting.upsert({ where: { key: backKey }, create: { key: backKey, value: new Date().toISOString() }, update: {} }).catch(() => {});
+      }
+      // Checks the owner deposited that came back: the bank's emails of the last 60 days once, then the last two.
+      const bounceKey = `returned-deposits:${token.id}`;
+      if (!(await db.appSetting.findUnique({ where: { key: bounceKey } }).catch(() => null))) {
+        const back = await gmail.users.messages.list({ userId: 'me', q: `newer_than:60d -category:promotions subject:(${RETURNED_SUBJECTS})`, maxResults: 50 }).catch(() => null);
+        for (const m of back?.data.messages ?? []) if (m.id && !ids.includes(m.id)) ids.push(m.id);
+        await db.appSetting.upsert({ where: { key: bounceKey }, create: { key: bounceKey, value: new Date().toISOString() }, update: {} }).catch(() => {});
       }
       if (!ids.length) continue;
       const checked = quickChecked.get(token.id) ?? new Set<string>();

@@ -40,7 +40,7 @@ export const GROUPS = [
 export type TimelineGroup = (typeof GROUPS)[number]['key'];
 
 export type TimelineSource =
-  | 'NOTE' | 'PAYMENT' | 'PENDING_PAYMENT' | 'CHARGE' | 'DEPOSIT' | 'NOTICE' | 'REMINDER'
+  | 'NOTE' | 'PAYMENT' | 'PENDING_PAYMENT' | 'BOUNCED' | 'CHARGE' | 'DEPOSIT' | 'NOTICE' | 'REMINDER'
   | 'REPAIR' | 'REPAIR_UPDATE' | 'REPAIR_DONE' | 'LEGAL' | 'LEASE' | 'RENT_CHANGE';
 
 export interface TimelineItem {
@@ -80,7 +80,7 @@ export interface TimelineFilter {
 export const kindLabel = (k?: string | null) => NOTE_KINDS.find(n => n.key === k)?.label ?? 'Note';
 
 const SOURCE_LABEL: Record<TimelineSource, string> = {
-  NOTE: 'Note', PAYMENT: 'Payment', PENDING_PAYMENT: 'Pending', CHARGE: 'Charge', DEPOSIT: 'Deposit',
+  NOTE: 'Note', PAYMENT: 'Payment', PENDING_PAYMENT: 'Pending', BOUNCED: 'Bounced', CHARGE: 'Charge', DEPOSIT: 'Deposit',
   NOTICE: 'Notice', REMINDER: 'Reminder', REPAIR: 'Repair', REPAIR_UPDATE: 'Repair', REPAIR_DONE: 'Repair',
   LEGAL: 'Legal', LEASE: 'Lease', RENT_CHANGE: 'Lease',
 };
@@ -92,7 +92,7 @@ export function sourceTone(i: Pick<TimelineItem, 'source' | 'kind'>): string {
     case 'NOTE': return i.kind === 'COMPLAINT' || i.kind === 'VIOLATION' ? '#f87171' : '#F5A623';
     case 'PAYMENT': case 'DEPOSIT': return '#34d399';
     case 'PENDING_PAYMENT': return '#6ee7b7';
-    case 'CHARGE': case 'NOTICE': case 'REMINDER': return '#f87171';
+    case 'BOUNCED': case 'CHARGE': case 'NOTICE': case 'REMINDER': return '#f87171';
     case 'REPAIR': case 'REPAIR_UPDATE': case 'REPAIR_DONE': return '#60a5fa';
     case 'LEGAL': return '#c084fc';
     default: return '#9ca3af';

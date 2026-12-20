@@ -17,6 +17,7 @@
  * advance (and partially consume) the same shared cursor.
  */
 import { walletLineOf } from '../lib/walletLines';
+import { returnedItemLine } from '../lib/returnedItem';
 import { recordWalletLine } from './walletBankLines';
 import { plaidClient } from '../config/plaid';
 import { db } from '../config/db';
@@ -345,9 +346,22 @@ export async function syncTransactionsForItem(plaidItemId: string) {
       await db.outgoingTransaction.deleteMany({ where: { plaidTransactionId: { in: removedIds }, status: { not: 'APPLIED' } } });
     }
 
-    for (const tx of resp.data.added) {
+    // A returned item's fee line after the return itself, so the fee finds the return it is for.
+    const feeLast = (t: { name?: string | null; merchant_name?: string | null; amount: number }) => (t.amount > 0 && returnedItemLine(`${t.name ?? ''} ${t.merchant_name ?? ''}`) === 'FEE' ? 1 : 0);
+    for (const tx of [...resp.data.added].sort((a, b) => feeLast(a) - feeLast(b))) {
       const bankAccount = bankAccountByPlaidId.get(tx.account_id);
       if (!bankAccount) continue;
+      // A check the owner deposited that came back ("DEPOSITED ITEM RETURNED") and the bank's fee for it: marked bounced
+      // on the tenant's payment when it is sure whose, else waiting (services/bouncedRent.ts). Never a pending deposit
+      // cleared, a loan payment or an expense. A fee with no return to go on is read as any other line.
+      const returned = bankAccount.accountType !== 'CREDIT_CARD' && tx.amount > 0 ? returnedItemLine(`${tx.name ?? ''} ${tx.merchant_name ?? ''}`) : null;
+      if (returned) {
+        if (tx.pending) continue;
+        const { noteReturnedLine } = await import('./bouncedRent');
+        const taken = await noteReturnedLine(plaidItem.userId, bankAccount.id, { id: tx.transaction_id, amount: tx.amount, date: tx.date, name: tx.name || tx.merchant_name || '' }, returned)
+          .catch(err => { console.warn('[Bounced] bank line not kept:', err instanceof Error ? err.message : err); return false; });
+        if (taken || returned === 'RETURN') continue;
+      }
       // A check written or deposited and waiting: the bank has it now (pending or posted), so it is no longer pending here.
       if (withPending.has(bankAccount.id)) {
         const cleared = await clearPendingByTransaction(bankAccount.id, { id: tx.transaction_id, amount: tx.amount, date: tx.date, name: tx.name || tx.merchant_name || '', pendingOf: tx.pending_transaction_id }).catch(() => null);
