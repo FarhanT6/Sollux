@@ -11,9 +11,13 @@
 import { db } from '../config/db';
 import { dueBy } from '../lib/loanStart';
 import { returnedBetween } from './returnedPayments';
+import { inMonth, paidOffIn } from '../lib/refinance';
 
-/** `closing`: the month the loan funded — its first month is paid at closing (prepaid interest, escrow), nothing owed. */
-export type TrackerStatus = 'paid' | 'partial' | 'upcoming' | 'due' | 'late' | 'none' | 'closing';
+/**
+ * `closing`: the month the loan funded — its first month is paid at closing (prepaid interest, escrow), nothing owed.
+ * `payoff`: the month it was paid off (a refinance, paid in full) — the payoff settled what that month owed.
+ */
+export type TrackerStatus = 'paid' | 'partial' | 'upcoming' | 'due' | 'late' | 'none' | 'closing' | 'payoff';
 
 const ym = (d: Date) => d.toISOString().slice(0, 7);
 const monthOf = (p: { periodDate: Date | null; date: Date }) => ym(p.periodDate ?? p.date);
@@ -46,11 +50,16 @@ const LOAN_SELECT = {
   id: true, lender: true, loanType: true, isPersonal: true, monthlyPayment: true, escrowAmount: true, dueDay: true, gracePeriodDays: true,
   originationDate: true, firstPaymentDate: true, createdAt: true, paymentMethods: true, paymentInstructions: true, mailingAddress: true, paymentUrl: true,
   propertyId: true, utilityAccountId: true, property: { select: { nickname: true, address: true } },
+  isActive: true, paidOffAt: true, endReason: true,
   payFromBankAccount: { select: { id: true, name: true, last4: true } },
 } as const;
 
-async function activeLoans(userId: string) {
-  return db.loan.findMany({ where: { userId, isActive: true }, select: LOAN_SELECT, orderBy: { lender: 'asc' } });
+/** The loans in the tracker from a month on: active ones, and those paid off in that month or later (shown through their payoff month). */
+async function activeLoans(userId: string, from?: string) {
+  return db.loan.findMany({
+    where: { userId, OR: [{ isActive: true }, ...(from ? [{ paidOffAt: { gte: new Date(`${from}-01T00:00:00.000Z`) } }] : [])] },
+    select: LOAN_SELECT, orderBy: { lender: 'asc' },
+  });
 }
 
 /** Payments touching [from, to] months either by periodDate or, without one, by date. */
@@ -86,6 +95,7 @@ function base(l: Loan) {
     expected: Number((n(l.monthlyPayment) + n(l.escrowAmount)).toFixed(2)),
     dueDay: l.dueDay, gracePeriodDays: l.gracePeriodDays,
     paymentMethods: l.paymentMethods, paymentInstructions: l.paymentInstructions, mailingAddress: l.mailingAddress, paymentUrl: l.paymentUrl,
+    paidOff: l.paidOffAt ? { date: l.paidOffAt.toISOString().slice(0, 10), reason: l.endReason } : null,
     payFrom: l.payFromBankAccount ? [l.payFromBankAccount.name, l.payFromBankAccount.last4 ? `••${l.payFromBankAccount.last4}` : null].filter(Boolean).join(' ') : null,
     payFromBankAccountId: l.payFromBankAccount?.id ?? null,
   };
@@ -95,7 +105,7 @@ function base(l: Loan) {
 const startedBy = (l: Loan, month: string) => dueBy(l, month);
 
 export async function trackerMonth(userId: string, month: string, today: string) {
-  const loans = (await activeLoans(userId)).filter(l => startedBy(l, month));
+  const loans = (await activeLoans(userId, month)).filter(l => startedBy(l, month) && inMonth(l, month));
   const payments = await paymentsBetween(loans.map(l => l.id), month, month);
   // Payments that came back (a bounced check): not paid; any fee the lender charged for it is owed with the month.
   const returned = await returnedBetween(loans.map(l => l.id), month, month);
@@ -114,11 +124,13 @@ export async function trackerMonth(userId: string, month: string, today: string)
     const paid = Number(mine.reduce((s, p) => s + p.amount, 0).toFixed(2));
     const dueDate = dueDateFor(month, l.dueDay);
     const graceEnds = addDays(dueDate, l.gracePeriodDays ?? 0);
+    // Paid off this month: the payoff settled what the month owed, unless a payment for it was logged as well.
+    const settled = paidOffIn(l, month) && paid < b.expected - 0.5;
     return {
-      ...b, dueDate, graceEnds, paid,
-      remaining: Math.max(0, Number((b.expected - paid).toFixed(2))),
+      ...b, ...(settled ? { expected: paid } : {}), dueDate, graceEnds, paid,
+      remaining: settled ? 0 : Math.max(0, Number((b.expected - paid).toFixed(2))),
       lateFees: Number(mine.reduce((s, p) => s + (p.lateFee ?? 0), 0).toFixed(2)),
-      status: statusFor(b.expected, paid, dueDate, graceEnds, today),
+      status: settled ? 'payoff' as TrackerStatus : statusFor(b.expected, paid, dueDate, graceEnds, today),
       payments: mine, returned: back, lastPayment: lastBy.get(l.id) ?? null,
     };
   });
@@ -131,7 +143,7 @@ export async function trackerMonth(userId: string, month: string, today: string)
 
 /** Twelve months side by side, one row per loan. */
 export async function trackerYear(userId: string, year: number, today: string) {
-  const loans = await activeLoans(userId);
+  const loans = await activeLoans(userId, `${year}-01`);
   const months = Array.from({ length: 12 }, (_, i) => `${year}-${pad(i + 1)}`);
   const payments = await paymentsBetween(loans.map(l => l.id), months[0], months[11]);
   const returned = await returnedBetween(loans.map(l => l.id), months[0], months[11]);
@@ -146,6 +158,9 @@ export async function trackerYear(userId: string, year: number, today: string) {
         const funding = !!l.originationDate && ym(l.originationDate) === month;
         return { month, expected: 0, paid, status: (funding ? 'closing' : paid > 0 ? 'paid' : 'none') as TrackerStatus };
       }
+      // Paid off: the payoff month settled by it, nothing owed after.
+      if (!inMonth(l, month)) return { month, expected: 0, paid, status: (paid > 0 ? 'paid' : 'none') as TrackerStatus };
+      if (paidOffIn(l, month) && paid < b.expected - 0.5) return { month, expected: 0, paid, status: 'payoff' as TrackerStatus };
       const dueDate = dueDateFor(month, l.dueDay);
       const expected = Number((b.expected + owedFee).toFixed(2));
       return { month, expected, paid, status: statusFor(expected, paid, dueDate, addDays(dueDate, l.gracePeriodDays ?? 0), today), ...(back.length ? { returned: back.length } : {}) };

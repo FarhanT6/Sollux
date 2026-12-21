@@ -49,7 +49,7 @@ const STATE_STYLE: Record<State, { color: string; bg: string; label: string }> =
   due: { color: '#F5A623', bg: 'rgba(245,166,35,0.12)', label: 'To pay' },
   upcoming: { color: '#9ca3af', bg: 'rgba(255,255,255,0.04)', label: 'Scheduled' },
 };
-const LOAN_STATE: Record<LoanTrackerStatus, State | null> = { paid: 'paid', partial: 'due', upcoming: 'upcoming', due: 'due', late: 'overdue', none: null, closing: null };
+const LOAN_STATE: Record<LoanTrackerStatus, State | null> = { paid: 'paid', partial: 'due', upcoming: 'upcoming', due: 'due', late: 'overdue', none: null, closing: null, payoff: null };
 
 /** The month a bill belongs to: the month it was billed, two in one month told apart (backend lib/billMonths.ts). */
 const billMonth = (s: BillsSheetStatement) => s.billMonth || monthKey(s.statementDate);
@@ -287,7 +287,10 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
                           const state = c ? LOAN_STATE[c.status] : null;
                           return (
                             <td key={m} className="px-1 py-1 text-right">
-                              {c?.status === 'closing' ? (
+                              {c?.status === 'payoff' ? (
+                                <span className="block w-full rounded px-1.5 py-1 text-right text-sky-300 bg-sky-900/30"
+                                  title="Paid off this month (a refinance or paid in full): the payoff settled what the month owed.">Paid off</span>
+                              ) : c?.status === 'closing' ? (
                                 <button onClick={() => setLoanCell({ row: r, month: m })} className="w-full rounded px-1.5 py-1 text-right text-gray-400"
                                   style={{ background: 'rgba(255,255,255,0.04)' }}
                                   title="The month the loan funded: its first month is paid at closing (prepaid interest and escrow), so nothing is owed. The first monthly payment is the next month.">

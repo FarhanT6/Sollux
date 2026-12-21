@@ -77,7 +77,7 @@ export async function buildLedger(userId: string, from: string, to: string, prop
       where: { userId, propertyId: { in: ids }, isPersonal: false, utilityAccountId: null },
       select: {
         id: true, propertyId: true, lender: true, loanType: true, accountLast4: true, isActive: true, monthlyPayment: true, escrowAmount: true,
-        originationDate: true, firstPaymentDate: true, createdAt: true, maturityDate: true,
+        originationDate: true, firstPaymentDate: true, createdAt: true, maturityDate: true, paidOffAt: true,
         loanPayments: { where: { date: { gte: start, lt: end } }, select: { amount: true, date: true } },
       },
     }),
@@ -150,11 +150,13 @@ export async function buildLedger(userId: string, from: string, to: string, prop
       link: `/loans/${l.id}`, months: blank(),
     };
     const due = n(l.monthlyPayment) + n(l.escrowAmount);
-    if (l.isActive && due > 0) {
+    // A loan paid off (a refinance) ran until the month before its payoff: the payoff settled that month.
+    if ((l.isActive || l.paidOffAt) && due > 0) {
       line.schedule = {};
       for (const m of months) {
         if (!dueBy(l, m)) continue;
         if (l.maturityDate && ym(l.maturityDate) < m) continue;
+        if (!l.isActive && l.paidOffAt && ym(l.paidOffAt) <= m) continue;
         line.schedule[m] = r2(due);
         if (m <= thisMonth) add(line, m, 'charged', due);
       }

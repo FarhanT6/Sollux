@@ -27,6 +27,7 @@ import { projectLoanBalance } from '../lib/loanMath';
 import LoanComponentsPanel from '../components/LoanComponentsPanel';
 import HowPaidPanel from '../components/loans/HowPaidPanel';
 import Overlay from '../components/ui/Overlay';
+import { RefinanceDialog, RefinanceHistory, CollateralCard } from '../components/loans/Refinance';
 
 const money = (n: number | null | undefined) =>
   n == null ? '—' : n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -711,6 +712,7 @@ export default function LoanDetailPage() {
   const [chartFullRange, setChartFullRange] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [showExtend, setShowExtend] = useState(false);
+  const [showRefi, setShowRefi] = useState(false);
   const phone = usePhone();
 
   const reload = () => {
@@ -733,12 +735,14 @@ export default function LoanDetailPage() {
       .finally(() => setLoading(false));
   }, [id, attempt]);
 
-  const currentBalance = useMemo(() => amort?.balance.balance ?? Number(loan?.currentBalance ?? 0), [amort, loan]);
+  // Paid off (a refinance, paid in full): nothing is owed, whatever the schedule would project.
+  const isPaidOff = !!loan?.paidOffAt && !loan?.isActive;
+  const currentBalance = useMemo(() => (isPaidOff ? 0 : amort?.balance.balance ?? Number(loan?.currentBalance ?? 0)), [amort, loan, isPaidOff]);
   const originalAmount = useMemo(() => Number(loan?.originalAmount ?? 0), [loan]);
   const paidOff = useMemo(() => originalAmount > 0 ? Math.max(0, Math.min(100, ((originalAmount - currentBalance) / originalAmount) * 100)) : 0, [originalAmount, currentBalance]);
   // "manual" method with no currentBalance on file means we have nothing to
   // calculate from at all — showing $0 / 100% paid off would be a lie, not a fact.
-  const hasBalanceData = amort ? (amort.balance.method !== 'manual' || loan?.currentBalance != null) : true;
+  const hasBalanceData = isPaidOff || (amort ? (amort.balance.method !== 'manual' || loan?.currentBalance != null) : true);
 
   if (loading) return <div className="p-6 text-gray-500 text-sm">Loading…</div>;
   if (!loan || !amort) return <LoadFailed what="this loan" error={loadError ?? { response: { status: 404 } }} onRetry={() => setAttempt(n => n + 1)} back={{ to: '/finances?tab=loans', label: 'Back to loans' }} />;
@@ -773,7 +777,7 @@ export default function LoanDetailPage() {
   // Shared by both layouts.
   const negWarning = (
     <>
-      {amortization.negativeAmortization && (
+      {amortization.negativeAmortization && !isPaidOff && (
         <div className="mt-4 text-xs text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-4 py-2.5">
           The payment on file doesn't cover the monthly interest — unpaid interest is capitalizing into the balance instead of paying it down.
           {reachesBalloonPayoff && lastScheduleRow ? (
@@ -791,7 +795,7 @@ export default function LoanDetailPage() {
   );
   const ioWarning = (
     <>
-      {amortization.isInterestOnly && (
+      {amortization.isInterestOnly && !isPaidOff && (
         <div className="mt-4 text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-4 py-2.5">
           Payments aren't reducing principal — this loan is interest-only{loan.paymentStructureChangedAt ? ` as of ${fmtDate(loan.paymentStructureChangedAt, 'MMMM yyyy')}` : ''}.
           {amortization.scheduleEndsAt && (
@@ -850,6 +854,10 @@ export default function LoanDetailPage() {
         />
       )}
 
+      {showRefi && (
+        <RefinanceDialog loan={loan} properties={properties} onClose={() => setShowRefi(false)} onDone={() => { setShowRefi(false); void reload(); }} />
+      )}
+
       {/* Extend modal */}
       {showExtend && loan.maturityDate && (
         <ExtendLoanModal
@@ -870,6 +878,9 @@ export default function LoanDetailPage() {
       panels={<>
         {(loan.loanType === 'STUDENT' || (loan.components?.length ?? 0) > 0) && <LoanComponentsPanel loan={loan} onChange={onLoanChange} />}
         <HowPaidPanel loan={loan} onSave={updated => setLoan(updated)} />
+        <CollateralCard loan={loan} properties={properties} onChanged={() => void reload()} />
+        <RefinanceHistory loan={loan} onChanged={() => void reload()} />
+        {loan.isActive && <button onClick={() => setShowRefi(true)} className="btn text-sm w-full mt-3">Refinanced it? Record the refinance</button>}
         <PrepaymentCard loan={loan} currentBalance={currentBalance} />
       </>}
       onEdit={() => setShowEdit(true)} onExtend={loan.maturityDate ? () => setShowExtend(true) : undefined}
@@ -908,8 +919,9 @@ export default function LoanDetailPage() {
         <div className="flex items-center gap-2">
           {loan.isPersonal && <span className="pill pill-purple">Personal</span>}
           {loan.isPersonal && <BelongsTo kind="loan" id={loan.id} memberId={loan.memberId} />}
-          {!loan.isActive && <span className="pill pill-gray">Closed</span>}
-          {loan.maturityDate && (
+          {!loan.isActive && <span className="pill pill-gray">{loan.paidOffAt ? (loan.endReason === 'REFINANCED' ? 'Refinanced' : 'Paid off') : 'Closed'}</span>}
+          {loan.isActive && <button onClick={() => setShowRefi(true)} className="btn text-sm" title="Paid off from a new loan: where the money went, what secures the new loan">Refinance…</button>}
+          {loan.maturityDate && loan.isActive && (
             <button onClick={() => setShowExtend(true)} className="btn text-sm">Extend</button>
           )}
           <button onClick={() => setShowEdit(true)} className="btn text-sm">Edit</button>
@@ -927,6 +939,12 @@ export default function LoanDetailPage() {
         </p>
       )}
 
+      {loan.paidOffAt && (
+        <div className="mt-4 text-xs text-sky-300 bg-sky-500/10 border border-sky-500/20 rounded-lg px-4 py-2.5">
+          Paid off {fmtDate(loan.paidOffAt, 'MMM d, yyyy')}{loan.payoffAmount ? ` — ${money(loan.payoffAmount)}` : ''}{loan.endReason === 'REFINANCED' ? ' by a refinance (below)' : ''}. Kept as history; nothing is owed on it after that month.
+        </div>
+      )}
+
       {negWarning}
 
       {(loan.loanType === 'STUDENT' || (loan.components?.length ?? 0) > 0) && (
@@ -939,10 +957,10 @@ export default function LoanDetailPage() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5">
         <div className="stat-card">
           <p className="text-xs text-gray-500 mb-1">Current balance</p>
-          <p className={`text-xl font-semibold ${hasBalanceData ? 'text-red-400' : 'text-gray-500'}`}>
-            {hasBalanceData ? money(balance.balance) : '—'}
+          <p className={`text-xl font-semibold ${isPaidOff ? 'text-gray-300' : hasBalanceData ? 'text-red-400' : 'text-gray-500'}`}>
+            {isPaidOff ? money(0) : hasBalanceData ? money(balance.balance) : '—'}
           </p>
-          <p className="text-xs text-gray-600 mt-1">{hasBalanceData ? BALANCE_METHOD_LABELS[balance.method] : 'No balance on file'}</p>
+          <p className="text-xs text-gray-600 mt-1">{isPaidOff ? `Paid off ${fmtDate(loan.paidOffAt!, 'MMM d, yyyy')}` : hasBalanceData ? BALANCE_METHOD_LABELS[balance.method] : 'No balance on file'}</p>
         </div>
         <div className="stat-card">
           <p className="text-xs text-gray-500 mb-1">{loan.escrowAmount ? 'Total monthly (P&I + escrow)' : 'Monthly payment'}</p>
@@ -1009,12 +1027,14 @@ export default function LoanDetailPage() {
               {loan.nextRateAdjustment && <> · resets {fmtDate(loan.nextRateAdjustment, 'MMM yyyy')}</>}
             </p>
           ) : (
-            <p className="text-xs text-gray-600 mt-1">{money(amortization.totalInterestRemaining)} interest remaining</p>
+            <p className="text-xs text-gray-600 mt-1">{isPaidOff ? 'Paid off' : `${money(amortization.totalInterestRemaining)} interest remaining`}</p>
           )}
         </div>
       </div>
 
       <HowPaidPanel loan={loan} onSave={updated => setLoan(updated)} />
+      <CollateralCard loan={loan} properties={properties} onChanged={() => void reload()} />
+      <RefinanceHistory loan={loan} onChanged={() => void reload()} />
 
       {/* Payoff progress bar */}
       {originalAmount > 0 && !hasBalanceData && (
@@ -1043,7 +1063,7 @@ export default function LoanDetailPage() {
             <span>{money(originalAmount - currentBalance)} paid</span>
             <span>{money(currentBalance)} remaining of {money(originalAmount)}</span>
           </div>
-          {amortization.totalInterestRemaining > 0 && (
+          {amortization.totalInterestRemaining > 0 && !isPaidOff && (
             <div className="mt-2 pt-2 border-t border-white/6 flex gap-6 text-xs text-gray-500">
               <span>Total interest remaining: <span className="text-gray-300">{money(amortization.totalInterestRemaining)}</span></span>
               {amortization.totalInterestToDate > 0 && <span>Interest paid to date: <span className="text-gray-300">{money(amortization.totalInterestToDate)}</span></span>}

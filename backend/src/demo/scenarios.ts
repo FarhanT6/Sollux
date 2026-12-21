@@ -1090,6 +1090,43 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
   scn('eviction', 'An eviction followed step by step',
     'Seaview C did not cure the 3-day notice: the eviction is a case on Legal with each step on its date — the notice served, the unlawful detainer filed (court and case number), the summons served, the answer filed, the trial set 12 days out — with the next step marked, its costs (filing fee, process server, attorney) and papers kept by step. The rent row carries an Eviction badge; Eviction… opens the steps, Done… records one, and saving the lockout marks the tenant evicted and ends the lease (Clear puts it back); Ended another way… for paid and stayed, moved out, settled or dismissed. A case entered on Legal reads into the same steps by its events.',
     'Tenants & rent → Rent → Seaview C → Eviction…; the tenant’s page (Eviction); the property’s Legal tab; Timeline');
+  // ── A refinance: a loan on two properties paid off from a new loan under a lender on file ──────
+  {
+    const ymd = (d: Date) => d.toISOString().slice(0, 10);
+    const lastMonth = new Date(Date.UTC(TODAY.getUTCFullYear(), TODAY.getUTCMonth() - 1, 4, 12));
+    const old = await db.loan.create({ data: {
+      userId, propertyId: P.brawley.id, lender: 'Desert Bridge Lending', loanType: 'HARD_MONEY', originalAmount: 180_000, currentBalance: 180_000,
+      interestRate: 11.5, paymentType: 'INTEREST_ONLY', monthlyPayment: 1_725, dueDay: 1, gracePeriodDays: 10, originationDate: D(y - 2, 10, 1),
+      maturityDate: D(y + 1, 10, 1), paymentMethods: ['ONLINE'], collateral: { create: [{ propertyId: P.lot.id }] },
+    } });
+    // Paid every month until the refinance; the payoff settled the month it closed in.
+    const payoffMonth = new Date(Date.UTC(lastMonth.getUTCFullYear(), lastMonth.getUTCMonth(), 1));
+    for (let m = new Date(Date.UTC(y - 2, 10, 1, 12)); m < payoffMonth; m = new Date(Date.UTC(m.getUTCFullYear(), m.getUTCMonth() + 1, 1, 12))) {
+      await db.loanPayment.create({ data: { loanId: old.id, date: m, periodDate: m, amount: 1_725, interest: 1_725, principal: 0, method: 'ONLINE' } });
+    }
+    const crest = loanOf('Pacific Crest Bank');
+    const { createRefinance } = await import('../services/refinance');
+    const r = await createRefinance(userId, {
+      date: ymd(lastMonth), amount: 200_000,
+      payoffs: [{ loanId: old.id, amount: 180_000 }],
+      newLoan: { mode: 'create', lenderFrom: crest.id, lender: 'Pacific Crest Bank (88 Mesquite Ln)', loanType: 'HARD_MONEY', interestRate: 9.5, paymentType: 'INTEREST_ONLY', monthlyPayment: 1_583.33, dueDay: 1, gracePeriodDays: 10, maturityDate: ymd(new Date(Date.UTC(lastMonth.getUTCFullYear() + 2, lastMonth.getUTCMonth(), 4))) },
+      keep: [P.brawley.id], escrow: 'drop',
+      uses: [
+        { kind: 'PROPERTY_TAX', amount: 1_480, propertyId: P.brawley.id, label: 'Delinquent installment paid at closing' },
+        { kind: 'CLOSING_COSTS', amount: 4_900, label: 'Two points and the lender’s fees' },
+        { kind: 'HELD_BY_LENDER', amount: 3_200, label: 'Two months’ interest reserve' },
+        { kind: 'CASH_OUT', amount: 10_420, bankAccountId: B.operating.id, inAccount: true },
+      ],
+      notes: 'Closed through a title company (made-up).',
+    });
+    // The new loan's first payment, this month.
+    await db.loanPayment.create({ data: { loanId: r.newLoanId, date: new Date(Date.UTC(y, TODAY.getUTCMonth(), 1, 12)), periodDate: new Date(Date.UTC(y, TODAY.getUTCMonth(), 1, 12)), amount: 1_583.33, method: 'ONLINE' } });
+    c.bump('loans', 2);
+    scn('refinance', 'A loan on two properties refinanced',
+      'Desert Bridge Lending’s $180,000 loan was secured by Mesquite Cottage and the Ocotillo Lot. A $200,000 loan from Pacific Crest Bank — a lender already on file, so the new loan is paid the way their other loan is — paid it off: $1,480 of property tax at closing, $4,900 of closing costs (an expense), $3,200 held back as an interest reserve, the rest kept as cash. The old loan reads Refinanced (paid off on the closing day, kept as history, Paid off in the tracker that month); the new loan is secured by Mesquite Cottage alone and the lot is released, free and clear. Refinance… on any loan records one; Secured by adds or releases a property; Undo takes a refinance back.',
+      'Money → Finances → Loans → Desert Bridge Lending and Pacific Crest Bank (88 Mesquite Ln); Payments by month');
+  }
+
   scn('everyday', 'Everyday situations across the portfolio',
     'Net-metering true-up (home SDG&E), escrowed home insurance and Seaview property tax, a premium-financed policy, a payment arrangement, a tenant falling behind with a 3-day notice and an eviction case, Section 8, a commercial NNN tenant, a pending lease, a vacant house in turnover, a property-tax default, insurance claims, code citations, repairs with messages, a project abroad, tax forms.',
     'Throughout');
