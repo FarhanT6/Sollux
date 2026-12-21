@@ -7,8 +7,10 @@
  * what showed it.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { getTodos, actOnTodo, removeTodo, type Todo, type TodoCounts } from '../../api/client';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { getTodos, actOnTodo, removeTodo, addTodoDocument, getTodoDocumentUrl, type Todo, type TodoCounts } from '../../api/client';
+import { handOffFiles } from '../../lib/fileHandoff';
+import { openFetched } from '../../lib/native';
 import { useDataRefresh } from '../../lib/dataChanged';
 import { fmtDate } from '../../lib/date';
 import { toast } from '../../lib/toast';
@@ -32,8 +34,73 @@ export function todoLink(t: Todo): { to: string; label: string } | null {
 
 const SOURCE_WORDS = { SOLLUX: "From Sollux's records", OWNER: 'Added by you', EMAIL: 'From an email' } as const;
 
+const toBase64 = (f: File) => new Promise<string>((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result).split(',')[1] ?? '');
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(f);
+});
+
+/**
+ * Marking a to-do done: a note of what settled it, and the paper that shows it if there is one (a receipt, a
+ * confirmation, the new bill, the letter). Kept with the to-do, or read: handed to Add, which reads it and files what
+ * it shows where it belongs (a bill on its account, its payment), and marks the to-do done once it is filed — so
+ * nothing is typed in by hand.
+ */
+function DoneWith({ t, onClose, onChanged }: { t: Todo; onClose: () => void; onChanged: () => void }) {
+  const [note, setNote] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const navigate = useNavigate();
+  async function done(withFile: boolean) {
+    setBusy(withFile ? 'keep' : 'done');
+    try {
+      if (withFile && file) await addTodoDocument(t.id, await toBase64(file), file.name);
+      await actOnTodo(t.id, 'done', note.trim() || (withFile && file ? `Done — ${file.name} kept with it` : null));
+      toast('Done');
+      onChanged(); onClose();
+    } catch (e) { toast(describeApiError(e, 'Could not mark it done.'), 'error'); }
+    finally { setBusy(null); }
+  }
+  async function read() {
+    if (!file) return;
+    setBusy('read');
+    try {
+      // The paper stays with the to-do too, whatever the reader makes of it.
+      await addTodoDocument(t.id, await toBase64(file), file.name);
+      handOffFiles([file], { todoId: t.id, todoTitle: t.title, accountId: t.utilityAccountId });
+      navigate('/import');
+    } catch (e) { toast(describeApiError(e, 'Could not keep the file.'), 'error'); setBusy(null); }
+  }
+  return (
+    <div className="mt-2 rounded-md px-3 py-2 space-y-2" style={{ background: 'rgba(255,255,255,0.04)' }}>
+      <input value={note} onChange={e => setNote(e.target.value)} placeholder="What settled it (optional) — paid by check #1042, renewed online…" className="input-dark text-xs w-full" />
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <label className="text-amber-400 hover:text-amber-300 cursor-pointer">
+          {file ? `📄 ${file.name}` : 'Attach a document (receipt, confirmation, bill, letter)…'}
+          <input type="file" accept="application/pdf,image/*" className="hidden" onChange={e => { setFile(e.target.files?.[0] ?? null); e.target.value = ''; }} />
+        </label>
+        {file && <button onClick={() => setFile(null)} className="text-gray-500 hover:text-gray-300">Remove</button>}
+      </div>
+      {file && <p className="text-[11px] text-gray-500">Read it: Sollux reads the document and files what it shows where it belongs — a bill on {t.accountName ?? 'its account'}, the payment it records — and marks this done once it is filed. Or just keep it with the to-do.</p>}
+      <div className="flex flex-wrap gap-2">
+        {file ? (
+          <>
+            <button onClick={() => void read()} disabled={!!busy} className="btn btn-primary text-xs">{busy === 'read' ? 'Opening…' : 'Read it and file what it shows'}</button>
+            <button onClick={() => void done(true)} disabled={!!busy} className="btn text-xs">{busy === 'keep' ? 'Saving…' : 'Keep it with the to-do · done'}</button>
+          </>
+        ) : (
+          <button onClick={() => void done(false)} disabled={!!busy} className="btn btn-primary text-xs">{busy === 'done' ? 'Saving…' : 'Mark done'}</button>
+        )}
+        <button onClick={onClose} disabled={!!busy} className="text-xs text-gray-500 hover:text-gray-300">Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 function TodoRow({ t, showProperty, focused, onChanged, onEdit }: { t: Todo; showProperty: boolean; focused: boolean; onChanged: () => void; onEdit: (t: Todo) => void }) {
   const [busy, setBusy] = useState<string | null>(null);
+  const [closing, setClosing] = useState(false);
   const ref = useRef<HTMLLIElement>(null);
   useEffect(() => { if (focused) scrollIntoRoot(ref.current, 'center'); }, [focused]);
   const act = async (action: 'done' | 'approve' | 'deny' | 'dismiss' | 'reopen') => {
@@ -55,8 +122,8 @@ function TodoRow({ t, showProperty, focused, onChanged, onEdit }: { t: Todo; sho
     <li ref={ref} className={`rounded-lg px-3 py-3 ${focused ? 'ring-1 ring-amber-500/60' : ''}`} style={{ background: 'rgba(255,255,255,0.03)' }}>
       <div className="flex items-start gap-3">
         {open ? (
-          <button onClick={() => void act('done')} disabled={!!busy} title="Mark done"
-            className="mt-0.5 h-5 w-5 flex-shrink-0 rounded-full border border-gray-500 hover:border-amber-400 hover:bg-amber-500/10" aria-label="Mark done" />
+          <button onClick={() => setClosing(c => !c)} disabled={!!busy} title="Mark done (with a note or a document if you have one)"
+            className={`mt-0.5 h-5 w-5 flex-shrink-0 rounded-full border hover:border-amber-400 hover:bg-amber-500/10 ${closing ? 'border-amber-400' : 'border-gray-500'}`} aria-label="Mark done" />
         ) : (
           <span className={`mt-0.5 h-5 w-5 flex-shrink-0 rounded-full flex items-center justify-center text-[11px] ${t.status === 'DONE' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white/5 text-gray-500'}`}>{t.status === 'DONE' ? '✓' : '–'}</span>
         )}
@@ -91,6 +158,14 @@ function TodoRow({ t, showProperty, focused, onChanged, onEdit }: { t: Todo; sho
                 <button onClick={() => void act('approve')} disabled={!!busy} className="btn btn-primary text-xs">{busy === 'approve' ? '…' : 'Yes, it’s done'}</button>
                 <button onClick={() => void act('deny')} disabled={!!busy} className="btn text-xs">{busy === 'deny' ? '…' : 'No, still to do'}</button>
               </div>
+            </div>
+          )}
+          {closing && open && <DoneWith t={t} onClose={() => setClosing(false)} onChanged={onChanged} />}
+          {(t.documents?.length ?? 0) > 0 && (
+            <div className="flex flex-wrap gap-x-3 mt-1">
+              {t.documents!.map(d => (
+                <button key={d.id} onClick={() => void openFetched(() => getTodoDocumentUrl(t.id, d.id))} className="text-[11px] text-sky-300 hover:underline">📄 {d.title}</button>
+              ))}
             </div>
           )}
           {t.status === 'DONE' && (

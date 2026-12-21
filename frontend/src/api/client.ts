@@ -1274,6 +1274,8 @@ export interface Todo {
   accountName: string | null; leaseName: string | null; loanName: string | null; policyName: string | null; repairName: string | null; taxYear: string | null;
   reviewReason: string | null; reviewEvidence: string | null; reviewAt: string | null;
   doneAt: string | null; doneBy: 'OWNER' | 'SOLLUX' | null; doneNote: string | null; createdAt: string;
+  /** Papers kept with it (a receipt, a confirmation). */
+  documents?: { id: string; title: string }[];
 }
 export interface TodoCounts { open: number; review: number; overdue: number }
 export interface TodoFields {
@@ -1286,7 +1288,11 @@ export const getTodoCounts = () => api.get<TodoCounts>('/todos/counts').then(r =
 export const addTodo = (f: TodoFields) => api.post<Todo>('/todos', f).then(r => r.data);
 export const updateTodo = (id: string, f: Partial<TodoFields>) => api.patch<Todo>(`/todos/${id}`, f).then(r => r.data);
 /** The owner's word: done, approve (Sollux asked — yes), deny (no, still to do), dismiss, reopen. */
-export const actOnTodo = (id: string, action: 'done' | 'approve' | 'deny' | 'dismiss' | 'reopen') => api.post<Todo>(`/todos/${id}/${action}`).then(r => r.data);
+export const actOnTodo = (id: string, action: 'done' | 'approve' | 'deny' | 'dismiss' | 'reopen', note?: string | null) =>
+  api.post<Todo>(`/todos/${id}/${action}`, note ? { note } : {}).then(r => r.data);
+export const addTodoDocument = (id: string, fileData: string, filename: string) => api.post<{ id: string; title: string }>(`/todos/${id}/documents`, { fileData, filename }).then(r => r.data);
+export const getTodoDocumentUrl = (id: string, docId: string) => api.get<{ url: string }>(`/todos/${id}/documents/${docId}/url`).then(r => r.data.url);
+export const removeTodoDocument = (id: string, docId: string) => api.delete(`/todos/${id}/documents/${docId}`);
 export const removeTodo = (id: string) => api.delete(`/todos/${id}`);
 // ─── Financed on a bill account (routes/financed.ts) ─────
 /** Something paid off with the bill (a phone on the carrier's installment plan), and where it stands today. */
