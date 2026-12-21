@@ -3418,6 +3418,8 @@ model WalletMovement {
   /// The paired movement in the other wallet, for TO_WALLET / FROM_WALLET.
   pairId        String?
   description   String?
+  /// The owner's note of what it was for ("Cash for the plumber at Unit B"), kept apart from what the bank or the email said.
+  note          String?
   /// 'email' (read from the app's transfer email), 'bank' (a bank line, services/walletBankLines) or 'manual';
   /// "+bank" / "+email" when the other one saw the same move too. sourceRef: the email's Message-ID, or plaid:<transaction id>.
   source        String?

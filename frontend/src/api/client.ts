@@ -2248,6 +2248,8 @@ export interface WalletEntryT {
   id: string; date: string; amount: number; kind: 'RENT' | 'CHECK_DEPOSIT' | WalletMovementType; description: string; bankAccountId?: string | null; bankAccountName?: string | null; source?: string | null; movementId?: string | null;
   /** A rent check: its payment, number, and when and where it was deposited. */
   rentPaymentId?: string | null; checkNumber?: string | null; method?: string | null; deposited?: { date: string; bankAccountName: string | null } | null;
+  /** The owner's note of what it was for (a movement's note; a rent payment's notes). */
+  note?: string | null;
   /** What money in or spending was for (WalletCategoryT ids), and the property spending was for. */
   category?: string | null; categoryLabel?: string | null; propertyId?: string | null; propertyName?: string | null;
   /** The day it counts by (a check's deposit: the day the check came in), and whether it is in the balance — not before the wallet's start. */
@@ -2264,10 +2266,12 @@ export const updateWallet = (id: string, data: { openingBalance?: number; starte
 /** Start fresh from a day: each wallet given counts from it with the balance it had then; what came before stays as history. */
 export const startWalletsFresh = (date: string, wallets: { walletId: string; openingBalance: number }[]) => api.post<WalletsT>('/wallets/start', { date, wallets }).then(r => r.data);
 /** Correct an entry: what it was for, the property, the wording, date or amount. */
-export const updateWalletMovement = (mid: string, data: { category?: string | null; propertyId?: string | null; description?: string | null; date?: string; amount?: number }) =>
+export const updateWalletMovement = (mid: string, data: { category?: string | null; propertyId?: string | null; description?: string | null; note?: string | null; date?: string; amount?: number }) =>
   api.patch<WalletsT>(`/wallets/movements/${mid}`, data).then(r => r.data);
-export const addWalletMovement = (id: string, data: { date: string; amount: number; type: WalletMovementType; bankAccountId?: string | null; toWalletId?: string | null; description?: string | null; category?: string | null; propertyId?: string | null }) =>
+export const addWalletMovement = (id: string, data: { date: string; amount: number; type: WalletMovementType; bankAccountId?: string | null; toWalletId?: string | null; description?: string | null; category?: string | null; propertyId?: string | null; note?: string | null }) =>
   api.post<WalletsT>(`/wallets/${id}/movements`, data).then(r => r.data);
+/** A note on rent received by cash, check or an app (the payment's own notes; its check number is kept). */
+export const noteWalletRent = (rentPaymentId: string, note: string | null) => api.patch<WalletsT>(`/wallets/rent/${rentPaymentId}/note`, { note }).then(r => r.data);
 export const deleteWalletMovement = (mid: string) => api.delete<WalletsT>(`/wallets/movements/${mid}`).then(r => r.data);
 /** Checks taken to the bank: marked deposited into the account on the date (one deposit slip). */
 export const depositChecks = (rentPaymentIds: string[], bankAccountId: string, date: string, movementIds: string[] = []) => api.post<WalletsT>('/wallets/checks/deposit', { rentPaymentIds, movementIds, bankAccountId, date }).then(r => r.data);

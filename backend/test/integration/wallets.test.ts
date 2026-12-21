@@ -157,3 +157,37 @@ test('money in and spending have categories: income makes other income, property
   // A spending category on money in is refused.
   assert.equal((await send('POST', `/wallets/${cash.id}/movements`, { date: today, amount: 5, type: 'OTHER_IN', category: 'HANDYMAN' })).status, 400);
 });
+
+test('a note of what an entry was for: on a movement, edited and cleared; on rent received, its check number kept', { skip }, async () => {
+  const { db } = api;
+  const today = new Date().toISOString().slice(0, 10);
+  let r = await (await send('GET', '/wallets')).json() as any;
+  const cash = r.wallets.find((w: any) => w.kind === 'CASH');
+  // Cash taken out at the ATM, with what it was for.
+  r = await (await send('POST', `/wallets/${cash.id}/movements`, { date: today, amount: 140, type: 'FROM_BANK', bankAccountId: ids.bank, note: '  Cash for the plumber at Unit B  ' })).json();
+  let entry = r.wallets.find((w: any) => w.kind === 'CASH').entries.find((e: any) => e.kind === 'FROM_BANK' && e.amount === 140);
+  assert.equal(entry.note, 'Cash for the plumber at Unit B');
+  r = await (await send('PATCH', `/wallets/movements/${entry.movementId}`, { note: 'Cash for the plumber — Unit B leak' })).json();
+  entry = r.wallets.find((w: any) => w.kind === 'CASH').entries.find((e: any) => e.movementId === entry.movementId);
+  assert.equal(entry.note, 'Cash for the plumber — Unit B leak');
+  // Cleared: no note, nothing else about it changed.
+  r = await (await send('PATCH', `/wallets/movements/${entry.movementId}`, { note: '' })).json();
+  entry = r.wallets.find((w: any) => w.kind === 'CASH').entries.find((e: any) => e.movementId === entry.movementId);
+  assert.deepEqual([entry.note, entry.amount, entry.bankAccountId], [null, 140, ids.bank]);
+  // A rent check (Ref 1042): the note goes on the payment and the check number stays on it.
+  r = await (await send('PATCH', `/wallets/rent/${ids.check1}/note`, { note: 'For this month and the late fee' })).json();
+  assert.equal((await db.rentPayment.findUnique({ where: { id: ids.check1 } }))!.notes, '#1042 — For this month and the late fee');
+  const check = r.wallets.find((w: any) => w.kind === 'CHECK').entries.find((e: any) => e.rentPaymentId === ids.check1 && e.kind === 'RENT');
+  assert.deepEqual([check.checkNumber, check.note], ['1042', '#1042 — For this month and the late fee']);
+  // Cleared: the number alone is left.
+  await send('PATCH', `/wallets/rent/${ids.check1}/note`, { note: null });
+  assert.equal((await db.rentPayment.findUnique({ where: { id: ids.check1 } }))!.notes, '#1042');
+  // Rent on another owner's lease is not found.
+  const other = await db.user.create({ data: { clerkUserId: 'user_other_notes', email: 'other-notes@example.com', fullName: 'Sample Other' } });
+  const op = await db.property.create({ data: { userId: other.id, address: '9 Sample Way', city: 'Riverside', state: 'CA', zip: '92501', type: 'RESIDENTIAL_SINGLE' } });
+  const ou = await db.unit.create({ data: { propertyId: op.id, unitLabel: 'A' } });
+  const ol = await db.lease.create({ data: { unitId: ou.id, rentAmount: 900, status: 'ACTIVE', leaseType: 'MONTH_TO_MONTH', startDate: new Date('2026-01-01') } as any });
+  const theirs = await db.rentPayment.create({ data: { leaseId: ol.id, periodDate: new Date(), amount: 900, paidDate: new Date(), method: 'CASH', notes: 'theirs' } });
+  assert.equal((await send('PATCH', `/wallets/rent/${theirs.id}/note`, { note: 'mine now' })).status, 404);
+  assert.equal((await db.rentPayment.findUnique({ where: { id: theirs.id } }))!.notes, 'theirs');
+});

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import DepositRead from '../components/income/DepositRead';
 import LogRentPaymentModal from '../components/tenant/LogRentPaymentModal';
-import { getWallets, getLeases, addWalletMovement, updateWalletMovement, deleteWalletMovement, getBankAccounts, getProperties, depositChecks, undoCheckDeposit, type WalletsT, type WalletT, type WalletEntryT, type WalletMovementType, type WalletKind } from '../api/client';
+import { getWallets, getLeases, addWalletMovement, updateWalletMovement, noteWalletRent, deleteWalletMovement, getBankAccounts, getProperties, depositChecks, undoCheckDeposit, type WalletsT, type WalletT, type WalletEntryT, type WalletMovementType, type WalletKind } from '../api/client';
 import type { BankAccount, Lease, Property, RentPaymentMethod } from '../types';
 import { fmtMoney } from '../lib/money';
 import { fmtDate, todayISO } from '../lib/date';
@@ -140,6 +140,49 @@ const leaseLabel = (l: Lease) => {
 /** The categories that fit an entry: income kinds for money in, spending kinds for spending. */
 const catsFor = (cats: Cats, kind: string) => (kind === 'OTHER_IN' ? cats.income : kind === 'SPENT' ? cats.spending : []);
 
+/**
+ * The owner's note of what an entry was for — cash taken out for the plumber, a transfer that paid a contractor —
+ * added or changed in place on any entry: a movement keeps its own note, rent received keeps it on the payment.
+ */
+function EntryNote({ e, onChange }: { e: WalletEntryT; onChange: (d: WalletsT) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(e.note ?? '');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  // A rent check's deposit line has no note of its own: the note is on the check received, above it.
+  const target = e.movementId ? 'movement' : e.kind === 'RENT' && e.rentPaymentId ? 'rent' : null;
+  if (!target) return null;
+  // A rent check's number is shown already; the note shows without it.
+  const shown = (e.note ?? '').replace(e.checkNumber ? new RegExp(`^#\\s*${e.checkNumber}\\s*(—\\s*)?`) : /^$/, '').trim();
+  async function save() {
+    setBusy(true); setErr('');
+    try {
+      onChange(target === 'movement' ? await updateWalletMovement(e.movementId!, { note: text.trim() || null }) : await noteWalletRent(e.rentPaymentId!, text.trim() || null));
+      setEditing(false);
+    } catch (x) { setErr(describeApiError(x, 'Not saved.')); }
+    finally { setBusy(false); }
+  }
+  if (!editing) {
+    return (
+      <span className="block">
+        {shown && <span className="text-gray-300 italic">“{shown}”</span>}
+        <button onClick={() => { setText(shown); setEditing(true); }} className={`text-[11px] ${shown ? 'ml-1.5 text-gray-600 hover:text-amber-400' : 'text-gray-600 hover:text-amber-400'}`} title="Note what this was for">
+          {shown ? 'edit note' : '+ note'}
+        </button>
+      </span>
+    );
+  }
+  return (
+    <span className="flex flex-wrap items-center gap-1 mt-1">
+      <input autoFocus value={text} onChange={ev => setText(ev.target.value)} onKeyDown={ev => { if (ev.key === 'Enter') void save(); if (ev.key === 'Escape') setEditing(false); }}
+        placeholder="What it was for" maxLength={480} className="input-dark text-[11px] py-0.5 px-1.5 flex-1 min-w-[160px]" />
+      <button onClick={() => void save()} disabled={busy} className="text-[11px] text-amber-400 hover:text-amber-300">{busy ? 'Saving…' : 'Save'}</button>
+      <button onClick={() => setEditing(false)} disabled={busy} className="text-[11px] text-gray-500 hover:text-white">Cancel</button>
+      {err && <span className="text-[11px] text-red-400">{err}</span>}
+    </span>
+  );
+}
+
 /** What an entry was for: its category (and the property, for spending), changed in place. */
 function CategoryTag({ e, cats, properties, onChange }: { e: WalletEntryT; cats: Cats; properties: Property[]; onChange: (d: WalletsT) => void }) {
   const [editing, setEditing] = useState(false);
@@ -230,7 +273,7 @@ function OtherMoney({ data, properties, onChange }: { data: WalletsT; properties
             <tr key={e.id}>
               <td className="pl-0 text-gray-400 whitespace-nowrap">{fmtDate(e.date, 'MMM d, yyyy')}</td>
               <td className="text-gray-400 text-xs whitespace-nowrap">{e.walletLabel}</td>
-              <td className="text-xs"><CategoryTag e={e} cats={data.categories} properties={properties} onChange={onChange} /><span className="text-gray-300">{e.description}</span></td>
+              <td className="text-xs"><CategoryTag e={e} cats={data.categories} properties={properties} onChange={onChange} /><span className="text-gray-300">{e.description}</span><EntryNote key={`${e.id}:${e.note ?? ''}`} e={e} onChange={onChange} /></td>
               <td className={`text-right tabular-nums ${e.amount < 0 ? 'text-red-300' : 'text-emerald-400'}`}>{e.amount < 0 ? '−' : '+'}{fmtMoney(Math.abs(e.amount))}</td>
             </tr>
           ))}
@@ -243,7 +286,7 @@ function OtherMoney({ data, properties, onChange }: { data: WalletsT; properties
 
 function WalletDetail({ w, view, period, all, banks, properties, cats, onChange, onFresh }: { w: WalletT; view: PeriodView; period: WalletPeriod; all: WalletT[]; banks: BankAccount[]; properties: Property[]; cats: Cats; onChange: (d: WalletsT) => void; onFresh: () => void }) {
   // RENT is not an entry of the wallet's own: it is logged on the tenant as rent paid this way, and shows here from there.
-  const [form, setForm] = useState({ date: todayISO(), amount: '', type: 'TO_BANK' as WalletMovementType | 'RENT', bankAccountId: '', toWalletId: '', description: '', category: '', propertyId: '' });
+  const [form, setForm] = useState({ date: todayISO(), amount: '', type: 'TO_BANK' as WalletMovementType | 'RENT', bankAccountId: '', toWalletId: '', description: '', category: '', propertyId: '', note: '' });
   const [leases, setLeases] = useState<Lease[] | null>(null);
   const [leaseId, setLeaseId] = useState('');
   const [logging, setLogging] = useState<Lease | null>(null);
@@ -272,8 +315,9 @@ function WalletDetail({ w, view, period, all, banks, properties, cats, onChange,
       onChange(await addWalletMovement(w.id, {
         date: form.date, amount, type: form.type, bankAccountId: form.type === 'TO_BANK' || form.type === 'FROM_BANK' ? form.bankAccountId || null : null, toWalletId: form.type === 'TO_WALLET' ? form.toWalletId : null, description: form.description || null,
         category: categorized ? form.category || null : null, propertyId: form.type === 'SPENT' ? form.propertyId || null : null,
+        note: form.note.trim() || null,
       }));
-      setForm(f => ({ ...f, amount: '', description: '' }));
+      setForm(f => ({ ...f, amount: '', description: '', note: '' }));
     } catch (e) { setErr(describeApiError(e, 'Not saved.')); }
   }
 
@@ -321,6 +365,8 @@ function WalletDetail({ w, view, period, all, banks, properties, cats, onChange,
         {form.type !== 'RENT' && <>
           <div><span className={label}>Amount</span><input type="number" step="0.01" className={input} value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} /></div>
           <div><span className={label}>Date</span><input type="date" className={input} value={form.date} onChange={e => setForm({ ...form, date: e.target.value })} /></div>
+          {/* What it was for, in the owner's words: cash for the plumber, the transfer that paid a contractor. */}
+          <div className="col-span-2 md:col-span-3"><span className={label}>Note — what it was for</span><input className={input} value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} maxLength={480} placeholder={form.type === 'FROM_BANK' ? 'e.g. Cash for the plumber at Unit B' : form.type === 'TO_BANK' ? 'e.g. Rent cash from the 15th' : 'Optional'} /></div>
         </>}
         <button className="btn btn-primary text-xs" onClick={() => void add()}>{form.type === 'RENT' ? 'Log rent…' : 'Record'}</button>
       </div>
@@ -350,7 +396,8 @@ function WalletDetail({ w, view, period, all, banks, properties, cats, onChange,
               <td className="pl-0 text-gray-400 whitespace-nowrap">{fmtDate(e.date, 'MMM d, yyyy')}</td>
               <td className="text-gray-300">{e.kind === 'RENT' && e.method === 'MONEY_ORDER' ? 'Money order received' : e.kind === 'RENT' && w.kind === 'CHECK' ? 'Check received' : e.kind === 'OTHER_IN' && w.kind === 'CHECK' ? 'Check received (by hand)' : e.kind === 'FROM_BANK' && w.kind === 'CASH' ? 'Withdrawn from a bank' : e.kind === 'FROM_BANK' ? 'Added from a bank' : TYPE_LABEL[e.kind] ?? e.kind}{e.source && SOURCE_NOTE[e.source] && <span className="block text-xs text-gray-600">{SOURCE_NOTE[e.source]}</span>}</td>
               <td className="text-gray-400 text-xs"><CategoryTag e={e} cats={cats} properties={properties} onChange={onChange} />{(e.kind === 'TO_BANK' || e.kind === 'FROM_BANK' || e.kind === 'CHECK_DEPOSIT') && e.bankAccountName ? `${e.kind === 'CHECK_DEPOSIT' ? `${e.description} → ` : ''}${e.bankAccountName}` : `${e.checkNumber ? `#${e.checkNumber} · ` : ''}${e.description}`}
-                {(e.kind === 'RENT' || e.kind === 'OTHER_IN') && w.kind === 'CHECK' && <span className={`block ${e.deposited ? 'text-gray-600' : 'text-amber-400'}`}>{e.deposited ? `Deposited ${fmtDate(e.deposited.date, 'MMM d')}${e.deposited.bankAccountName ? ` into ${e.deposited.bankAccountName}` : ''}` : 'On hand — not deposited yet'}</span>}</td>
+                {(e.kind === 'RENT' || e.kind === 'OTHER_IN') && w.kind === 'CHECK' && <span className={`block ${e.deposited ? 'text-gray-600' : 'text-amber-400'}`}>{e.deposited ? `Deposited ${fmtDate(e.deposited.date, 'MMM d')}${e.deposited.bankAccountName ? ` into ${e.deposited.bankAccountName}` : ''}` : 'On hand — not deposited yet'}</span>}
+                <EntryNote key={`${e.id}:${e.note ?? ''}`} e={e} onChange={onChange} /></td>
               <td className={`text-right tabular-nums ${e.amount < 0 ? 'text-red-300' : 'text-emerald-400'}`}>{e.amount < 0 ? '−' : '+'}{fmtMoney(Math.abs(e.amount))}</td>
               <td className="text-right tabular-nums text-gray-400 hidden sm:table-cell">{e.balanceAfter == null ? '' : fmtMoney(e.balanceAfter)}</td>
               <td className="text-right">{e.movementId && <button onClick={async () => { if (confirm('Remove this entry?')) onChange(await deleteWalletMovement(e.movementId!)); }} className="text-xs text-gray-600 hover:text-red-400">✕</button>}
