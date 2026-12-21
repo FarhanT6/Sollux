@@ -13,6 +13,7 @@ import { rerollChangedMonths } from '../services/rentPaymentService';
 import { splitFacts } from '../services/paymentSplit';
 import { rentLedgerOf, rentLedgerPdf, rentLedgerFileName } from '../services/rentLedger';
 import { rentLedgerCsv } from '../lib/rentLedger';
+import { quickPlaces, addTenantQuick, QuickLeaseError } from '../services/quickLease';
 
 const router = Router();
 
@@ -120,6 +121,30 @@ router.get('/', async (req, res, next) => {
     });
     res.json(leases);
   } catch (err) { next(err); }
+});
+
+// A tenant added where their payment turned up (Read a bank deposit → + New tenant): the properties and units to pick
+// from, and the people, unit and lease made in one step (services/quickLease.ts).
+router.get('/quick/places', async (req, res, next) => {
+  try { res.json(await quickPlaces(req.dbUserId!)); } catch (err) { next(err); }
+});
+router.post('/quick', async (req, res, next) => {
+  try {
+    const body = z.object({
+      propertyId: z.string(),
+      unitId: z.string().optional().nullable(),
+      unitLabel: z.string().max(80).optional().nullable(),
+      names: z.array(z.string().max(120)).min(1).max(4),
+      rentAmount: z.number().positive().max(1_000_000),
+      rentDueDay: z.number().int().min(1).max(31).optional().nullable(),
+      startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+    }).parse(req.body ?? {});
+    res.status(201).json(await addTenantQuick(req.dbUserId!, body));
+  } catch (err) {
+    if (err instanceof z.ZodError) return res.status(400).json({ error: 'Give the tenant’s name, the unit and the rent a month.' });
+    if (err instanceof QuickLeaseError) return res.status(400).json({ error: err.message });
+    next(err);
+  }
 });
 
 router.get('/:id', async (req, res, next) => {

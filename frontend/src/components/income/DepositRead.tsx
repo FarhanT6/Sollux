@@ -5,6 +5,7 @@ import { fmtMoney } from '../../lib/money';
 import { fmtDate, fmtMoment } from '../../lib/date';
 import { describeApiError } from '../../lib/apiError';
 import LeasePicker from '../ui/LeasePicker';
+import QuickTenantForm, { namesOnCheck } from '../tenant/QuickTenantForm';
 import Overlay from '../ui/Overlay';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -60,6 +61,22 @@ export default function DepositRead({ onClose, onRecorded, prefill }: {
   }
 
   const set = (key: number, patch: Partial<Row>) => setRows(rs => rs.map(r => (r.key === key ? { ...r, ...patch } : r)));
+  // A check from someone not in Sollux yet: a tenant added from its row (+ New tenant), then picked for it.
+  const [adding, setAdding] = useState<number | null>(null);
+  /** The check put on a lease: the month's rent first (up to the rent), the rest utilities. */
+  const putOnLease = (r: Row, l: Lease | undefined) => {
+    const rent = l ? r2(Math.min(r.amount, Number(l.rentAmount))) : 0;
+    set(r.key, { leaseId: l?.id ?? null, include: !!l, month: r.month ?? (draft?.postDate ?? '').slice(0, 7), rent, utilities: r2(r.amount - rent), rentDue: 0, utilitiesOwed: 0, matchedBy: null });
+  };
+  // The property this deposit's matched checks are at, offered first for a new tenant.
+  const usualProperty = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      const p = leases.find(l => l.id === r.leaseId)?.unit?.property?.id;
+      if (p) counts.set(p, (counts.get(p) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  }, [rows, leases]);
   const chosen = rows.filter(r => r.include && r.leaseId);
   const bad = chosen.filter(r => Math.abs(r.rent + r.utilities - r.amount) > 0.01 || !r.month);
   const totals = useMemo(() => ({ rent: r2(chosen.reduce((s, r) => s + r.rent, 0)), utilities: r2(chosen.reduce((s, r) => s + r.utilities, 0)) }), [chosen]);
@@ -133,7 +150,8 @@ export default function DepositRead({ onClose, onRecorded, prefill }: {
 
             <div className="space-y-2">
               {rows.map(r => {
-                const off = Math.abs(r.rent + r.utilities - r.amount) > 0.01;
+                // Only a check put on a tenant has to add up: one with none is left out.
+                const off = !!r.leaseId && Math.abs(r.rent + r.utilities - r.amount) > 0.01;
                 return (
                   <div key={r.key} className="rounded-lg px-3 py-2.5 text-xs" style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.07)' }}>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -145,11 +163,7 @@ export default function DepositRead({ onClose, onRecorded, prefill }: {
                     </div>
                     <div className="mt-2 grid grid-cols-2 sm:grid-cols-[minmax(0,2fr)_auto_auto_auto] gap-2 items-end">
                       <label className="col-span-2 sm:col-span-1"><span className="block text-[11px] text-gray-500 mb-0.5">Tenant</span>
-                        <LeasePicker leases={leases} value={r.leaseId ?? ''} emptyLabel="Not rent — leave it out" onChange={id => {
-                          const l = leases.find(x => x.id === id);
-                          const rent = l ? r2(Math.min(r.amount, Number(l.rentAmount))) : 0;
-                          set(r.key, { leaseId: id || null, include: !!id, month: r.month ?? (draft.postDate ?? '').slice(0, 7), rent, utilities: r2(r.amount - rent), rentDue: 0, utilitiesOwed: 0 });
-                        }} /></label>
+                        <LeasePicker leases={leases} value={r.leaseId ?? ''} emptyLabel="Not rent — leave it out" onChange={id => putOnLease(r, leases.find(x => x.id === id))} /></label>
                       <label><span className="block text-[11px] text-gray-500 mb-0.5">Rent for</span>
                         <input type="month" className="input-dark text-xs w-36" value={r.month ?? ''} onChange={e => set(r.key, { month: e.target.value })} disabled={!r.leaseId} /></label>
                       <label><span className="block text-[11px] text-gray-500 mb-0.5">Rent</span>
@@ -159,6 +173,15 @@ export default function DepositRead({ onClose, onRecorded, prefill }: {
                         <input type="number" step="0.01" className="input-dark text-xs w-28" value={r.utilities} disabled={!r.leaseId}
                           onChange={e => { const utilities = r2(Math.max(0, Math.min(r.amount, Number(e.target.value) || 0))); set(r.key, { utilities, rent: r2(r.amount - utilities) }); }} /></label>
                     </div>
+                    {adding === r.key ? (
+                      <QuickTenantForm payer={r.payer} leases={leases} defaultPropertyId={usualProperty} startMonth={r.month ?? (draft.postDate ?? '').slice(0, 7)}
+                        onCancel={() => setAdding(null)}
+                        onAdded={l => { setLeases(ls => [...ls, l]); putOnLease(r, l); setAdding(null); }} />
+                    ) : (
+                      <button type="button" onClick={() => setAdding(r.key)} className="mt-1.5 text-amber-400 hover:text-amber-300" title="Someone not in Sollux yet: add them as a tenant and put this check on them">
+                        + New tenant{!r.leaseId && r.payer ? ` — ${namesOnCheck(r.payer).join(' & ')}` : ''}
+                      </button>
+                    )}
                     {r.leaseId && (r.rentDue > 0 || r.utilitiesOwed > 0) && (
                       <p className="text-gray-500 mt-1">Owes {fmtMoney(r.rentDue)} rent for {r.month ? fmtDate(`${r.month}-01`, 'MMMM') : 'the month'}{r.utilitiesOwed > 0 ? ` and ${fmtMoney(r.utilitiesOwed)} in open utility invoices (paid oldest first)` : ''}.</p>
                     )}
