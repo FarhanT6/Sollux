@@ -107,3 +107,39 @@ export async function addTenantQuick(userId: string, input: QuickLeaseInput) {
   });
   return lease;
 }
+
+/**
+ * A lease's people as the owner corrects them where a check showed the real names (Read a bank deposit → Edit tenant):
+ * a name spelled wrong, a first name filled out to the whole name, and someone else on the check added to the lease.
+ * The names are what Sollux matches payments by, so the next check from them matches by name.
+ */
+export async function updateLeaseTenants(userId: string, leaseId: string, input: { rename?: { tenantId: string; fullName: string }[]; add?: string[] }) {
+  const lease = await db.lease.findFirst({ where: { id: leaseId, unit: { property: { userId } } }, select: { id: true, leaseTenants: { select: { tenantId: true } } } });
+  if (!lease) throw new QuickLeaseError('Lease not found.');
+  const onLease = new Set(lease.leaseTenants.map(t => t.tenantId));
+  const clean = (n: string) => n.trim().replace(/\s+/g, ' ').slice(0, 120);
+  for (const r of input.rename ?? []) {
+    if (!onLease.has(r.tenantId)) throw new QuickLeaseError('That person is not on this lease.');
+    const name = clean(r.fullName);
+    if (!name) throw new QuickLeaseError('A name cannot be empty.');
+    await db.tenant.updateMany({ where: { id: r.tenantId, userId }, data: { fullName: name } });
+  }
+  for (const raw of (input.add ?? []).slice(0, 3)) {
+    const name = clean(raw);
+    if (!name) continue;
+    const known = await db.tenant.findFirst({
+      where: { userId, fullName: { equals: name, mode: 'insensitive' }, leaseTenants: { none: { lease: { status: { in: ['ACTIVE', 'PENDING'] } } } } },
+      select: { id: true },
+    });
+    const tenantId = known?.id ?? (await db.tenant.create({ data: { userId, fullName: name }, select: { id: true } })).id;
+    if (!onLease.has(tenantId)) { await db.leaseTenant.create({ data: { leaseId, tenantId, isPrimary: onLease.size === 0 } }); onLease.add(tenantId); }
+  }
+  return db.lease.findUnique({
+    where: { id: leaseId },
+    select: {
+      id: true, rentAmount: true, rentDueDay: true, status: true, startDate: true,
+      unit: { select: { id: true, unitLabel: true, property: { select: { id: true, nickname: true, address: true } } } },
+      leaseTenants: { select: { tenant: { select: { id: true, fullName: true } } } },
+    },
+  });
+}

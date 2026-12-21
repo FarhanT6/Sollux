@@ -13,7 +13,7 @@ import { rerollChangedMonths } from '../services/rentPaymentService';
 import { splitFacts } from '../services/paymentSplit';
 import { rentLedgerOf, rentLedgerPdf, rentLedgerFileName } from '../services/rentLedger';
 import { rentLedgerCsv } from '../lib/rentLedger';
-import { quickPlaces, addTenantQuick, QuickLeaseError } from '../services/quickLease';
+import { quickPlaces, addTenantQuick, updateLeaseTenants, QuickLeaseError } from '../services/quickLease';
 
 const router = Router();
 
@@ -142,6 +142,21 @@ router.post('/quick', async (req, res, next) => {
     res.status(201).json(await addTenantQuick(req.dbUserId!, body));
   } catch (err) {
     if (err instanceof z.ZodError) return res.status(400).json({ error: 'Give the tenant’s name, the unit and the rent a month.' });
+    if (err instanceof QuickLeaseError) return res.status(400).json({ error: err.message });
+    next(err);
+  }
+});
+
+// The lease's people corrected where a check showed the real names: renamed, and others on the check added.
+router.post('/:id/tenant-names', async (req, res, next) => {
+  try {
+    const body = z.object({
+      rename: z.array(z.object({ tenantId: z.string(), fullName: z.string().max(120) })).max(6).optional(),
+      add: z.array(z.string().max(120)).max(3).optional(),
+    }).parse(req.body ?? {});
+    res.json(await updateLeaseTenants(req.dbUserId!, req.params.id, body));
+  } catch (err) {
+    if (err instanceof z.ZodError) return res.status(400).json({ error: 'Give each name.' });
     if (err instanceof QuickLeaseError) return res.status(400).json({ error: err.message });
     next(err);
   }

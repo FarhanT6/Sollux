@@ -288,6 +288,9 @@ export const createLease = (data: any) =>
 /** A tenant added where their payment turned up (backend services/quickLease.ts): properties with their units, and the add. */
 export interface QuickPlace { id: string; name: string; units: { id: string; label: string; occupiedBy: string | null }[] }
 export const getQuickPlaces = () => api.get<QuickPlace[]>('/leases/quick/places').then(r => r.data);
+/** A lease's people corrected where a check showed the real names: renamed, others on the check added. */
+export const updateLeaseTenants = (leaseId: string, body: { rename?: { tenantId: string; fullName: string }[]; add?: string[] }) =>
+  api.post<Lease>(`/leases/${leaseId}/tenant-names`, body).then(r => r.data);
 export const addTenantQuick = (body: { propertyId: string; unitId?: string | null; unitLabel?: string | null; names: string[]; rentAmount: number; rentDueDay?: number | null; startDate?: string | null }) =>
   api.post<Lease>('/leases/quick', body).then(r => r.data);
 export const updateLease = (id: string, data: any) =>

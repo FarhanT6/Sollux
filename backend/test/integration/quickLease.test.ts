@@ -75,3 +75,20 @@ test('another owner\'s property is refused', { skip }, async () => {
   assert.equal(r.status, 400);
   assert.equal(await api.db.unit.count({ where: { propertyId: ids.otherProperty } }), 0);
 });
+
+test('a lease\'s people corrected from a check: renamed, someone added, another lease\'s person refused', { skip }, async () => {
+  const lease = await api.db.lease.findFirstOrThrow({ where: { unitId: ids.s1 }, include: { leaseTenants: true } });
+  const tenantId = lease.leaseTenants[0].tenantId;
+  const r = await post(`/leases/${lease.id}/tenant-names`, { rename: [{ tenantId, fullName: '  Jordan  T Rivera ' }], add: ['Dana Rivera'] });
+  assert.equal(r.status, 200);
+  const l = await r.json() as any;
+  assert.deepEqual(l.leaseTenants.map((x: any) => x.tenant.fullName).sort(), ['Dana Rivera', 'Jordan T Rivera']);
+  // Matched by the whole name now.
+  const { matchLease } = await import('../../src/services/transactionMatchService');
+  const m = await matchLease('Jordan T Rivera', ids.user);
+  assert.deepEqual([m?.leaseId, m?.exact, m?.weak], [lease.id, true, undefined]);
+  // Someone not on this lease cannot be renamed through it; an empty name is refused.
+  const other = await api.db.tenant.create({ data: { userId: ids.user, fullName: 'Not On It' } });
+  assert.equal((await post(`/leases/${lease.id}/tenant-names`, { rename: [{ tenantId: other.id, fullName: 'X' }] })).status, 400);
+  assert.equal((await post(`/leases/${lease.id}/tenant-names`, { rename: [{ tenantId, fullName: '   ' }] })).status, 400);
+});
