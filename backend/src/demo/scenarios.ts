@@ -719,6 +719,22 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'Money → Income → Incoming payments → Bounced checks; Rent → Orchard Lane Front’s row → payment history; its Ledger; Overview → Needs you');
   }
 
+  // ── 18c. Bills named by the month billed; two billed in one month ─────────────────────────────
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.storefront.id, providerName: 'Ridgeline Propane (demo)', providerSlug: 'gmail-fallback', category: 'GAS', accountNumber: '55-120934', billingCadence: 'MONTHLY' } });
+    c.bump('utilityAccounts');
+    const last = firstOf(addMonths(TODAY, -1)), before = firstOf(addMonths(TODAY, -2)), three = firstOf(addMonths(TODAY, -3));
+    const bills: [Date, number][] = [[addDays(three, 13), 64.1], [addDays(before, 13), 71.35], [addDays(last, 3), 88.2], [addDays(last, 28), 92.75]];
+    for (const [on, amount] of bills) {
+      await db.statement.create({ data: { utilityAccountId: a.id, statementDate: on, dueDate: addDays(on, 21), billingPeriodEnd: addDays(on, -5), amountDue: amount } });
+      c.bump('statements');
+    }
+    const name = (d: Date) => d.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' });
+    scn('bill-months', 'Bills named by the month they were billed',
+      `Ridgeline Propane's bills are named and placed by the month billed, not the month due (one out the 14th and due early the next month is that month's). ${name(last)} has two — the 4th and the 29th — and ${name(before)} has its own, so the one out the 29th is named and placed as next month's; had ${name(before)} had none, the one out the 4th would have been its. Costs charge each bill in that month too. Two that cannot be told apart (the months on both sides have bills) both stay, the later reads "(2nd)", and Needs you lists the month.`,
+      `Bills → ${P.storefront.nickname} → Ridgeline Propane; the account's statements; Money → Costs`);
+  }
+
   // ── 19. Wallets: moves seen in the bank and the app's email are one entry ──────────────────────
   {
     const venmo = await db.wallet.findFirst({ where: { userId, kind: 'VENMO' } });

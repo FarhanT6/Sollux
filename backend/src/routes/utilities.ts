@@ -17,6 +17,7 @@ import { settleAutopay, reviewAutopay } from '../services/autopay';
 import { syncRunStatus, CUT_OFF_MS } from '../lib/syncRun';
 import { laddersFor } from '../services/fetchLadder';
 import { latestOutcomes } from '../services/fetchOutcomes';
+import { billMonthsFor, withBillMonth } from '../services/billMonths';
 
 const router = Router();
 router.use(attachDbUser);
@@ -428,7 +429,10 @@ router.get('/:id', async (req, res, next) => {
       account.statements.filter(s => !s.isDownPayment).map(s => ({ id: s.id, utilityAccountId: s.utilityAccountId, statementDate: s.statementDate, billingPeriodEnd: s.billingPeriodEnd, amountDue: s.amountDue, pastDueCarried: s.pastDueCarried, penaltiesFees: s.penaltiesFees, paymentPlanAmount: s.paymentPlanAmount })),
       account.payments.map(p => ({ id: p.id, utilityAccountId: p.utilityAccountId, paymentDate: p.paymentDate, amount: p.amount, feeAmount: p.feeAmount, status: p.status, statementId: p.statementId, lateFeeAdded: p.lateFeeAdded, feesAddedJson: p.feesAddedJson })),
     );
-    const payments = rest.payments.map(p => ({ ...p, breakdown: breakdowns.get(p.id) ?? null }));
+    // Each bill's month (the month billed, two in one month told apart), on the bills and on the bill each payment was for.
+    const { of: monthOf } = await billMonthsFor([account.id]);
+    const payments = rest.payments.map(p => ({ ...p, breakdown: breakdowns.get(p.id) ?? null, ...((p as any).statement ? { statement: withBillMonth((p as any).statement, monthOf) } : {}) }));
+    (rest as any).statements = rest.statements.map(s => withBillMonth(s, monthOf));
     // The provider's website: the address the owner saved or a bill printed,
     // else the provider directory's.
     // When the schedule fetches next: the day its bills usually come out (services/nextFetch.ts).

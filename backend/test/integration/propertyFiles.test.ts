@@ -63,7 +63,7 @@ test("every file of the property, in its drawer; personal bills and other proper
   assert.match(tax.detail, /\$1,734\.56 · from the county's tax bill PDF/);
   assert.ok(!files.some(f => f.title === 'Property tax bill 2024-25'), 'a year with no bill is not a file');
 
-  const bill = byTitle('Sample Power bill · Nov 2026');
+  const bill = byTitle('Sample Power bill · Oct 2026'); // billed Oct 20 (due Nov 10): named by the month billed
   assert.deepEqual([bill.kind, bill.category, bill.group, bill.detail], ['statement', 'UTILITY', 'Sample Power ···4321', '$123.45 · due Nov 10, 2026']);
   assert.equal(files.filter(f => f.kind === 'statement' && f.group === 'Sample Power ···4321').length, 1, 'a bill known from its email has no file');
   assert.equal(byTitle(/^Sample Mutual bill/).category, 'INSURANCE');

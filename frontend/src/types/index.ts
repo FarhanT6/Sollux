@@ -1056,6 +1056,9 @@ export type BillingCadence =
 export interface Statement {
   id: string;
   utilityAccountId: string;
+  /** YYYY-MM it is named and placed under (backend lib/billMonths.ts), where the server sent it. */
+  billMonth?: string | null;
+  billNth?: number | null;
   statementDate: string;
   // A deposit taken at the start of a term rather than a period's charge —
   // on file, but excluded from monthly totals and averages.

@@ -8,6 +8,8 @@
 import { db } from '../config/db';
 import { syncFailureKind } from '../lib/syncFailure';
 import { laddersFor } from './fetchLadder';
+import { billMonthsFor } from './billMonths';
+import { billMonthName } from '../lib/billMonths';
 
 const DAY = 86_400_000;
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -15,7 +17,7 @@ const asNum = (v: unknown): number | null => (v == null || v === '' || !Number.i
 const last4 = (n: string | null | undefined) => { const d = String(n ?? '').replace(/\D/g, '').slice(-4); return d ? ` ··${d}` : ''; };
 
 export interface NeedsYouItem { title: string; detail?: string; to: string }
-export interface NeedsYouSection { key: 'logins' | 'review' | 'conflicts' | 'loan-payments' | 'transfers' | 'deposits' | 'bounced' | 'figures' | 'blocked' | 'fetching' | 'codes' | 'todos'; title: string; hint: string; count: number; items: NeedsYouItem[] }
+export interface NeedsYouSection { key: 'logins' | 'review' | 'conflicts' | 'loan-payments' | 'transfers' | 'deposits' | 'bounced' | 'bill-months' | 'figures' | 'blocked' | 'fetching' | 'codes' | 'todos'; title: string; hint: string; count: number; items: NeedsYouItem[] }
 
 export async function needsYou(userId: string): Promise<{ total: number; sections: NeedsYouSection[] }> {
   const sections: NeedsYouSection[] = [];
@@ -115,6 +117,17 @@ export async function needsYou(userId: string): Promise<{ total: number; section
       const read = r2(Number(s.amountDue) - Number(s.carriedFee ?? 0) + Number(s.pastDueCarried ?? 0));
       return { title: `${s.utilityAccount.providerName}${last4(s.utilityAccount.accountNumber)} · ${s.statementDate.toISOString().slice(0, 10)}`, detail: `Read $${read.toFixed(2)} · printed $${Number(raw.statedTotalDue).toFixed(2)}`, to: accountLink(s.utilityAccount) };
     }),
+  });
+
+  // Two bills billed in one month that could not be told apart (the months on both sides have bills of their own):
+  // both are named for that month (lib/billMonths.ts) — a bill read twice, or one cycle shorter than a month.
+  const live = await db.utilityAccount.findMany({ where: { property: { userId }, isActive: true }, select: { id: true, propertyId: true, providerName: true, accountNumber: true } });
+  const { doubled } = await billMonthsFor(live.map(a => a.id));
+  const recentFrom = new Date(Date.now() - 180 * DAY).toISOString().slice(0, 7);
+  const twice = live.flatMap(a => (doubled.get(a.id) ?? []).filter(m => m >= recentFrom).map(m => ({ a, m })));
+  if (twice.length) sections.push({
+    key: 'bill-months', title: 'Two bills in one month', hint: 'Two bills were billed in the same month and the months around it have bills of their own, so both are named for it. If one is a copy or read wrong, delete or fix it on the account.', count: twice.length,
+    items: twice.slice(0, 8).map(({ a, m }) => ({ title: `${a.providerName}${last4(a.accountNumber)} · ${billMonthName(m)}`, detail: 'Two bills named for this month', to: accountLink(a) })),
   });
 
   if (blocked.length) sections.push({

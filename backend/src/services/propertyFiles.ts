@@ -1,6 +1,8 @@
 import { db } from '../config/db';
 import { getSignedDocumentUrl } from './s3Service';
 import { repairStoredFile } from './repairUploads';
+import { billMonthsFor } from './billMonths';
+import { billMonthName } from '../lib/billMonths';
 import {
   accountCategory, billMonth, dayName, dayOf, documentCategory, fileRef, isLink, monthName, parseRef, sortFiles,
   type FileCategory, type PropertyFile,
@@ -103,11 +105,13 @@ export async function listPropertyFiles(userId: string, propertyId: string): Pro
       });
     });
   }
+  // Each bill's month: the month billed, two in one month told apart (services/billMonths.ts).
+  const { of: monthOf } = await billMonthsFor([...new Set(statements.map(s => s.utilityAccountId))]);
   for (const s of statements) {
     const name = accountName.get(s.utilityAccountId) ?? 'Bill';
     out.push({
       ref: fileRef('statement', s.id), kind: 'statement', category: accountCat.get(s.utilityAccountId) ?? 'UTILITY',
-      title: `${company.get(s.utilityAccountId) ?? 'Bill'} bill · ${billMonth(s)}`, detail: join(money(s.amountDue), s.dueDate && `due ${dayName(s.dueDate)}`),
+      title: `${company.get(s.utilityAccountId) ?? 'Bill'} bill · ${monthOf.get(s.id)?.month ? billMonthName(monthOf.get(s.id)!.month, monthOf.get(s.id)!.nth) : billMonth(s)}`, detail: join(money(s.amountDue), s.dueDate && `due ${dayName(s.dueDate)}`),
       date: dayOf(s.statementDate), group: name, tab: 'Bills', uploaded: false,
     });
   }
