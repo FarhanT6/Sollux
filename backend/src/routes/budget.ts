@@ -4,6 +4,7 @@ import { rentDueState, homeToday } from '../lib/rentDueState';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
 import { Decimal } from '@prisma/client/runtime/library';
+import { isEvictionType } from '../lib/eviction';
 
 const router = Router();
 router.use(attachDbUser);
@@ -40,6 +41,11 @@ router.get('/monthly', async (req, res, next) => {
       },
     });
 
+    // An eviction under way on a lease (services/evictions.ts): its status shows on the rent row.
+    const evicting = new Map<string, string>();
+    for (const m of await db.legalMatter.findMany({ where: { userId, leaseId: { in: activeLeases.map(l => l.id) }, status: { notIn: ['CLOSED', 'DISMISSED', 'SETTLED'] } }, select: { leaseId: true, matterType: true, status: true } })) {
+      if (m.leaseId && isEvictionType(m.matterType)) evicting.set(m.leaseId, m.status);
+    }
     const today = homeToday();
     const rentRows = activeLeases.map(lease => {
       const expected  = monthRentDue(lease, new Date(Date.UTC(year, month - 1, 1)));
@@ -63,6 +69,7 @@ router.get('/monthly', async (req, res, next) => {
       const tenantId  = lease.leaseTenants[0]?.tenant.id ?? null;
       return {
         leaseId: lease.id,
+        eviction: evicting.get(lease.id) ?? null,
         tenant,
         tenantId,
         unit: lease.unit.unitLabel,

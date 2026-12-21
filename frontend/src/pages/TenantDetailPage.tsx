@@ -15,6 +15,7 @@ import { DOCUMENT_CATEGORY_LABELS } from '../types';
 import { fmtDate } from '../lib/date';
 import RentPaymentTable from '../components/tenant/RentPaymentTable';
 import UtilityReimbursementPanel from '../components/tenant/UtilityReimbursementPanel';
+import EvictionPanel from '../components/tenant/EvictionPanel';
 import LeaseSummary from '../components/tenant/LeaseSummary';
 import { usePhone, Screen, Section, Row, Sheet, Field, BarButton, Icon } from '../ios';
 import { openUrl } from '../lib/native';
@@ -366,6 +367,7 @@ function LeaseCard({ lease, maintenance, onChanged, inPanel }: {
         <LeaseSummary details={lease.termsJson} />
         <LeaseDocuments leaseId={lease.id} legacyUrl={lease.documentUrl} onLegacyRemoved={onChanged} />
         <UtilityReimbursementPanel leaseId={lease.id} />
+        <EvictionPanel leaseId={lease.id} collapsible compact />
       </div>
 
       {(lease.rentPayments?.length ?? 0) > 0 && (
@@ -485,6 +487,9 @@ function LeaseCard({ lease, maintenance, onChanged, inPanel }: {
 
       {/* Utility reimbursement — only for leases where the tenant repays a share */}
       <UtilityReimbursementPanel leaseId={lease.id} />
+
+      {/* An eviction: its steps, dates and papers; the lockout ends the lease */}
+      <EvictionPanel leaseId={lease.id} collapsible />
 
       {/* Payment history */}
       {lease.rentPayments && lease.rentPayments.length > 0 && (

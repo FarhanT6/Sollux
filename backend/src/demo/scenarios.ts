@@ -1087,6 +1087,9 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
   scn('three-day-notice', 'A 3-day notice in the owner’s own form',
     'Seaview C’s notice from last month as the PDF and the Word file in the owner’s form — Times New Roman, the form’s margins, one line per month owed on its due day — and + New notice (or 3-day notice… on a late tenant’s rent row) fills one in from the lease with a live preview of the PDF.',
     'Tenants & rent → 3-day notices');
+  scn('eviction', 'An eviction followed step by step',
+    'Seaview C did not cure the 3-day notice: the eviction is a case on Legal with each step on its date — the notice served, the unlawful detainer filed (court and case number), the summons served, the answer filed, the trial set 12 days out — with the next step marked, its costs (filing fee, process server, attorney) and papers kept by step. The rent row carries an Eviction badge; Eviction… opens the steps, Done… records one, and saving the lockout marks the tenant evicted and ends the lease (Clear puts it back); Ended another way… for paid and stayed, moved out, settled or dismissed. A case entered on Legal reads into the same steps by its events.',
+    'Tenants & rent → Rent → Seaview C → Eviction…; the tenant’s page (Eviction); the property’s Legal tab; Timeline');
   scn('everyday', 'Everyday situations across the portfolio',
     'Net-metering true-up (home SDG&E), escrowed home insurance and Seaview property tax, a premium-financed policy, a payment arrangement, a tenant falling behind with a 3-day notice and an eviction case, Section 8, a commercial NNN tenant, a pending lease, a vacant house in turnover, a property-tax default, insurance claims, code citations, repairs with messages, a project abroad, tax forms.',
     'Throughout');

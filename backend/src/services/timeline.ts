@@ -62,7 +62,7 @@ export async function timelineItems(userId: string, f: TimelineFilter): Promise<
       ...(f.leaseId ? { id: f.leaseId } : tenantLeaseIds ? { id: { in: tenantLeaseIds } } : {}),
     },
     select: {
-      id: true, startDate: true, endDate: true, status: true, rentAmount: true, rentDueDay: true, lateFeeGraceDays: true,
+      id: true, startDate: true, endDate: true, status: true, endReason: true, rentAmount: true, rentDueDay: true, lateFeeGraceDays: true,
       unit: { select: { unitLabel: true, property: { select: { id: true, nickname: true, address: true } } } },
       leaseTenants: { select: { tenantId: true, tenant: { select: { fullName: true } } } },
     },
@@ -259,7 +259,7 @@ export async function timelineItems(userId: string, f: TimelineFilter): Promise<
       const end = l.endDate ? dayIso(l.endDate) : null;
       if (end && end >= from && end <= to && end <= today && (l.status === 'ENDED' || l.status === 'TERMINATED')) items.push({
         id: `lease-end:${l.id}`, source: 'LEASE', groups: ['lease'], at: atDay(end), hasTime: false,
-        title: l.status === 'TERMINATED' ? 'Lease terminated' : 'Lease ended', detail: null, amount: null, ...base(l.id), who: null, kind: null, link: `/tenants/ledger/${l.id}`,
+        title: l.endReason === 'EVICTED' ? 'Evicted — possession back' : l.endReason === 'MOVED_OUT' ? 'Moved out during the eviction' : l.status === 'TERMINATED' ? 'Lease terminated' : 'Lease ended', detail: null, amount: null, ...base(l.id), who: null, kind: null, link: `/tenants/ledger/${l.id}`,
       });
     }
     for (const c of changes) items.push({

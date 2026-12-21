@@ -17,6 +17,9 @@ import RentRemindersPanel from '../components/tenant/RentRemindersPanel';
 import LogRentPaymentModal from '../components/tenant/LogRentPaymentModal';
 import ArrearsAsOfDialog from '../components/tenant/ArrearsAsOfDialog';
 import PartMonthDialog from '../components/tenant/PartMonthDialog';
+import EvictionPanel from '../components/tenant/EvictionPanel';
+import Overlay from '../components/ui/Overlay';
+import { LEGAL_STATUS_LABELS } from '../types';
 import { useDataRefresh } from '../lib/dataChanged';
 
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -215,6 +218,8 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
   const [logMonth, setLogMonth] = useState<string | null>(null);
   // The back-rent figure being set from its row (the Arrears cell).
   const [arrearsFor, setArrearsFor] = useState<import('../types').BudgetRentRow | null>(null);
+  // The eviction being followed (held here: saving the lockout ends the lease and its row leaves the table).
+  const [evictionFor, setEvictionFor] = useState<import('../types').BudgetRentRow | null>(null);
   // Clicking a name opens that lease's payment history under the row.
   const [openLease, setOpenLease] = useState<string | null>(null);
   const [history, setHistory] = useState<Record<string, RentPayment[] | 'loading'>>({});
@@ -283,6 +288,11 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
           <button onClick={() => toggleHistory(row.leaseId)} className="hover:text-amber-400 text-left" title="Payment history">
             {row.tenant} <span className="text-gray-600 text-xs">{openLease === row.leaseId ? '▴' : '▾'}</span>
           </button>
+          {row.eviction && (
+            <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded-full bg-red-900/50 text-red-300 whitespace-nowrap" title="An eviction is under way — open the row, then Eviction…">
+              Eviction · {LEGAL_STATUS_LABELS[row.eviction] ?? row.eviction}
+            </span>
+          )}
         </td>
         <td className="py-2 text-gray-400">{prefs.group ? row.unit : `${row.unit} · ${row.property}`}</td>
         <td className="py-2 text-right text-gray-300">{fmt(row.expected)}</td>
@@ -302,7 +312,7 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
       {openLease === row.leaseId && (
         <tr className="border-b border-white/5">
           <td colSpan={8} className="py-3 px-3" style={{ background: 'rgba(255,255,255,0.03)' }}>
-            <PaymentHistory row={row} payments={history[row.leaseId]} onLog={m => { setLogMonth(m ?? null); setLogRent(row); }}
+            <PaymentHistory row={row} payments={history[row.leaseId]} onLog={m => { setLogMonth(m ?? null); setLogRent(row); }} onEviction={() => setEvictionFor(row)}
               onEdited={() => {
                 getRentPayments({ leaseId: row.leaseId }).then(p => setHistory(h => ({ ...h, [row.leaseId]: p }))).catch(() => {});
                 onChanged();
@@ -402,6 +412,17 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
           onClose={() => { setLogRent(null); setLogMonth(null); }}
           onSaved={() => { setLogRent(null); setLogMonth(null); onChanged(); }}
         />
+      )}
+      {evictionFor && (
+        <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={() => setEvictionFor(null)}>
+          <div className="card p-4 w-full max-w-2xl max-h-[88vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-3">
+              <p className="text-sm font-semibold text-white">Eviction · {evictionFor.tenant} · {evictionFor.unit}</p>
+              <button onClick={() => setEvictionFor(null)} className="text-gray-500 hover:text-gray-300 text-sm" aria-label="Close">✕</button>
+            </div>
+            <EvictionPanel leaseId={evictionFor.leaseId} />
+          </div>
+        </Overlay>
       )}
       {arrearsFor && <ArrearsAsOfDialog leaseId={arrearsFor.leaseId} tenant={arrearsFor.tenant} onClose={() => setArrearsFor(null)} onSaved={onChanged} />}
     </div>
@@ -602,7 +623,9 @@ function ScoreBar({ score }: { score: number }) {
 
 // ─── Payment history under a rent row ─────────────────────
 
-function PaymentHistory({ row, payments, onLog, onEdited }: {
+function PaymentHistory({ row, payments, onLog, onEdited, onEviction }: {
+  /** Open the eviction (the table holds the dialog: a lockout ends the lease and its row leaves the table). */
+  onEviction: () => void;
   row: import('../types').BudgetRentRow;
   payments: RentPayment[] | 'loading' | undefined;
   /** Log a payment: for the month given (a back-rent month), else the one the table shows. */
@@ -632,6 +655,9 @@ function PaymentHistory({ row, payments, onLog, onEdited }: {
           {settingPartMonth && <PartMonthDialog leaseId={row.leaseId} tenant={row.tenant} onClose={() => setSettingPartMonth(false)} onSaved={onEdited} />}
           {(row.arrearsBalance > 0 || row.state === 'late') && (
             <Link to={`/tenants?tab=notices&lease=${row.leaseId}`} className="text-xs text-gray-400 hover:text-amber-400" title="A 3-day notice to pay rent or quit, filled in from this lease">3-day notice…</Link>
+          )}
+          {(row.eviction || row.arrearsBalance > 0 || row.state === 'late') && (
+            <button onClick={onEviction} className={`text-xs ${row.eviction ? 'text-red-300 hover:text-red-200' : 'text-gray-400 hover:text-amber-400'}`} title="Start or follow an eviction: each step's date, the court and case number, its papers">Eviction…</button>
           )}
           <Link to={`/tenants/ledger/${row.leaseId}`} className="text-xs text-gray-400 hover:text-amber-400" title="Every charge and payment with the balance after each, to print or send">Ledger</Link>
           <Link to={`/timeline?lease=${row.leaseId}`} className="text-xs text-gray-400 hover:text-amber-400" title="What happened with this tenant: calls, texts, notices, repairs, payments">Timeline</Link>

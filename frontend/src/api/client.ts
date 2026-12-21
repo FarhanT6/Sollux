@@ -1111,6 +1111,27 @@ export const updateLegalFee = (matterId: string, feeId: string, data: Partial<Le
 export const deleteLegalFee = (matterId: string, feeId: string) =>
   api.delete(`/legal/${matterId}/fees/${feeId}`);
 // Documents
+/** An eviction followed from the tenant (backend services/evictions.ts): the case on Legal, its steps, papers and end. */
+export interface EvictionStepView { key: string; label: string; hint: string; date: string | null; done: boolean; scheduled: boolean; notes: string | null; outcome: string | null }
+export interface EvictionView {
+  lease: { id: string; status: string; endDate: string | null; endReason: string | null; backRent: number; tenants: string[]; place: string; propertyId: string };
+  notices: { id: string; date: string; totalDue: number }[];
+  matter: null | {
+    id: string; title: string; status: string; court: string | null; caseNumber: string | null; attorney: string | null; attorneyFirm: string | null;
+    filedDate: string | null; nextHearingDate: string | null; closedDate: string | null; outcome: string | null;
+    claimAmount: number | null; judgmentAmount: number | null; amountCollected: number | null;
+  };
+  progress: null | { steps: EvictionStepView[]; lastDone: string | null; next: string | null; evicted: boolean };
+  documents: { id: string; title: string; category: string; step: string | null; at: string }[];
+  costs: null | { total: number; paid: number };
+}
+export const getEviction = (leaseId: string) => api.get<EvictionView>(`/evictions/lease/${leaseId}`).then(r => r.data);
+export const startEviction = (leaseId: string) => api.post<EvictionView>(`/evictions/lease/${leaseId}/start`, {}).then(r => r.data);
+export const setEvictionStep = (matterId: string, step: string, body: { date: string; notes?: string | null; outcome?: string | null; done?: boolean; clear?: boolean; amount?: number | null; court?: string | null; caseNumber?: string | null }) =>
+  api.post(`/evictions/${matterId}/steps/${step}`, body).then(r => r.data);
+export const closeEviction = (matterId: string, how: 'PAID_STAYED' | 'MOVED_OUT' | 'SETTLED' | 'DISMISSED', date: string, notes?: string | null) =>
+  api.post(`/evictions/${matterId}/close`, { how, date, notes: notes ?? null }).then(r => r.data);
+export const reopenEviction = (matterId: string) => api.post(`/evictions/${matterId}/reopen`, {}).then(r => r.data);
 export const getLegalDocuments = (matterId: string) =>
   api.get<Document[]>(`/legal/${matterId}/documents`).then(r => r.data);
 export const addLegalDocument = (matterId: string, data: { fileData: string; filename?: string; category: string; title?: string; notes?: string }) =>
