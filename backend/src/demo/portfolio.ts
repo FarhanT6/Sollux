@@ -767,12 +767,17 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
 
   // ── Legal, code compliance, repairs ───────────────────────────────────────────────────────────
   const ud = await db.legalMatter.create({ data: {
-    userId, propertyId: seaview.id, leaseId: seaC.id, title: `Unlawful detainer — Seaview unit C`, matterType: 'EVICTION', status: 'FILED', priority: 'HIGH',
+    userId, propertyId: seaview.id, leaseId: seaC.id, title: `Unlawful detainer — Seaview unit C`, matterType: 'Eviction', status: 'AWAITING_HEARING', priority: 'HIGH',
     filedDate: addDays(TODAY, -19), attorney: 'Lena Fairbanks', attorneyFirm: 'Fairbanks Tenancy Law', attorneyPhone: phone(), court: 'Superior Court — North County', caseNumber: `${String(y).slice(2)}UD0${digits(4)}`,
     opposingParty: seaC.tenants.map(t => t.fullName).join(', '), claimAmount: seaC.arrears, nextHearingDate: addDays(TODAY, 12), description: 'Rent unpaid in part for five months; 3-day notice served, not cured.',
   } });
-  for (const [at, eventType, title, done] of [[-34, 'NOTICE', '3-day notice to pay or quit served', true], [-19, 'FILING', 'Complaint filed', true], [-14, 'SERVICE', 'Summons served', true], [12, 'HEARING', 'Trial', false]] as const) {
-    await db.legalEvent.create({ data: { legalMatterId: ud.id, date: addDays(TODAY, at), eventType, title, isCompleted: done } });
+  // Each event is an eviction step (lib/eviction.ts): the case followed from the tenant's row and page.
+  for (const [at, eventType, step, title, done] of [
+    [-34, 'NOTICE', 'NOTICE', '3-day notice to pay or quit served', true], [-30, 'NOTICE', 'NOTICE_EXPIRED', 'Notice ran out, not cured', true],
+    [-19, 'FILING', 'FILED', 'Unlawful detainer filed', true], [-14, 'SERVICE', 'SERVED', 'Summons and complaint served', true],
+    [-6, 'MOTION', 'ANSWER', 'Tenant answered — trial set', true], [12, 'HEARING', 'HEARING', 'Trial', false],
+  ] as const) {
+    await db.legalEvent.create({ data: { legalMatterId: ud.id, date: addDays(TODAY, at), eventType, step, title, isCompleted: done } });
   }
   await db.legalFee.createMany({ data: [
     { legalMatterId: ud.id, date: addDays(TODAY, -19), category: 'FILING', amount: 385, description: 'Court filing fee', isPaid: true, paidDate: addDays(TODAY, -19) },

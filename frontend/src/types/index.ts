@@ -1372,6 +1372,8 @@ export interface OtherIncome {
 
 export interface BudgetRentRow {
   leaseId: string;
+  /** The status of an eviction under way on the lease (a legal matter's status), or null. */
+  eviction?: string | null;
   tenant: string;
   tenantId: string | null;
   unit: string;

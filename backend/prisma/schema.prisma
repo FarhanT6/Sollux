@@ -844,6 +844,8 @@ model Lease {
   securityDeposit        Decimal?    @db.Decimal(10, 2)
   leaseType              LeaseType   @default(MONTH_TO_MONTH)
   status                 LeaseStatus @default(ACTIVE)
+  /// Why it ended: EVICTED (possession back through an eviction), MOVED_OUT (left during one), or null.
+  endReason              String?
   documentUrl            String?
   notes                  String?
   arrearsBalance         Decimal     @default(0) @db.Decimal(10, 2)
@@ -2085,6 +2087,9 @@ model LegalEvent {
   legalMatter   LegalMatter @relation(fields: [legalMatterId], references: [id], onDelete: Cascade)
   date          DateTime
   eventType     String // FILING | SERVICE | HEARING | MOTION | JUDGMENT | APPEAL | SETTLEMENT | LOCKOUT | NOTICE | CORRESPONDENCE | OTHER
+  /// On an eviction, the step this is (lib/eviction.ts EVICTION_STEPS: NOTICE, NOTICE_EXPIRED, FILED, SERVED, ANSWER,
+  /// HEARING, JUDGMENT, WRIT, LOCKOUT, COLLECTED); one event per step.
+  step          String?
   title         String
   notes         String?
   outcome       String?
