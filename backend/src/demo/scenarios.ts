@@ -670,7 +670,7 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       name: 'DEPOSIT ID NUMBER 100245', source: 'bank', channel: 'DEPOSIT', status: 'DEPOSIT',
     } });
     scn('deposit', 'A bank deposit of several checks matches no one’s rent',
-      'The feed shows one $3,120.00 DEPOSIT; this month’s rent from the Sandpiper and Palo Verde unit 3 tenants isn’t logged. Incoming payments → Check deposits keeps it and works out which tenants’ payments add up to it — one set of tenants who pay by check, each paying what they owe and no other set fitting, is logged on its own with Undo; one it is less sure of is offered with Record these — and Read the checks… opens Read a bank deposit for it, where the deposit details (Documents) split it into the two checks, rent first and the rest utilities.',
+      'The feed shows one $3,120.00 DEPOSIT; this month’s rent from the Sandpiper and Palo Verde unit 3 tenants isn’t logged. Incoming payments → Check deposits keeps it and works out which tenants’ payments add up to it — one set of tenants who pay by check, each paying what they owe and no other set fitting, is logged on its own with Undo; one it is less sure of is offered with Record these — and Read the checks… opens Read a bank deposit for it, where the deposit details (Documents) split it into the two checks, rent first and the rest utilities; a check from someone not in Sollux yet has + New tenant on its row (the name from the check, the property, a space with no tenant or a new one, the rent most there pay).',
       'Money → Income → Incoming payments → Check deposits; Documents');
   }
 

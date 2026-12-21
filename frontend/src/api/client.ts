@@ -285,6 +285,11 @@ export const getLease = (id: string) =>
   api.get<Lease>(`/leases/${id}`).then(r => r.data);
 export const createLease = (data: any) =>
   api.post<Lease>('/leases', data).then(r => r.data);
+/** A tenant added where their payment turned up (backend services/quickLease.ts): properties with their units, and the add. */
+export interface QuickPlace { id: string; name: string; units: { id: string; label: string; occupiedBy: string | null }[] }
+export const getQuickPlaces = () => api.get<QuickPlace[]>('/leases/quick/places').then(r => r.data);
+export const addTenantQuick = (body: { propertyId: string; unitId?: string | null; unitLabel?: string | null; names: string[]; rentAmount: number; rentDueDay?: number | null; startDate?: string | null }) =>
+  api.post<Lease>('/leases/quick', body).then(r => r.data);
 export const updateLease = (id: string, data: any) =>
   api.patch<Lease>(`/leases/${id}`, data).then(r => r.data);
 export const deleteLease = (id: string) =>
