@@ -7,7 +7,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
-import { walletReport, addMovement, updateMovement, deleteMovement, depositChecks, undoCheckDeposit, startFresh, MOVEMENT_TYPES } from '../services/wallets';
+import { walletReport, addMovement, updateMovement, deleteMovement, depositChecks, undoCheckDeposit, startFresh, noteRentPayment, MOVEMENT_TYPES } from '../services/wallets';
 
 const router = Router();
 router.use(attachDbUser);
@@ -41,7 +41,7 @@ router.post('/:id/movements', async (req, res, next) => {
     const d = z.object({
       date: day, amount: z.number().refine(n => n !== 0), type: z.enum(MOVEMENT_TYPES),
       bankAccountId: z.string().nullable().optional(), toWalletId: z.string().nullable().optional(), description: z.string().max(300).nullable().optional(),
-      category: z.string().max(40).nullable().optional(), propertyId: z.string().nullable().optional(),
+      category: z.string().max(40).nullable().optional(), propertyId: z.string().nullable().optional(), note: z.string().max(500).nullable().optional(),
     }).parse(req.body);
     await addMovement(req.dbUserId!, req.params.id, d);
     res.status(201).json(await walletReport(req.dbUserId!));
@@ -68,9 +68,18 @@ router.patch('/movements/:mid', async (req, res, next) => {
   try {
     const d = z.object({
       category: z.string().max(40).nullable().optional(), propertyId: z.string().nullable().optional(), description: z.string().max(300).nullable().optional(),
-      date: day.optional(), amount: z.number().refine(n => n !== 0).optional(),
+      note: z.string().max(500).nullable().optional(), date: day.optional(), amount: z.number().refine(n => n !== 0).optional(),
     }).parse(req.body);
     await updateMovement(req.dbUserId!, req.params.mid, d);
+    res.json(await walletReport(req.dbUserId!));
+  } catch (err) { fail(res, next)(err); }
+});
+
+// PATCH /rent/:rentPaymentId/note — what rent received by cash, check or an app was for (the payment's own notes).
+router.patch('/rent/:rentPaymentId/note', async (req, res, next) => {
+  try {
+    const d = z.object({ note: z.string().max(500).nullable() }).parse(req.body);
+    await noteRentPayment(req.dbUserId!, req.params.rentPaymentId, d.note);
     res.json(await walletReport(req.dbUserId!));
   } catch (err) { fail(res, next)(err); }
 });

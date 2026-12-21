@@ -744,13 +744,13 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     if (venmo) await db.walletMovement.create({ data: { walletId: venmo.id, date: addDays(TODAY, -6), amount: -1_850, type: 'TO_BANK', bankAccountId: B.operating.id, description: 'Transfer to Operating Checking', source: 'email+bank', sourceRef: `plaid:${plaidId}`, seenRefs: [`email:demo-venmo-${userId}`, `plaid:${plaidId}`] } });
     const atm = `demo-${userId}-atm`;
     await db.outgoingTransaction.create({ data: { userId, bankAccountId: B.operating.id, plaidTransactionId: atm, amount: 300, date: addDays(TODAY, -8), name: 'ATM WITHDRAWAL 4821', status: 'IGNORED' } });
-    if (cash) await db.walletMovement.create({ data: { walletId: cash.id, date: addDays(TODAY, -8), amount: 300, type: 'FROM_BANK', bankAccountId: B.operating.id, description: 'ATM withdrawal', source: 'bank', sourceRef: `plaid:${atm}`, seenRefs: [`plaid:${atm}`] } });
+    if (cash) await db.walletMovement.create({ data: { walletId: cash.id, date: addDays(TODAY, -8), amount: 300, type: 'FROM_BANK', bankAccountId: B.operating.id, description: 'ATM withdrawal', note: 'Cash for the plumber at Unit B', source: 'bank', sourceRef: `plaid:${atm}`, seenRefs: [`plaid:${atm}`] } });
     // A cash balance typed in by hand before the Cash wallet: shown, not counted.
     const pool = await db.bankAccount.create({ data: { userId, name: 'Cash on hand (typed in)', accountType: 'CASH_POOL', sortOrder: 9 } });
     await db.bankBalance.create({ data: { bankAccountId: pool.id, balance: 900, asOfDate: addDays(TODAY, -200), source: 'manual' } });
     c.bump('walletMovements', 2); c.bump('bankAccounts');
     scn('wallets', 'Cash, checks on hand and app balances were invisible',
-      'A Venmo cash-out seen in both the bank feed and Venmo’s email is one move (never read as rent); an ATM withdrawal went into Cash; cash and check rent shows in the wallets until deposited; an old typed-in cash balance is shown but not counted.',
+      'A Venmo cash-out seen in both the bank feed and Venmo’s email is one move (never read as rent); an ATM withdrawal went into Cash, with the owner’s note of what it was for (any entry takes one: + note); cash and check rent shows in the wallets until deposited; an old typed-in cash balance is shown but not counted.',
       'Money → Cash, checks & apps; Settings → Banking; Overview → Cash position');
   }
 
