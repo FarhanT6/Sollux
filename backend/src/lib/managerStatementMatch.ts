@@ -92,13 +92,15 @@ export function namesSomeone(hint: string): boolean {
  * manager's other lender's loan because that one was on the list. A line that names no one is the
  * property's only loan; otherwise it waits for the owner to choose (and the choice is remembered).
  */
-export function pickLoan<T extends { id: string; lender: string; propertyId: string | null }>(hint: string, loans: T[], o: { propertyId: string | null; mine: string[] }): T | null {
+export function pickLoan<T extends { id: string; lender: string; propertyId: string | null; propertyIds?: (string | null)[] }>(hint: string, loans: T[], o: { propertyId: string | null; mine: string[] }): T | null {
   const score = (x: T) => { const n = lenderScore(hint, x.lender); return n > 0 ? n * 2 + (o.mine.includes(x.id) ? 1 : 0) : 0; };
-  const here = loans.filter(x => !o.propertyId || !x.propertyId || x.propertyId === o.propertyId);
+  // A loan secured by several properties (cross-collateral) is on each of them.
+  const on = (x: T, p: string) => (x.propertyIds?.length ? x.propertyIds : [x.propertyId]).includes(p);
+  const here = loans.filter(x => !o.propertyId || !x.propertyId || on(x, o.propertyId));
   const named = best(here, score) ?? (here.length < loans.length ? best(loans, score) : null);
   if (named) return named;
   if (namesSomeone(hint)) return null;
-  const own = o.propertyId ? loans.filter(x => x.propertyId === o.propertyId) : loans;
+  const own = o.propertyId ? loans.filter(x => on(x, o.propertyId!)) : loans;
   return own.length === 1 ? own[0] : null;
 }
 

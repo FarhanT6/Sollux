@@ -70,7 +70,13 @@ function LoanTable({ title, loans, setLoans, month }: {
                   </Link>
                   {loan.accountLast4 && <span className="text-gray-500 ml-1">···{loan.accountLast4}</span>}
                 </td>
-                <td className="px-4 py-3 text-gray-400 text-xs whitespace-nowrap">{loan.property?.nickname || loan.property?.address || <span className="text-gray-600">Unattached</span>}</td>
+                <td className="px-4 py-3 text-gray-400 text-xs whitespace-nowrap">
+                  {loan.property?.nickname || loan.property?.address || <span className="text-gray-600">Unattached</span>}
+                  {/* Cross-collateral: the other properties it is secured by. */}
+                  {(() => { const more = (loan.collateral ?? []).filter(c => !c.releasedAt); return more.length ? (
+                    <span className="text-gray-500" title={`Also secured by ${more.map(c => c.property.nickname || c.property.address).join(', ')}`}> +{more.length} more</span>
+                  ) : null; })()}
+                </td>
                 <td className="px-4 py-3 text-gray-400 text-xs whitespace-nowrap">{loan.loanType.replace('_', ' ')}</td>
                 <td className="px-4 py-3 text-right text-gray-400 text-xs">{money(loan.originalAmount ?? undefined)}</td>
                 <td className="px-4 py-3 text-right text-red-400 text-xs font-medium whitespace-nowrap">
@@ -104,7 +110,7 @@ function LoanTable({ title, loans, setLoans, month }: {
                 <td className="px-4 py-3">
                   <div className="flex gap-1">
                     {loan.isPersonal && <span className="text-xs bg-purple-900/40 text-purple-300 px-1.5 py-0.5 rounded">Personal</span>}
-                    {!loan.isActive && <span className="text-xs bg-gray-800 text-gray-500 px-1.5 py-0.5 rounded">Closed</span>}
+                    {!loan.isActive && <span className="text-xs bg-gray-800 text-gray-500 px-1.5 py-0.5 rounded">{loan.endReason === 'REFINANCED' ? 'Refinanced' : loan.paidOffAt ? 'Paid off' : 'Closed'}</span>}
                   </div>
                 </td>
                 <td className="px-4 py-3 text-right whitespace-nowrap">

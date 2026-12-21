@@ -52,12 +52,12 @@ export default function LoanScreen(p: {
 
   return (
     <Screen title={loan.lender} back onRefresh={p.onRefresh}
-      subtitle={[p.typeLabel, loan.property ? (loan.property.nickname || loan.property.address) : null, loan.isPersonal ? 'Personal' : null, !loan.isActive ? 'Closed' : null].filter(Boolean).join(' · ')}
+      subtitle={[p.typeLabel, loan.property ? (loan.property.nickname || loan.property.address) : null, loan.isPersonal ? 'Personal' : null, !loan.isActive ? (loan.endReason === 'REFINANCED' ? 'Refinanced' : loan.paidOffAt ? 'Paid off' : 'Closed') : null].filter(Boolean).join(' · ')}
       right={<BarButton label="Loan actions" onClick={() => setActions(true)}><Icon.Ellipsis /></BarButton>}>
 
       <div className="ios-card" style={{ marginBottom: 12 }}>
         <div className="ios-hero-label">Current balance</div>
-        <div className={`ios-hero-value ${p.hasBalanceData ? '' : 'ios-muted'}`}>{p.hasBalanceData ? money(p.balance.balance) : '—'}</div>
+        <div className={`ios-hero-value ${p.hasBalanceData ? '' : 'ios-muted'}`}>{loan.paidOffAt && !loan.isActive ? money(0) : p.hasBalanceData ? money(p.balance.balance) : '—'}</div>
         <div className="ios-hero-sub">{p.hasBalanceData ? p.methodLabel : 'No balance on file — add one under Edit'}</div>
         {p.originalAmount > 0 && p.hasBalanceData && (
           <>

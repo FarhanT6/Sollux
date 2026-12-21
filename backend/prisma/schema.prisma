@@ -164,6 +164,7 @@ model Property {
   units                  Unit[]
   expenses               Expense[]
   loans                  Loan[]
+  loanCollateral         LoanCollateral[]
   insurance              InsurancePolicy[]
   taxAssessments         TaxAssessment[]
   taxDefaults            TaxDefault[]
@@ -1283,9 +1284,19 @@ model Loan {
   payeeBankName             String? // the lender's bank, for deposits and transfers
   payeeAccountLast4         String? // the lender's account — last four only, never the full number
   paymentUrl                String? // the servicer's payment website
+  /// Paid off (by a refinance, paid in full, the property sold): the day, what it took and why. Kept as history,
+  /// inactive; the tracker and costs run it through that month (services/refinance.ts).
+  paidOffAt                 DateTime?
+  payoffAmount              Decimal?        @db.Decimal(14, 2)
+  /// REFINANCED | PAID_OFF | SOLD
+  endReason                 String?
+  /// The refinance that paid it off (loan_refinances.id).
+  refinancedById            String?
   createdAt                 DateTime        @default(now())
   updatedAt                 DateTime        @updatedAt
 
+  /// Properties besides propertyId that secure it (cross-collateral), and the ones since released.
+  collateral      LoanCollateral[]
   loanPayments    LoanPayment[]
   returnedPayments ReturnedPayment[]
   loanExtensions  LoanExtension[]
@@ -1300,6 +1311,47 @@ model Loan {
   @@index([propertyId])
   @@index([userId])
   @@map("loans")
+}
+
+/// A property that secures a loan besides its own (loans.propertyId): a blanket or cross-collateralized loan.
+/// Released when the lender lets it go (a refinance that kept only one, a partial release) — kept with the day.
+model LoanCollateral {
+  id          String    @id @default(cuid())
+  loanId      String
+  loan        Loan      @relation(fields: [loanId], references: [id], onDelete: Cascade)
+  propertyId  String
+  property    Property  @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  releasedAt  DateTime?
+  releaseNote String?
+  createdAt   DateTime  @default(now())
+
+  @@unique([loanId, propertyId])
+  @@index([propertyId])
+  @@map("loan_collateral")
+}
+
+/// A refinance: loans paid off from a new loan's proceeds, where the rest went (taxes, costs, cash kept), which
+/// properties the new loan secures and which were released. What it changed is kept so Undo puts it back
+/// (services/refinance.ts).
+model LoanRefinance {
+  id             String   @id @default(cuid())
+  userId         String
+  date           DateTime
+  newLoanId      String
+  /// The new loan was made by this refinance (Undo removes it when nothing else is on it).
+  newLoanCreated Boolean  @default(false)
+  newAmount      Decimal  @db.Decimal(14, 2)
+  /// [{ loanId, lender, payoff, before: {…the loan as it was} }]
+  paidOffJson    Json
+  /// [{ kind, label, amount, propertyId?, bankAccountId?, ref? }] — ref is what it recorded (an expense, a tax payment, a pending deposit)
+  usesJson       Json
+  /// { kept: [propertyId], released: [propertyId], before: [...collateral rows as they were], escrow: [...], profiles: [...] }
+  collateralJson Json
+  notes          String?
+  createdAt      DateTime @default(now())
+
+  @@index([userId, date])
+  @@map("loan_refinances")
 }
 
 // One loan within a serviced account. A federal student-loan servicer

@@ -623,6 +623,34 @@ export interface Loan {
   components?: LoanComponent[];
   interestPaidToDate?: number;
   totalInterestLifetime?: number | null;
+  /** Paid off (a refinance, paid in full, sold): the day, what it took, why (REFINANCED | PAID_OFF | SOLD). */
+  paidOffAt?: string | null;
+  payoffAmount?: number | null;
+  endReason?: string | null;
+  /** The other properties it is secured by (cross-collateral), released ones with their day. */
+  collateral?: LoanCollateral[];
+  /** The refinance that paid it off and the one that made it (GET /loans/:id). */
+  refinances?: LoanRefinanceView[];
+}
+
+export interface LoanCollateral {
+  id: string;
+  propertyId: string;
+  property: Pick<Property, 'id' | 'address' | 'nickname'>;
+  releasedAt: string | null;
+  releaseNote: string | null;
+}
+
+export interface LoanRefinanceView {
+  id: string;
+  date: string;
+  role: 'made' | 'paid-off';
+  newLoan: { id: string; lender: string; amount: number; created: boolean };
+  paidOff: { loanId: string; lender: string; payoff: number }[];
+  uses: { kind: string; label: string | null; amount: number; property: string | null; recorded: boolean }[];
+  kept: string[];
+  released: string[];
+  notes: string | null;
 }
 
 export interface LoanComponent {

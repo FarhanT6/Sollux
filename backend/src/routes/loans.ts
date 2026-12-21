@@ -13,6 +13,7 @@ import { trackerMonth, trackerYear } from '../services/loanTracker';
 import { linkBilledLoansSoon } from '../services/billedLoans';
 import { markPaymentReturned, undoPaymentReturned, RETURN_REASONS } from '../services/returnedPayments';
 import { rowsFromCsv, matchRows, loansForMatch, applyRow, cleanRow, PAYMENT_METHODS, type SheetRow } from '../services/loanPaymentDetails';
+import { refinancesOf, setCollateral, RefinanceError } from '../services/refinance';
 
 const router = Router();
 router.use(attachDbUser);
@@ -21,7 +22,7 @@ router.use(attachDbUser);
 // which silently breaks any frontend arithmetic or currency formatting on
 // them (e.g. "4256.4" + "1360.64" === "4256.41360.64" via string
 // concatenation). Convert to plain numbers before they leave the API.
-const DECIMAL_LOAN_FIELDS = ['originalAmount', 'downPayment', 'interestRate', 'monthlyPayment', 'balloonPaymentAmount', 'escrowAmount', 'currentBalance', 'rateMargin'] as const;
+const DECIMAL_LOAN_FIELDS = ['originalAmount', 'downPayment', 'interestRate', 'monthlyPayment', 'balloonPaymentAmount', 'escrowAmount', 'currentBalance', 'rateMargin', 'payoffAmount'] as const;
 const DECIMAL_PAYMENT_FIELDS = ['billAmount', 'amount', 'lateFee', 'principal', 'interest', 'escrow', 'balanceAfter'] as const;
 
 function serializeLoanPayment(p: any) {
@@ -39,6 +40,8 @@ function serializeLoan(l: any) {
 }
 
 const COMPONENTS_INCLUDE = { orderBy: [{ sortOrder: 'asc' as const }, { createdAt: 'asc' as const }] };
+/** The other properties a loan is secured by (cross-collateral), released ones with their day. */
+const COLLATERAL_INCLUDE = { include: { property: { select: { id: true, address: true, nickname: true } } }, orderBy: { createdAt: 'asc' as const } };
 
 const PrepaymentTierSchema = z.object({
   startMonth: z.number().int().min(0),
@@ -152,7 +155,8 @@ router.get('/', async (req, res, next) => {
     const rawLoans = await db.loan.findMany({
       where: {
         userId: req.dbUserId!,
-        ...(propertyId ? { propertyId: propertyId as string } : {}),
+        // A property's loans: its own, and those it secures as collateral (not released).
+        ...(propertyId ? { OR: [{ propertyId: propertyId as string }, { collateral: { some: { propertyId: propertyId as string, releasedAt: null } } }] } : {}),
         ...(isPersonal !== undefined ? { isPersonal: isPersonal === 'true' } : {}),
         ...(isActive !== undefined ? { isActive: isActive === 'true' } : {}),
         ...memberFilter(req.query.member),
@@ -161,6 +165,7 @@ router.get('/', async (req, res, next) => {
         property: { select: { id: true, address: true, nickname: true } },
         loanPayments: { orderBy: { date: 'desc' }, take: 12 },
         components: COMPONENTS_INCLUDE,
+        collateral: COLLATERAL_INCLUDE,
       },
       orderBy: { createdAt: 'asc' },
     });
@@ -295,6 +300,7 @@ router.get('/:id', async (req, res, next) => {
         utilityAccount: { select: { id: true, providerName: true, category: true, propertyId: true } },
         loanExtensions: { orderBy: { extendedAt: 'desc' } },
         components: COMPONENTS_INCLUDE,
+        collateral: COLLATERAL_INCLUDE,
       },
     });
     if (!rawLoan) return res.status(404).json({ error: 'Loan not found' });
@@ -303,7 +309,9 @@ router.get('/:id', async (req, res, next) => {
     const fromStatements = loan.utilityAccountId
       ? await (await import('../services/loanStatements')).statementPaymentsOf(loan.utilityAccountId).catch(() => null)
       : null;
-    res.json({ ...serializeLoan(loan), accountNumber: decryptOptional(loan.accountNumberEnc), ...(fromStatements ? { statementPayments: fromStatements } : {}) });
+    // The refinance that paid it off, and the one that made it.
+    const refinances = await refinancesOf(req.dbUserId!, loan.id).catch(() => []);
+    res.json({ ...serializeLoan(loan), accountNumber: decryptOptional(loan.accountNumberEnc), refinances, ...(fromStatements ? { statementPayments: fromStatements } : {}) });
   } catch (err) { next(err); }
 });
 
@@ -518,6 +526,29 @@ const ExtendLoanSchema = z.object({
 // POST /api/loans/:id/extend — exercise a maturity-date extension (e.g. a
 // lender-granted option to push the balloon out further). Records an audit
 // row and moves maturityDate forward from whatever it currently is.
+// ─── Collateral: the other properties a loan is secured by ──
+// POST adds one; PATCH releases it on a day (or puts it back with released: null); DELETE takes it off (entered by mistake).
+router.post('/:id/collateral', async (req, res, next) => {
+  try {
+    const { propertyId } = z.object({ propertyId: z.string() }).parse(req.body);
+    await setCollateral(req.dbUserId!, req.params.id, propertyId, { add: true });
+    res.json({ ok: true });
+  } catch (err) { if (err instanceof RefinanceError) return res.status(err.status).json({ error: err.message }); next(err); }
+});
+router.patch('/:id/collateral/:propertyId', async (req, res, next) => {
+  try {
+    const b = z.object({ released: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(), note: z.string().max(300).nullish() }).parse(req.body);
+    await setCollateral(req.dbUserId!, req.params.id, req.params.propertyId, { release: b.released, note: b.note });
+    res.json({ ok: true });
+  } catch (err) { if (err instanceof RefinanceError) return res.status(err.status).json({ error: err.message }); next(err); }
+});
+router.delete('/:id/collateral/:propertyId', async (req, res, next) => {
+  try {
+    await setCollateral(req.dbUserId!, req.params.id, req.params.propertyId, { remove: true });
+    res.json({ ok: true });
+  } catch (err) { if (err instanceof RefinanceError) return res.status(err.status).json({ error: err.message }); next(err); }
+});
+
 router.post('/:id/extend', async (req, res, next) => {
   try {
     const { months, notes } = ExtendLoanSchema.parse(req.body);

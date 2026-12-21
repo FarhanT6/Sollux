@@ -548,7 +548,7 @@ export const createLoanPayment = (loanId: string, data: Partial<LoanPayment> & {
 export const extendLoan = (id: string, data: { months: number; notes?: string }) =>
   api.post<Loan>(`/loans/${id}/extend`, data).then(r => r.data);
 // Monthly loan-payment tracker — the loans' side of rent collection.
-export type LoanTrackerStatus = 'paid' | 'partial' | 'upcoming' | 'due' | 'late' | 'none' | 'closing';
+export type LoanTrackerStatus = 'paid' | 'partial' | 'upcoming' | 'due' | 'late' | 'none' | 'closing' | 'payoff';
 interface LoanTrackerBase {
   loanId: string; lender: string; loanType: string; isPersonal: boolean; property: string; propertyId: string | null;
   expected: number; dueDay: number | null; gracePeriodDays: number | null;
@@ -616,6 +616,39 @@ export interface ManagerRedoSummary { statements: number; notStatements: number;
 /** Record one statement again from its lines (an undone one, or to refresh it), with what has been chosen since. */
 export const recordManagerStatementAgain = (id: string) => api.post<{ rent: number; loanPayments: number; expenses: number; needsLook: number }>(`/reconciliation/statements/${id}/record-again`, {}, { timeout: 120_000 }).then(r => r.data);
 /** Record every emailed statement from this manager again, oldest first, with what has been chosen since. */
+// Refinances (backend services/refinance.ts): the old loans paid off from a new one, where the rest went, what secures it.
+export type RefinanceUseKind = 'PROPERTY_TAX' | 'CLOSING_COSTS' | 'EXPENSE' | 'HELD_BY_LENDER' | 'CASH_OUT' | 'OTHER';
+export interface RefinanceOptions {
+  loan: { id: string; lender: string; isActive: boolean; balance: number | null; interestRate: number | null; monthlyPayment: number | null; paymentType: string; dueDay: number | null };
+  secured: { propertyId: string; name: string; own: boolean }[];
+  otherLoans: { id: string; lender: string; balance: number | null; propertyId: string | null; property: string | null }[];
+  lenders: { name: string; copyFrom: string; dueDay: number | null; gracePeriodDays: number | null; paymentMethods: string[]; paymentInstructions: string | null; loans: { id: string; lender: string; isActive: boolean; property: string | null; balance: number | null; monthlyPayment: number | null }[] }[];
+  escrowed: { accounts: { id: string; name: string; category: string }[]; taxYears: number };
+}
+export interface RefinanceInput {
+  date: string; amount: number;
+  payoffs: { loanId: string; amount: number }[];
+  newLoan: {
+    mode: 'create' | 'existing'; loanId?: string | null; lenderFrom?: string | null; lender?: string | null; loanType?: string | null;
+    interestRate?: number | null; paymentType?: 'INTEREST_ONLY' | 'PRINCIPAL_AND_INTEREST' | null; monthlyPayment?: number | null;
+    maturityDate?: string | null; firstPaymentDate?: string | null; dueDay?: number | null; gracePeriodDays?: number | null; accountLast4?: string | null;
+  };
+  keep: string[];
+  /** Properties the old loan also covered that were not on file (kept or released with the rest). */
+  oldAlso?: string[];
+  escrow?: 'move' | 'drop';
+  uses: { kind: RefinanceUseKind; amount: number; label?: string | null; propertyId?: string | null; bankAccountId?: string | null; inAccount?: boolean; category?: string | null; taxParts?: TaxPaymentPart[] | null }[];
+  notes?: string | null;
+}
+export interface RefinanceResult { id: string; newLoanId: string; managers: { id: string; name: string; statementsSince: number }[]; released: string[] }
+export const getRefinanceOptions = (loanId: string) => api.get<RefinanceOptions>(`/refinances/options/${loanId}`).then(r => r.data);
+export const createRefinance = (input: RefinanceInput) => api.post<RefinanceResult>('/refinances', input).then(r => r.data);
+export const undoRefinance = (id: string) => api.post<{ ok: true; keptNewLoan: string | null }>(`/refinances/${id}/undo`, {}).then(r => r.data);
+export const addLoanCollateral = (loanId: string, propertyId: string) => api.post(`/loans/${loanId}/collateral`, { propertyId }).then(r => r.data);
+export const releaseLoanCollateral = (loanId: string, propertyId: string, released: string | null, note?: string | null) =>
+  api.patch(`/loans/${loanId}/collateral/${propertyId}`, { released, note }).then(r => r.data);
+export const removeLoanCollateral = (loanId: string, propertyId: string) => api.delete(`/loans/${loanId}/collateral/${propertyId}`).then(r => r.data);
+
 export const redoManagerStatements = (profileId: string) => api.post<ManagerRedoSummary>(`/reconciliation/profiles/${profileId}/redo`, {}, { timeout: 300_000 }).then(r => r.data);
 /** Two managers that are one: everything moves to intoId, and its emailed statements are recorded again. */
 export const mergeManagers = (fromId: string, intoId: string) => api.post<ManagerRedoSummary>(`/reconciliation/profiles/${fromId}/merge`, { intoId }, { timeout: 300_000 }).then(r => r.data);
