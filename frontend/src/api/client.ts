@@ -618,17 +618,28 @@ export const recordManagerStatementAgain = (id: string) => api.post<{ rent: numb
 /** Record every emailed statement from this manager again, oldest first, with what has been chosen since. */
 // A property's P&L statement with what the owner leaves out (backend services/pnlStatement.ts, lib/pnlStatement.ts).
 export type PnlBasis = 'paid' | 'billed';
-export interface PnlPicks { off: string[]; charges: Record<string, string[]>; reimbursements: 'income' | 'offset' | 'exclude'; noFees: boolean; debtService: boolean; capital: boolean }
+export type PnlCountHow = 'actual' | 'month' | 'average';
+export type PnlPer = 'month' | 'total';
+export interface PnlAddedLine { id: string; section: string; label: string; amount: number; per: PnlPer }
+export interface PnlPicks {
+  off: string[]; charges: Record<string, string[]>; reimbursements: 'income' | 'offset' | 'exclude' | 'neither'; noFees: boolean; debtService: boolean; capital: boolean;
+  count: Record<string, PnlCountHow>; countMonth: string | null; set: Record<string, { amount: number; per: PnlPer }>; added: PnlAddedLine[]; spread: boolean;
+  adjust: { vacancyPct: number | null; managementPct: number | null; reservesPerUnit: number | null };
+  style: 'plain' | 'branded'; detail: 'lines' | 'summary'; columns: 'total' | 'monthly' | 'months';
+}
 export interface PnlChargeView { key: string; label: string; months: Record<string, number>; total: number; bills: number; fee?: boolean; off: boolean }
 export interface PnlLineView {
   key: string; label: string; sub?: string | null; link?: string | null; months: Record<string, number>; escrowed?: boolean;
+  /** The page only: who is on the lease (the files never name tenants). */
+  who?: string | null; kind?: string | null; billedBack?: boolean;
   included: boolean; leftOutBy?: 'owner' | 'debt-service' | 'capital' | 'reimbursements' | 'escrow';
-  amount: number; counted: Record<string, number>; chargesOff: number; charges?: PnlChargeView[];
+  amount: number; actual: number; counted: Record<string, number>; chargesOff: number; charges?: PnlChargeView[];
+  countedBy: 'actual' | 'month' | 'average' | 'spread' | 'set' | 'added' | 'adjust'; cycle?: number; addedId?: string; adjust?: string; set?: { amount: number; per: PnlPer };
 }
-export interface PnlSectionView { key: string; label: string; kind: 'income' | 'expense'; lines: PnlLineView[]; total: number; months: Record<string, number>; included: boolean }
+export interface PnlSectionView { key: string; label: string; kind: 'income' | 'expense'; lines: PnlLineView[]; total: number; months: Record<string, number>; included: boolean; how: PnlCountHow }
 export interface PnlStatementView {
   property: { id: string; name: string; address: string };
-  from: string; to: string; basis: PnlBasis; months: string[]; picks: PnlPicks; sections: PnlSectionView[];
+  from: string; to: string; basis: PnlBasis; months: string[]; picks: PnlPicks; sections: PnlSectionView[]; countMonth: string; units: number;
   offset: { months: Record<string, number>; total: number } | null;
   totals: { income: number; operating: number; noi: number; capital: number; debtService: number; net: number; months: Record<'income' | 'operating' | 'noi' | 'capital' | 'debtService' | 'net', Record<string, number>> };
 }
