@@ -816,7 +816,10 @@ function OverviewTab({ property, pnl, leases, loans, onPropertyChange }: {
       {/* P&L & key metrics */}
       {pnl && (
         <div>
-          <p className="section-label">Performance (trailing 12 months)</p>
+          <div className="flex items-center justify-between">
+            <p className="section-label">Performance (trailing 12 months)</p>
+            <Link to={`/pnl/${property.id}`} className="text-xs text-amber-400 hover:text-amber-300" title="Income and operating costs line by line, with what you leave out — to print or send">P&amp;L statement →</Link>
+          </div>
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
             {[
               { label: 'Rental income', value: money(pnl.rentalIncome), color: 'text-white' },

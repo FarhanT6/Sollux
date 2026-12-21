@@ -89,7 +89,7 @@ const money = (n: number) => `${n < -0.004 ? '-' : ''}$${Math.abs(n).toLocaleStr
 const ordinal = (d: number) => `${d}${d % 10 === 1 && d !== 11 ? 'st' : d % 10 === 2 && d !== 12 ? 'nd' : d % 10 === 3 && d !== 13 ? 'rd' : 'th'}`;
 
 /** Text Helvetica can print: dashes and quotes kept, a minus sign as a hyphen, anything else it has no glyph for dropped. */
-function printable(font: PDFFont, s: string): string {
+export function printable(font: PDFFont, s: string): string {
   const swaps: Record<string, string> = { '−': '-', ' ': ' ', '​': '', ' ': ' ', ' ': ' ', '→': '->', '·': '·' };
   let out = '';
   for (const ch of s) {
@@ -100,7 +100,7 @@ function printable(font: PDFFont, s: string): string {
   return out;
 }
 
-function wrap(font: PDFFont, text: string, size: number, width: number): string[] {
+export function wrap(font: PDFFont, text: string, size: number, width: number): string[] {
   const words = printable(font, text).split(/\s+/).filter(Boolean);
   const lines: string[] = [];
   let line = '';

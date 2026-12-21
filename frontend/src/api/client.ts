@@ -616,6 +616,28 @@ export interface ManagerRedoSummary { statements: number; notStatements: number;
 /** Record one statement again from its lines (an undone one, or to refresh it), with what has been chosen since. */
 export const recordManagerStatementAgain = (id: string) => api.post<{ rent: number; loanPayments: number; expenses: number; needsLook: number }>(`/reconciliation/statements/${id}/record-again`, {}, { timeout: 120_000 }).then(r => r.data);
 /** Record every emailed statement from this manager again, oldest first, with what has been chosen since. */
+// A property's P&L statement with what the owner leaves out (backend services/pnlStatement.ts, lib/pnlStatement.ts).
+export type PnlBasis = 'paid' | 'billed';
+export interface PnlPicks { off: string[]; charges: Record<string, string[]>; reimbursements: 'income' | 'offset' | 'exclude'; noFees: boolean; debtService: boolean; capital: boolean }
+export interface PnlChargeView { key: string; label: string; months: Record<string, number>; total: number; bills: number; fee?: boolean; off: boolean }
+export interface PnlLineView {
+  key: string; label: string; sub?: string | null; link?: string | null; months: Record<string, number>; escrowed?: boolean;
+  included: boolean; leftOutBy?: 'owner' | 'debt-service' | 'capital' | 'reimbursements' | 'escrow';
+  amount: number; counted: Record<string, number>; chargesOff: number; charges?: PnlChargeView[];
+}
+export interface PnlSectionView { key: string; label: string; kind: 'income' | 'expense'; lines: PnlLineView[]; total: number; months: Record<string, number>; included: boolean }
+export interface PnlStatementView {
+  property: { id: string; name: string; address: string };
+  from: string; to: string; basis: PnlBasis; months: string[]; picks: PnlPicks; sections: PnlSectionView[];
+  offset: { months: Record<string, number>; total: number } | null;
+  totals: { income: number; operating: number; noi: number; capital: number; debtService: number; net: number; months: Record<'income' | 'operating' | 'noi' | 'capital' | 'debtService' | 'net', Record<string, number>> };
+}
+export const getPnlStatement = (propertyId: string, p: { from: string; to: string; basis: PnlBasis }) =>
+  api.get<PnlStatementView>(`/pnl/statement/${propertyId}`, { params: p }).then(r => r.data);
+export const savePnlPicks = (propertyId: string, picks: PnlPicks) => api.put<PnlPicks>(`/pnl/statement/${propertyId}/picks`, picks).then(r => r.data);
+export const getPnlFile = (propertyId: string, format: 'pdf' | 'csv', p: { from: string; to: string; basis: PnlBasis }) =>
+  api.get(`/pnl/statement/${propertyId}.${format}`, { params: p, responseType: 'blob' }).then(r => r.data as Blob);
+
 // Refinances (backend services/refinance.ts): the old loans paid off from a new one, where the rest went, what secures it.
 export type RefinanceUseKind = 'PROPERTY_TAX' | 'CLOSING_COSTS' | 'EXPENSE' | 'HELD_BY_LENDER' | 'CASH_OUT' | 'OTHER';
 export interface RefinanceOptions {

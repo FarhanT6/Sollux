@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { getFinanceOverview, type FinanceOverview, type OverviewMonth, type CostType } from '../api/client';
 import { fmtMoney } from '../lib/money';
 import { todayISO } from '../lib/date';
@@ -139,6 +140,7 @@ export default function FinanceOverviewPage() {
             </button>
           ))}
         </div>
+        <Link to={pid !== 'all' ? `/pnl/${pid}` : '/pnl'} className="text-xs text-amber-400 hover:text-amber-300" title="One property's statement line by line, with what you leave out (a charge on a bill, late fees, a space) — to print or send">P&amp;L statement →</Link>
         <span className="text-xs text-gray-500 ml-auto">Each figure: actual, with expected under it — <span className="text-emerald-400">income</span>, <span className="text-red-400">costs</span>; expected in <span className="text-amber-500/80">amber</span> when the actual is worse by over 5%</span>
       </div>
 

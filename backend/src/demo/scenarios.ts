@@ -1127,6 +1127,27 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'Money → Finances → Loans → Desert Bridge Lending and Pacific Crest Bank (88 Mesquite Ln); Payments by month');
   }
 
+  // ── A property's P&L with charges left out: a hauler's contamination charge, late fees ───────
+  {
+    const rep = acct(P.orchard, 'Republic Services');
+    // Two of the hauler's bills charged for contamination: part of what they billed, printed on its own line.
+    const bills = await db.statement.findMany({ where: { utilityAccountId: rep.id }, orderBy: { statementDate: 'desc' }, take: 6 });
+    let marked = 0;
+    for (const b of bills.filter((_, i) => i === 1 || i === 4)) {
+      const raw = (b.rawDataJson ?? {}) as Record<string, any>;
+      const lines = { ...(raw.chargeBreakdown ?? {}) } as Record<string, number>;
+      const main = Object.keys(lines).find(k => /trash|service/i.test(k));
+      if (!main || lines[main] < 40) continue;
+      lines[main] = Math.round((lines[main] - 38.5) * 100) / 100;
+      lines['Contamination charge'] = 38.5;
+      await db.statement.update({ where: { id: b.id }, data: { rawDataJson: { ...raw, chargeBreakdown: lines } } });
+      marked++;
+    }
+    scn('pnl-statement', 'A property’s P&L with charges left out',
+      `Quail Run Duplex + ADU’s profit and loss, line by line: rent by unit, the utilities paid back, each bill account. Republic Services’ bills carry a contamination charge (${marked} of them) and the late fees its partly paid bills picked up: open its kinds of charge and untick Contamination charge to leave it out while the rest of the bill stays, or tick Leave out every late fee and penalty to drop every fee on every account at once. Untick a whole line, count the utilities tenants pay back as income, take them off the utilities or leave them out, and add debt service or capital only when wanted; cash or billed basis, this year, last year, the last 12 months or months picked; the choices are kept for the property. PDF and CSV are the same statement.`,
+      'Money → Finances → P&L → P&L statement (or Quail Run Duplex + ADU → Overview → P&L statement)');
+  }
+
   scn('everyday', 'Everyday situations across the portfolio',
     'Net-metering true-up (home SDG&E), escrowed home insurance and Seaview property tax, a premium-financed policy, a payment arrangement, a tenant falling behind with a 3-day notice and an eviction case, Section 8, a commercial NNN tenant, a pending lease, a vacant house in turnover, a property-tax default, insurance claims, code citations, repairs with messages, a project abroad, tax forms.',
     'Throughout');
