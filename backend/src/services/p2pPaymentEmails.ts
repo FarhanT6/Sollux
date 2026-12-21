@@ -56,16 +56,17 @@ const NOT_RENT = /util|water|electric|power|\bgas\b|sewer|trash|internet|wifi|re
  * name (or a saved payer name) and no memo saying otherwise — whatever the
  * amount. What an amount over the month's rent does is incomingRent.ts's.
  */
-export function sureOfSender(nameMatch: { viaAlias: boolean; exact: boolean } | null, memo: string | null | undefined): boolean {
-  return !!nameMatch && !(memo && NOT_RENT.test(memo));
+export function sureOfSender(nameMatch: { viaAlias: boolean; exact: boolean; weak?: string } | null, memo: string | null | undefined): boolean {
+  // A tie broken or a name spelled close (matchLease's weak): offered to the owner, never logged on its own.
+  return !!nameMatch && !nameMatch.weak && !(memo && NOT_RENT.test(memo));
 }
 
 export function sureOfTenant(
-  nameMatch: { viaAlias: boolean; exact: boolean } | null,
+  nameMatch: { viaAlias: boolean; exact: boolean; weak?: string } | null,
   lease: { rentAmount: unknown; arrearsBalance: unknown } | null,
   amount: number, memo: string | null | undefined,
 ): boolean {
-  if (!nameMatch || !lease || !(amount > 0)) return false;
+  if (!nameMatch || nameMatch.weak || !lease || !(amount > 0)) return false;
   const owed = Number(lease.rentAmount) + Number(lease.arrearsBalance ?? 0);
   if (amount > owed + 0.005) return false;
   if (memo && NOT_RENT.test(memo)) return false;

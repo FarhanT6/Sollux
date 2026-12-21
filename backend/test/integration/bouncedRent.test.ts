@@ -8,13 +8,15 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startApi, skip, OWNER, TEST_DB, type TestApi } from './server';
+import { homeToday } from '../../src/lib/rentDueState';
 
 let api: TestApi;
 const ids: Record<string, string> = {};
 const DAY = 86_400_000;
 const json = { 'content-type': 'application/json' };
 const today = new Date();
-const todayIso = today.toISOString().slice(0, 10);
+// The home time zone's day, as the app counts it (after 4 pm Pacific the UTC date is already tomorrow).
+const todayIso = homeToday();
 const thisMonth = todayIso.slice(0, 7);
 const first = (m: string) => new Date(`${m}-01T00:00:00.000Z`);
 const lastMonth = (() => { const d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1)); return d.toISOString().slice(0, 7); })();

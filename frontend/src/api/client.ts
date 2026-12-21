@@ -103,7 +103,7 @@ let summaryInFlight: { at: number; p: Promise<DashboardSummary> } | null = null;
 // ─── A bank deposit of several checks, read from the bank's deposit details page (routes/deposits.ts) ──
 export interface DepositDraftCheck {
   index: number; amount: number; payer: string | null; payTo: string | null; checkNumber: string | null; memo: string | null; checkDate: string | null;
-  leaseId: string | null; tenant: string | null; place: string | null; matchedBy: 'name' | 'amount' | null;
+  leaseId: string | null; tenant: string | null; place: string | null; matchedBy: 'name' | 'close' | 'amount' | null;
   month: string | null; rentDue: number; utilitiesOwed: number; rent: number; utilities: number; alreadyLogged: string | null; include: boolean;
 }
 export interface DepositDraft {
