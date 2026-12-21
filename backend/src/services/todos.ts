@@ -170,12 +170,12 @@ export async function proposeDone(userId: string, taskId: string, evidence: stri
 export type TodoAction = 'done' | 'approve' | 'deny' | 'dismiss' | 'reopen';
 
 /** The owner's word on a to-do. */
-export async function actOnTodo(userId: string, id: string, action: TodoAction): Promise<PropertyTask | null> {
+export async function actOnTodo(userId: string, id: string, action: TodoAction, note?: string | null): Promise<PropertyTask | null> {
   const t = await db.propertyTask.findFirst({ where: { id, userId } });
   if (!t) return null;
   const now = new Date();
   const data: Prisma.PropertyTaskUpdateInput =
-    action === 'done' ? { status: 'DONE', doneAt: now, doneBy: 'OWNER', doneNote: 'Marked done by you', reviewReason: null }
+    action === 'done' ? { status: 'DONE', doneAt: now, doneBy: 'OWNER', doneNote: note?.trim().slice(0, 500) || 'Marked done by you', reviewReason: null }
     : action === 'approve' ? { status: 'DONE', doneAt: now, doneBy: 'OWNER', doneNote: t.reviewEvidence && t.reviewEvidence !== DUE_PASSED ? `You confirmed it: ${t.reviewEvidence}` : 'You confirmed it is done', reviewReason: null }
     : action === 'deny' ? { status: 'OPEN', deniedEvidence: t.reviewEvidence, deniedAt: now, reviewReason: null, reviewEvidence: null, reviewAt: null }
     : action === 'dismiss' ? { status: 'DISMISSED', reviewReason: null }
@@ -253,6 +253,8 @@ export interface TodoView extends Omit<PropertyTask, 'checkJson'> {
   /** Names of what it points at, for its links. */
   accountName: string | null; leaseName: string | null; loanName: string | null; policyName: string | null; repairName: string | null; taxYear: string | null;
   overdue: boolean;
+  /** Papers kept with it (a receipt, a confirmation) — linkedType 'PropertyTask'. */
+  documents: { id: string; title: string }[];
 }
 
 /** The to-dos, with what each points at named: waiting on the owner first, then open by priority and date, then done. */
@@ -282,6 +284,7 @@ export async function listTodos(userId: string, opts: { propertyId?: string; uti
   };
   // Check words name what the check points at, which may not be what the to-do links to.
   const missing = (k: keyof typeof nameOf, id: string) => nameOf[k].get(id) ?? ({ account: 'the account', lease: 'the lease', loan: 'the loan', policy: 'the policy', repair: 'the repair', tax: 'the tax year', notice: 'the notice' } as const)[k];
+  const docs = rows.length ? await db.document.findMany({ where: { userId, linkedType: 'PropertyTask', linkedId: { in: rows.map(r => r.id) } }, select: { id: true, title: true, linkedId: true }, orderBy: { createdAt: 'asc' } }) : [];
   const now = Date.now();
   const views: TodoView[] = rows.map(({ checkJson, property, ...r }) => {
     const check = (checkJson as TodoCheck | null) ?? null;
@@ -295,6 +298,7 @@ export async function listTodos(userId: string, opts: { propertyId?: string; uti
       repairName: r.repairId ? nameOf.repair.get(r.repairId) ?? null : null,
       taxYear: r.taxAssessmentId ? taxes.find(t => t.id === r.taxAssessmentId)?.taxYear ?? null : null,
       overdue: (r.status === 'OPEN' || r.status === 'REVIEW') && !!r.dueDate && r.dueDate.getTime() + DAY < now,
+      documents: docs.filter(d => d.linkedId === r.id).map(d => ({ id: d.id, title: d.title })),
     };
   });
   const rankStatus: Record<string, number> = { REVIEW: 0, OPEN: 1, DONE: 2, DISMISSED: 3 };

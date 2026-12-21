@@ -12,7 +12,8 @@ import { PageHeader } from '../components/ui';
 import BulkTaxUpload from '../components/taxes/BulkTaxUpload';
 import PaymentDetailsImport from '../components/loans/PaymentDetailsImport';
 import ManagerStatementsPage from './ManagerStatementsPage';
-import api, { getHousehold, getDriveStatus, getDriveConnectUrl, getDriveAccessToken, startDriveImport, getDriveImportJob, getProperties, getGmailStatus, getGmailConnectUrl, getInboxActivity, syncInbox, markInboxReviewed, getDuplicateStatements, mergeDuplicateStatements, getGmailCoverage, type GmailCoverage, type DuplicateStatementPair, type GmailMailbox, type InboxActivity } from '../api/client';
+import api, { actOnTodo, getHousehold, getDriveStatus, getDriveConnectUrl, getDriveAccessToken, startDriveImport, getDriveImportJob, getProperties, getGmailStatus, getGmailConnectUrl, getInboxActivity, syncInbox, markInboxReviewed, getDuplicateStatements, mergeDuplicateStatements, getGmailCoverage, type GmailCoverage, type DuplicateStatementPair, type GmailMailbox, type InboxActivity } from '../api/client';
+import { takeHandoff, type HandoffFor } from '../lib/fileHandoff';
 import type { Property, UtilityCategory } from '../types';
 import { CATEGORY_LABELS } from '../types';
 
@@ -2141,6 +2142,11 @@ export default function ImportPage() {
 
   // Files that are not bills, sorted to the importer that reads them.
   const [others, setOthers] = useState<{ file: File; kind: 'tax' | 'manager' | 'loan-sheet' }[]>([]);
+  // A document handed over from a to-do (Done with a document → Read it): read as if dropped here; once it is filed,
+  // the to-do is marked done. The bill goes on the to-do's account when the reader cannot tell which it is.
+  const [forTodo, setForTodo] = useState<HandoffFor | null>(null);
+  const [todoClosed, setTodoClosed] = useState(false);
+  const handoffStarted = useRef(false);
   const [opened, setOpened] = useState<{ kind: 'tax' | 'manager' | 'loan-sheet'; files: File[] } | null>(null);
   const [taxProps, setTaxProps] = useState<Property[]>([]);
   const handleFiles = async (files: File[]) => {
@@ -2538,6 +2544,30 @@ export default function ImportPage() {
     setStage('done');
   };
 
+  // The document handed over from a to-do, read once (a remount in development keeps the ref).
+  useEffect(() => {
+    if (handoffStarted.current) return;
+    const h = takeHandoff();
+    if (!h) return;
+    handoffStarted.current = true;
+    setForTodo(h.for);
+    void handleFiles(h.files);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // A bill the reader could not place goes on the to-do's account.
+  useEffect(() => {
+    const acct = forTodo?.accountId;
+    if (!acct) return;
+    setBills(prev => prev.some(b => !b.match.utilityAccountId && !b.newAccount && !b.ownerChose)
+      ? prev.map(b => (!b.match.utilityAccountId && !b.newAccount && !b.ownerChose ? { ...b, match: { ...b.match, utilityAccountId: acct }, ownerChose: true } : b))
+      : prev);
+  }, [bills.length, forTodo]);
+  // Filed: the to-do it was for is done.
+  useEffect(() => {
+    if (!forTodo?.todoId || todoClosed || !result || result.imported < 1) return;
+    setTodoClosed(true);
+    void actOnTodo(forTodo.todoId, 'done', `Done — the document was read and filed (${result.imported} filed)`).catch(() => setTodoClosed(false));
+  }, [result, forTodo, todoClosed]);
+
   const reset = () => {
     setStage('drop');
     setBills([]);
@@ -2562,6 +2592,19 @@ export default function ImportPage() {
       {phone && <div className="px-4 pt-3"><AddSwitch value="files" /></div>}
 
       <div className="px-6 py-5 max-w-5xl">
+        {forTodo?.todoId && (
+          <div className="card p-3 mb-4 text-sm flex flex-wrap items-center gap-x-3 gap-y-1" style={{ borderColor: 'rgba(245,166,35,0.35)' }}>
+            {todoClosed ? (
+              <span className="text-emerald-400">Filed — the to-do “{forTodo.todoTitle}” is marked done.</span>
+            ) : (
+              <span className="text-gray-300">Reading the document for the to-do “{forTodo.todoTitle}”. Check what it found and confirm: once it is filed, the to-do is marked done.</span>
+            )}
+            {!todoClosed && (others.length > 0 || stage === 'drop') && (
+              <button onClick={() => { void actOnTodo(forTodo.todoId!, 'done', 'Done — the document is kept with it').then(() => setTodoClosed(true)); }} className="text-xs text-amber-400 hover:text-amber-300">Mark the to-do done</button>
+            )}
+            <Link to={`/todos?focus=${forTodo.todoId}`} className="text-xs text-gray-400 hover:text-amber-400">Back to the to-do →</Link>
+          </div>
+        )}
         {/* Files sorted away from the bill reader, each to its own importer. */}
         {others.length > 0 && (
           <div className="card p-4 mb-5">
