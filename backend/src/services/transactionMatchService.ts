@@ -18,6 +18,7 @@
  */
 import { walletLineOf } from '../lib/walletLines';
 import { returnedItemLine } from '../lib/returnedItem';
+import { breakNameTie, closeNameMatch } from '../lib/nameMatch';
 import { recordWalletLine } from './walletBankLines';
 import { plaidClient } from '../config/plaid';
 import { db } from '../config/db';
@@ -100,6 +101,11 @@ export interface LeaseMatch {
   viaAlias: boolean;
   /** True when every word of the tenant's (or alias's) name is in the payer name. */
   exact: boolean;
+  /**
+   * Found only by breaking a tie (the name the payer's covers best, or the one at the property the rest of a deposit
+   * is from) or by a close spelling (lib/nameMatch.ts): offered to the owner, never logged on its own.
+   */
+  weak?: 'tie' | 'close';
 }
 
 /**
@@ -107,13 +113,13 @@ export interface LeaseMatch {
  * the payer names they listed for each lease. Returns a match only when exactly
  * one lease fits — two tenants sharing a surname must stay ambiguous.
  */
-export async function matchLease(counterpartyName: string, userId: string): Promise<LeaseMatch | null> {
+export async function matchLease(counterpartyName: string, userId: string, opts: { prefer?: string[] | null } = {}): Promise<LeaseMatch | null> {
   const words = normalizeWords(counterpartyName);
   if (words.length === 0) return null;
 
   const activeLeases = await db.lease.findMany({
     where: { status: 'ACTIVE', unit: { property: { userId } } },
-    include: { leaseTenants: { include: { tenant: true } }, paymentAliases: true },
+    include: { leaseTenants: { include: { tenant: true } }, paymentAliases: true, unit: { select: { propertyId: true } } },
   });
 
   const fits = (candidate: string) => {
@@ -145,9 +151,20 @@ export async function matchLease(counterpartyName: string, userId: string): Prom
   if (tenantWhole.length === 1) return { leaseId: tenantWhole[0].id, viaAlias: false, exact: true };
   if (tenantWhole.length > 1 || aliasWhole.length > 1 || aliasMatches.length > 1) return null;
   const tenantMatches = activeLeases.filter(l => l.leaseTenants.some(lt => fits(lt.tenant.fullName)));
-  return tenantMatches.length === 1
-    ? { leaseId: tenantMatches[0].id, viaAlias: false, exact: false }
-    : null;
+  if (tenantMatches.length === 1) return { leaseId: tenantMatches[0].id, viaAlias: false, exact: false };
+  // Still not one: the tenant whose name the payer's covers best ("Marco" over "Marco Ortiz" for Marco T Vela), else the
+  // one at the property preferred; with none fitting, a name spelled almost the same (Leondo for Leonardo).
+  const nameWordsOf = (l: typeof activeLeases[number], aliases: boolean) => ({
+    id: l.id, propertyId: l.unit.propertyId,
+    names: [...l.leaseTenants.map(lt => lt.tenant.fullName), ...(aliases ? l.paymentAliases.map(a => a.name) : [])],
+  });
+  if (tenantMatches.length > 1) {
+    const pick = breakNameTie(words, tenantMatches.map(l => nameWordsOf(l, false)), opts.prefer);
+    return pick ? { leaseId: pick, viaAlias: false, exact: false, weak: 'tie' } : null;
+  }
+  if (aliasMatches.length) return null;
+  const close = closeNameMatch(words, activeLeases.map(l => nameWordsOf(l, true)), opts.prefer);
+  return close ? { leaseId: close, viaAlias: false, exact: false, weak: 'close' } : null;
 }
 
 /** The unit a memo names: "RENT FOR NUMBER 7", "apt 4", "Unit 12B", "Spc 4" → "7", "4", "12b", "4". */
@@ -165,8 +182,8 @@ const unitNumbers = (label: string | null | undefined): string[] => (label ?? ''
  * that is unit 7's rent, not hers. Only a unit at the payer's property whose
  * label carries that number, and only one, is taken.
  */
-export async function matchPayer(counterpartyName: string, memo: string | null | undefined, userId: string): Promise<(LeaseMatch & { viaUnit?: boolean }) | null> {
-  const m = await matchLease(counterpartyName, userId);
+export async function matchPayer(counterpartyName: string, memo: string | null | undefined, userId: string, opts: { prefer?: string[] | null } = {}): Promise<(LeaseMatch & { viaUnit?: boolean }) | null> {
+  const m = await matchLease(counterpartyName, userId, opts);
   const unit = unitInMemo(memo);
   if (!m || !unit) return m;
   const own = await db.lease.findUnique({ where: { id: m.leaseId }, select: { unit: { select: { propertyId: true, unitLabel: true } } } });

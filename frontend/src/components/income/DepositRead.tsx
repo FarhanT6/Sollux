@@ -160,6 +160,7 @@ export default function DepositRead({ onClose, onRecorded, prefill }: {
                       <span className="text-white font-semibold">{fmtMoney(r.amount)}</span>
                       <span className="text-gray-400 min-w-0 flex-1 truncate">{[r.payer ? `from ${r.payer}` : 'no name read', r.checkNumber ? `check ${r.checkNumber}` : null, r.memo ? `"${r.memo}"` : null].filter(Boolean).join(' · ')}</span>
                       {r.matchedBy === 'amount' && <span className="text-amber-400/80">matched by amount — check the tenant</span>}
+                      {r.matchedBy === 'close' && <span className="text-amber-400/80" title="The name on the check is closest to this tenant's (spelled a little differently, or the only one at this deposit's property)">closest name — check the tenant</span>}
                     </div>
                     <div className="mt-2 grid grid-cols-2 sm:grid-cols-[minmax(0,2fr)_auto_auto_auto] gap-2 items-end">
                       <label className="col-span-2 sm:col-span-1"><span className="block text-[11px] text-gray-500 mb-0.5">Tenant</span>

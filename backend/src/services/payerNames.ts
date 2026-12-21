@@ -17,23 +17,26 @@ const LEARNED = 'Learned from a payment matched to this tenant';
 
 /** The sender's name in a transaction: an email's payer, or the name between FROM and ON in a bank descriptor ("ZELLE FROM JANE SAMPLE ON 10/01 REF # ..."). */
 export function senderName(name: string | null, source: string | null): string | null {
-  const raw = source === 'email' ? name : /\bfrom\s+(.+?)\s+on\s+\d/i.exec(name ?? '')?.[1];
+  // An email's payer and the name on a check are names already; a bank descriptor holds one between FROM and ON.
+  const raw = source === 'email' || source === 'check' ? name : /\bfrom\s+(.+?)\s+on\s+\d/i.exec(name ?? '')?.[1];
   const clean = (raw ?? '').trim();
   return !clean || /\d/.test(clean) || clean.split(/\s+/).length > 6 ? null : clean;
 }
 
-export async function learnSender(leaseId: string, name: string | null, source: string | null) {
+/** True when the name was saved as a new payer name (so whoever learned it can forget it again). */
+export async function learnSender(leaseId: string, name: string | null, source: string | null): Promise<boolean> {
   const clean = senderName(name, source);
-  if (!clean) return;
+  if (!clean) return false;
   // Already recognised as this tenant (their own name or a saved payer): nothing to learn.
   const already = await matchLease(clean, (await db.lease.findUnique({ where: { id: leaseId }, select: { unit: { select: { property: { select: { userId: true } } } } } }))?.unit.property.userId ?? '');
-  if (already?.leaseId === leaseId && already.exact) return;
+  if (already?.leaseId === leaseId && already.exact) return false;
   // The sender is someone else's whole name — a manager or relative who is a
   // tenant elsewhere, paying for this one. Saving it here would send all of
   // their own rent to this lease; the memo's unit routes theirs (matchPayer).
-  if (already && already.leaseId !== leaseId && already.exact) return;
+  if (already && already.leaseId !== leaseId && already.exact) return false;
   const known = await db.leasePaymentAlias.findFirst({ where: { leaseId, name: { equals: clean, mode: 'insensitive' } }, select: { id: true } });
-  if (!known) await db.leasePaymentAlias.create({ data: { leaseId, name: clean, note: LEARNED } }).catch(() => {});
+  if (known) return false;
+  return !!(await db.leasePaymentAlias.create({ data: { leaseId, name: clean, note: LEARNED } }).catch(() => null));
 }
 
 /** Undo learnSender when a payment is moved off a tenant it was wrongly matched to. Names the owner typed are kept. */
