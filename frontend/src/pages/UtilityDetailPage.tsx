@@ -55,12 +55,8 @@ import Overlay from '../components/ui/Overlay';
 // and the payment form offered two identical choices. A bill covering more
 // than one month is named by its span.
 /**
- * A bill is named for the month it was issued — the August bill is the one
- * dated August 1, whatever month's service it covers. The service period
- * is printed on the row beneath the name, so nothing is lost; naming rows
- * by the period made every bill read a month early ("Jul 2026" for the bill
- * that arrived in August). A bill with no issue date falls back to its
- * period end.
+ * A bill is named for the month it was billed — the August bill is the one dated in August, whatever month's service
+ * it covers (two billed in one month told apart, lib/billMonths.ts). The service period is printed beneath the name.
  */
 function periodLabel(s: any): string {
   return billMonthLabel(s);

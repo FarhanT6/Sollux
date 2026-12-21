@@ -1280,6 +1280,8 @@ export interface BillsSheetStatement {
   id: string; statementDate: string; dueDate: string | null; amountDue: number | null; amountPaid: number | null;
   pastDueCarried: number | null; balance: number | null; trueUpDeferred: number | null; paymentPlanAmount: number | null;
   paidOverride: 'PAID' | 'UNPAID' | null; isScheduled: boolean; isDownPayment: boolean; hasPdf: boolean;
+  /** YYYY-MM it is named and placed under (the month billed, two in one month told apart); 2 for the later of two left in one month. */
+  billMonth?: string | null; billNth?: number | null;
 }
 export interface BillsSheetAccount {
   /** The property it is filed on (for a personal bill, not the section it shows in). */

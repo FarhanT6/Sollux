@@ -51,8 +51,8 @@ const STATE_STYLE: Record<State, { color: string; bg: string; label: string }> =
 };
 const LOAN_STATE: Record<LoanTrackerStatus, State | null> = { paid: 'paid', partial: 'due', upcoming: 'upcoming', due: 'due', late: 'overdue', none: null, closing: null };
 
-/** The month a bill belongs to: the month it is due, or the month it was issued when it has no due date. */
-const billMonth = (s: BillsSheetStatement) => monthKey(s.dueDate ?? s.statementDate);
+/** The month a bill belongs to: the month it was billed, two in one month told apart (backend lib/billMonths.ts). */
+const billMonth = (s: BillsSheetStatement) => s.billMonth || monthKey(s.statementDate);
 /** What the bill charged for its own period (no arrears carried in, no deferred true-up). */
 const chargeOf = (s: BillsSheetStatement) => Number(s.amountDue ?? 0) - deferredOf(s);
 
