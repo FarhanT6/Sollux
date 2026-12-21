@@ -41,6 +41,8 @@ export default function FinancesScreen() {
           <Row key={s.key} to={`/finances?tab=${s.key}`} title={s.label} subtitle={s.subtitle}
             icon={{ bg: ICON[s.key]?.bg ?? '#8e8e93', glyph: glyph(ICON[s.key]?.d ?? 'M12 12h.01') }} />
         ))}
+        <Row to="/pnl" title="P&L statement" subtitle="One property line by line, with what you leave out — to print or send"
+          icon={{ bg: '#34c759', glyph: glyph('M4 19h16M7 16V9m5 7V5m5 11v-4') }} />
       </Section>
     </Screen>
   );
