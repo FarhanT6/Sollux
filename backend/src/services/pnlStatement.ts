@@ -2,9 +2,10 @@
  * A property's profit and loss (operating) statement, built from Sollux's records and the owner's picks
  * (lib/pnlStatement.ts does the arithmetic):
  *
- * - Income: rent by lease (collected, or the rent roll on the billed basis, with fees charged to tenants), and the
- *   utilities tenants pay back (reimbursement invoices, and utilities billed with the rent), which the owner counts as
- *   income, takes off the utility costs, or leaves out.
+ * - Income: rent by lease, named by its unit (collected, or the rent roll on the billed basis, with fees charged to
+ *   tenants; each lease's rent roll is kept too, for counting from one month), and the utilities tenants pay back
+ *   (reimbursement invoices, and utilities billed with the rent), which the owner counts as income, takes off the
+ *   utility costs, leaves out, or leaves out with the accounts tenants pay back.
  * - Expenses: the cost ledger's lines (lib/costLedger.ts) by type — each bill account, logged expense, tax year,
  *   policy and loan — on the paid or billed basis. A bill account lists the kinds of charge its bills printed (a
  *   hauler's contamination charge, an environmental fee…), and every line its late fees and penalties: the bills'
@@ -13,15 +14,20 @@
  * - Accounts a loan's escrow pays are counted only when debt service is left out (otherwise the loan payment holds them).
  *
  * The picks are kept per property (`app_settings` `pnl-picks:<userId>:<propertyId>`), so the statement opens the way
- * it was left. PDF and CSV are the same statement as files.
+ * it was left. PDF and CSV are the same statement as files, made for a lender or buyer: units, never tenants' names;
+ * how the figures were counted, never what the owner left out; plain or on the Sollux letterhead; the total, a month
+ * and a year with each line's share of income, or a column per month (a T-12).
  */
-import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import { PDFDocument, StandardFonts, LineCapStyle, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import { db } from '../config/db';
 import { buildLedger } from '../lib/costLedger';
 import { typeOfAccount, operatingCharge, monthsBetween } from '../lib/costTypes';
 import { billMonthsFor } from './billMonths';
 import { monthRentDue } from '../lib/rentDue';
-import { applyPicks, chargeKey, cleanPicks, DEFAULT_PICKS, EXPENSE_ORDER, SECTION_LABELS, type Basis, type PnlCharge, type PnlLine, type PnlPicks, type PnlRaw, type PnlSection, type PickedStatement } from '../lib/pnlStatement';
+import {
+  applyPicks, chargeKey, cleanPicks, DEFAULT_PICKS, EXPENSE_ORDER, INCOME_ORDER, SECTION_LABELS, fileSections, methodNotes, statementTitle,
+  type Basis, type PnlCharge, type PnlLine, type PnlPicks, type PnlRaw, type PnlSection, type FileSection,
+} from '../lib/pnlStatement';
 import { printable, wrap } from './rentLedger';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -92,20 +98,55 @@ export async function pnlRaw(userId: string, propertyId: string, from: string, t
       utilityCharges: { select: { amount: true } },
     },
   });
-  const leaseName = (l: typeof leases[number]) => [l.unit.unitLabel, l.leaseTenants.map(t => t.tenant.fullName).join(' & ') || null].filter(Boolean).join(' · ') || 'Lease';
+  // Rent is named by its unit: the files go to lenders and buyers, so never by the tenant. Two leases of one unit in
+  // the months shown are told apart by when each ran.
+  const sameUnit = new Map<string, number>();
+  for (const l of leases) { const u = l.unit.unitLabel?.trim() || 'Rent'; sameUnit.set(u, (sameUnit.get(u) ?? 0) + 1); }
+  const span = (l: typeof leases[number]) => {
+    const mon = (d: Date) => `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+    const a = l.startDate ? mon(l.startDate) : null;
+    const b = l.status === 'ACTIVE' || !l.endDate ? 'now' : mon(l.endDate);
+    return a ? `${a} – ${b}` : b;
+  };
+  const unitName = (l: typeof leases[number]) => {
+    const u = l.unit.unitLabel?.trim() || 'Rent';
+    return (sameUnit.get(u) ?? 0) > 1 ? `${u} (${span(l)})` : u;
+  };
+  const who = (l: typeof leases[number]) => l.leaseTenants.map(t => t.tenant.fullName).join(' & ') || null;
   // Utilities billed with the rent: their share of what the tenant pays.
   const utilShare = (l: typeof leases[number]) => { const rent = num(l.rentAmount); const u = l.utilityCharges.reduce((t, c) => t + num(c.amount), 0); return rent > 0 && u > 0 ? Math.min(1, u / rent) : 0; };
+  // What the rent roll asks of each lease each month it ran (the part month at move-in).
+  const rentDue = (l: typeof leases[number], m: string) => {
+    const mStart = new Date(`${m}-01T00:00:00.000Z`);
+    const [y, mo] = m.split('-').map(Number);
+    const mEnd = new Date(Date.UTC(y, mo, 1));
+    if (l.status === 'PENDING') return 0;
+    if (l.startDate && l.startDate >= mEnd) return 0;
+    if (l.status !== 'ACTIVE' && l.endDate && l.endDate < mStart) return 0;
+    return monthRentDue({ rentAmount: l.rentAmount, startDate: l.startDate, firstMonthRent: l.firstMonthRent, proratedNextMonth: l.proratedNextMonth } as any, mStart) || 0;
+  };
   const rentLines = new Map<string, PnlLine>(), withRentUtil = new Map<string, PnlLine>();
   const rentLine = (l: typeof leases[number]) => {
     let line = rentLines.get(l.id);
-    if (!line) { line = { key: `rent:${l.id}`, label: leaseName(l), sub: l.status === 'ACTIVE' ? null : l.status.toLowerCase(), link: `/tenants/ledger/${l.id}`, months: zero() }; rentLines.set(l.id, line); }
+    if (!line) { line = { key: `rent:${l.id}`, label: unitName(l), who: who(l), sub: l.status === 'ACTIVE' ? null : l.status.toLowerCase(), link: `/tenants/ledger/${l.id}`, months: zero(), due: zero() }; rentLines.set(l.id, line); }
     return line;
   };
   const utilLine = (l: typeof leases[number]) => {
     let line = withRentUtil.get(l.id);
-    if (!line) { line = { key: `rentutil:${l.id}`, label: `${leaseName(l)} — utilities billed with rent`, months: zero() }; withRentUtil.set(l.id, line); }
+    if (!line) { line = { key: `rentutil:${l.id}`, label: `${unitName(l)} — utilities billed with rent`, who: who(l), months: zero(), due: zero() }; withRentUtil.set(l.id, line); }
     return line;
   };
+  // The rent roll, for counting from one month (whatever the basis).
+  for (const l of leases) {
+    const share = utilShare(l);
+    for (const m of months) {
+      const due = rentDue(l, m);
+      if (!due) continue;
+      const util = r2(due * share);
+      rentLine(l).due![m] = r2(due - util);
+      if (util) utilLine(l).due![m] = util;
+    }
+  }
   if (basis === 'paid') {
     const pays = await db.rentPayment.findMany({ where: { leaseId: { in: leases.map(l => l.id) }, status: 'RECEIVED', paidDate: { gte: start, lt: end } }, select: { leaseId: true, amount: true, paidDate: true } });
     for (const p of pays) {
@@ -115,22 +156,9 @@ export async function pnlRaw(userId: string, propertyId: string, from: string, t
       if (util) utilLine(l).months[m] = r2((utilLine(l).months[m] ?? 0) + util);
     }
   } else {
-    // The rent roll: each month a lease ran, its rent for that month (the part month at move-in), none ahead of today.
-    for (const l of leases) {
-      for (const m of months) {
-        if (m > thisMonth) continue;
-        const mStart = new Date(`${m}-01T00:00:00.000Z`);
-        const [y, mo] = m.split('-').map(Number);
-        const mEnd = new Date(Date.UTC(y, mo, 1));
-        if (l.startDate && l.startDate >= mEnd) continue;
-        if (l.status !== 'ACTIVE' && l.endDate && l.endDate < mStart) continue;
-        if (l.status === 'PENDING') continue;
-        const due = monthRentDue({ rentAmount: l.rentAmount, startDate: l.startDate, firstMonthRent: l.firstMonthRent, proratedNextMonth: l.proratedNextMonth } as any, mStart);
-        if (!due) continue;
-        const util = r2(due * utilShare(l));
-        rentLine(l).months[m] = r2(rentLine(l).months[m] + due - util);
-        if (util) utilLine(l).months[m] = r2(utilLine(l).months[m] + util);
-      }
+    // The rent roll: each month a lease ran, its rent for that month, none ahead of today.
+    for (const line of [...rentLines.values(), ...withRentUtil.values()]) {
+      for (const m of months) if (m <= thisMonth) line.months[m] = line.due![m] ?? 0;
     }
     // Fees charged to tenants (late fees, pet fees…), by kind.
     const charges = await db.rentCharge.findMany({ where: { leaseId: { in: leases.map(l => l.id) }, periodDate: { gte: start, lt: end } }, select: { kind: true, amount: true, periodDate: true, chargedOn: true } });
@@ -145,7 +173,8 @@ export async function pnlRaw(userId: string, propertyId: string, from: string, t
     }
     for (const l of byKind.values()) if (nonZero(l)) section('OTHER_INCOME', 'income').lines.push(l);
   }
-  for (const l of rentLines.values()) if (nonZero(l)) section('RENT', 'income').lines.push(l);
+  const hasDue = (l: PnlLine) => Object.values(l.due ?? {}).some(v => Math.abs(v) > 0.004);
+  for (const l of rentLines.values()) if (nonZero(l) || hasDue(l)) section('RENT', 'income').lines.push(l);
   section('RENT', 'income').lines.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
 
   // Utilities paid back: invoices (billed) or their payments (paid), and utilities billed with the rent.
@@ -155,7 +184,7 @@ export async function pnlRaw(userId: string, propertyId: string, from: string, t
     const by = new Map<string, PnlLine>();
     for (const p of pays) {
       const l = leases.find(x => x.id === p.leaseId)!;
-      const line = by.get(l.id) ?? { key: `reimb:${l.id}`, label: leaseName(l), months: zero() };
+      const line = by.get(l.id) ?? { key: `reimb:${l.id}`, label: unitName(l), who: who(l), months: zero() };
       line.months[ym(p.paidDate)] = r2(line.months[ym(p.paidDate)] + num(p.amount));
       by.set(l.id, line);
     }
@@ -168,14 +197,15 @@ export async function pnlRaw(userId: string, propertyId: string, from: string, t
     const by = new Map<string, PnlLine>();
     for (const inv of invoices) {
       const l = leases.find(x => x.id === inv.reimbursement.leaseId)!;
-      const line = by.get(l.id) ?? { key: `reimb:${l.id}`, label: leaseName(l), months: zero() };
+      const line = by.get(l.id) ?? { key: `reimb:${l.id}`, label: unitName(l), who: who(l), months: zero() };
       const m = ym(inv.periodEnd);
       line.months[m] = r2(line.months[m] + num(inv.total) + num(inv.creditApplied));
       by.set(l.id, line);
     }
     reimb.lines.push(...[...by.values()].filter(nonZero));
   }
-  reimb.lines.push(...[...withRentUtil.values()].filter(nonZero));
+  reimb.lines.push(...[...withRentUtil.values()].filter(l => nonZero(l) || hasDue(l)));
+  reimb.lines.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
 
   // ── Expenses: the cost ledger's lines ──
   const ledger = await buildLedger(userId, from, to, propertyId);
@@ -238,13 +268,36 @@ export async function pnlRaw(userId: string, propertyId: string, from: string, t
     }
   }
 
+  // Each account's kind (the files' totals by kind), and the accounts tenants pay back: those their reimbursement
+  // set-ups name, else every account on the property of the kinds they share, and any whose bills went on an invoice.
+  const propAccounts = await db.utilityAccount.findMany({ where: { propertyId, isPersonal: false }, select: { id: true, category: true } });
+  const kindOf = new Map(propAccounts.map(a => [a.id, a.category as string]));
+  const setups = await db.utilityReimbursement.findMany({ where: { leaseId: { in: leases.map(l => l.id) }, enabled: true }, select: { rulesJson: true, accountIdsJson: true } });
+  const billedBack = new Set<string>();
+  for (const su of setups) {
+    const ids = Array.isArray(su.accountIdsJson) ? (su.accountIdsJson as unknown[]).filter((x): x is string => typeof x === 'string') : [];
+    if (ids.length) { ids.forEach(id => billedBack.add(id)); continue; }
+    const cats = new Set((Array.isArray(su.rulesJson) ? su.rulesJson as any[] : []).map(r => r?.category).filter(Boolean));
+    for (const a of propAccounts) if (cats.has(a.category)) billedBack.add(a.id);
+  }
+  const invoiced = await db.reimbursementInvoiceLine.findMany({
+    where: { statementId: { not: null }, invoice: { status: { notIn: ['DRAFT', 'VOID'] }, reimbursement: { leaseId: { in: leases.map(l => l.id) } } } },
+    select: { statementId: true },
+  });
+  if (invoiced.length) {
+    const st = await db.statement.findMany({ where: { id: { in: invoiced.map(i => i.statementId!) } }, select: { utilityAccountId: true }, distinct: ['utilityAccountId'] });
+    st.forEach(x => billedBack.add(x.utilityAccountId));
+  }
+
   for (const l of ledger.lines) {
     const type = l.type;
+    const accountId = l.source === 'account' ? l.key.slice('account:'.length) : null;
     const line: PnlLine = {
       key: l.key, label: l.label, sub: l.sub, link: l.link,
       months: Object.fromEntries(months.map(m => [m, r2(l.months[m]?.[field] ?? 0)])),
+      ...(accountId ? { kind: kindOf.get(accountId) ?? null, ...(type === 'UTILITIES' && billedBack.has(accountId) ? { billedBack: true } : {}) } : {}),
     };
-    const id = l.source === 'account' ? l.key.slice('account:'.length) : l.key;
+    const id = accountId ?? l.key;
     const c = chargesBy.get(id)?.list();
     if (c?.length) line.charges = c;
     if (nonZero(line)) section(type, 'expense').lines.push(line);
@@ -253,7 +306,7 @@ export async function pnlRaw(userId: string, propertyId: string, from: string, t
   for (const a of escrowedAccounts) {
     const type = typeOfAccount(a.category, a.providerName);
     if (!type || type === 'DEBT_SERVICE') continue;
-    const line: PnlLine = { key: `account:${a.id}`, label: a.providerName, sub: 'paid from the loan’s escrow', link: `/properties/${a.propertyId}/utilities/${a.id}`, months: zero(), escrowed: true };
+    const line: PnlLine = { key: `account:${a.id}`, label: a.providerName, sub: 'paid from the loan’s escrow', link: `/properties/${a.propertyId}/utilities/${a.id}`, months: zero(), escrowed: true, kind: a.category };
     for (const s of statements.filter(x => x.utilityAccountId === a.id)) {
       const m = monthOf.get(s.id)?.month || ym(s.statementDate);
       if (line.months[m] !== undefined) line.months[m] = r2(line.months[m] + operatingCharge(s));
@@ -263,10 +316,11 @@ export async function pnlRaw(userId: string, propertyId: string, from: string, t
     if (nonZero(line)) section(type, 'expense').lines.push(line);
   }
 
-  const order = ['RENT', 'REIMBURSEMENTS', 'OTHER_INCOME', ...EXPENSE_ORDER];
+  const order = [...INCOME_ORDER, ...EXPENSE_ORDER];
   const raw: PnlRaw = {
     months,
     sections: order.map(k => sections.get(k)).filter((s): s is PnlSection => !!s && (s.lines.length > 0 || s.key === 'RENT')),
+    units: await db.unit.count({ where: { propertyId } }),
   };
   return { property: { id: property.id, name: property.nickname || property.address, address: [property.address, property.city, property.state].filter(Boolean).join(', ') }, raw };
 }
@@ -278,107 +332,188 @@ export async function pnlStatement(userId: string, propertyId: string, from: str
   return { property, from, to, basis, ...applyPicks(raw, p) };
 }
 
-// ── Files ──
+// ── Files: what a lender or buyer reads — units, not tenants; how it was counted, not what was left out ──
 
-const money = (n: number) => `${n < -0.004 ? '-' : ''}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const money = (n: number, cents = true) => `${n < -0.004 ? '-' : ''}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0 })}`;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const monthName = (m: string) => `${MONTHS[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}`;
+const shortMonth = (m: string) => `${MONTHS[Number(m.slice(5)) - 1]} ${m.slice(2, 4)}`;
 export const periodWords = (from: string, to: string) => (from === to ? monthName(from) : `${monthName(from)} – ${monthName(to)}`);
 const basisWords = (b: Basis) => (b === 'paid' ? 'Cash basis (what was paid and received)' : 'Billed basis (what was billed and charged)');
+const today = () => { const d = new Date(); return `${monthName(d.toISOString().slice(0, 7)).replace(/ \d{4}$/, '')} ${d.getUTCDate()}, ${d.getUTCFullYear()}`; };
 
-/** What the statement leaves out, in words, for the file's notes. */
-export function leftOutNotes(s: PickedStatement & { basis: Basis }): string[] {
-  const out: string[] = [];
-  const offLines = s.sections.flatMap(x => x.lines.filter(l => l.leftOutBy === 'owner').map(l => `${l.label} (${money(l.amount)})`));
-  if (offLines.length) out.push(`Left out: ${offLines.join(', ')}.`);
-  const offCharges = s.sections.flatMap(x => x.lines.flatMap(l => (l.charges ?? []).filter(c => c.off && l.included).map(c => `${c.label} on ${l.label} (${money(c.total)})`)));
-  if (offCharges.length) out.push(`Charges left out: ${offCharges.join(', ')}.`);
-  if (s.picks.reimbursements === 'offset' && s.offset) out.push(`Utilities paid back by tenants (${money(s.offset.total)}) are taken off the utility costs.`);
-  if (s.picks.reimbursements === 'exclude') out.push('Utilities paid back by tenants are left out.');
-  if (!s.picks.debtService) out.push('Debt service is left out (an operating statement).');
-  if (!s.picks.capital) out.push('Capital improvements are left out.');
-  return out;
+type Statement = Awaited<ReturnType<typeof pnlStatement>>;
+
+/** The rows the files print, in order: headings, lines, section totals, the statement's totals. */
+interface Row { kind: 'heading' | 'section' | 'single' | 'line' | 'subtotal' | 'total' | 'grand'; label: string; months?: Record<string, number>; amount?: number }
+function fileRows(s: Statement): Row[] {
+  const secs = fileSections(s);
+  const rows: Row[] = [];
+  const block = (list: FileSection[]) => {
+    for (const sec of list) {
+      // One line named for its section ("Insurance", "Vacancy and credit loss (5% of rent)") is the section's own row.
+      const only = sec.lines.length === 1 ? sec.lines[0] : null;
+      if (only && only.label.toLowerCase().startsWith(sec.label.toLowerCase())) { rows.push({ kind: 'single', label: only.label, months: sec.months, amount: sec.total }); continue; }
+      rows.push({ kind: 'section', label: sec.label });
+      for (const l of sec.lines) rows.push({ kind: 'line', label: l.label, months: l.months, amount: l.amount });
+      if (sec.lines.length > 1) rows.push({ kind: 'subtotal', label: `Total ${sec.label.toLowerCase()}`, months: sec.months, amount: sec.total });
+    }
+  };
+  const t = s.totals;
+  rows.push({ kind: 'heading', label: 'Income' });
+  block(secs.filter(x => x.kind === 'income'));
+  rows.push({ kind: 'total', label: 'Total income', months: t.months.income, amount: t.income });
+  rows.push({ kind: 'heading', label: 'Operating expenses' });
+  block(secs.filter(x => x.kind === 'expense' && x.key !== 'CAPITAL' && x.key !== 'DEBT_SERVICE'));
+  rows.push({ kind: 'total', label: 'Total operating expenses', months: t.months.operating, amount: t.operating });
+  rows.push({ kind: 'grand', label: 'Net operating income', months: t.months.noi, amount: t.noi });
+  const below = secs.filter(x => (x.key === 'CAPITAL' && s.picks.capital) || (x.key === 'DEBT_SERVICE' && s.picks.debtService));
+  if (below.length) {
+    block(below);
+    rows.push({ kind: 'grand', label: 'Net cash flow', months: t.months.net, amount: t.net });
+  }
+  return rows;
 }
 
-export async function pnlPdf(s: Awaited<ReturnType<typeof pnlStatement>>): Promise<Uint8Array> {
+const INK = rgb(0.11, 0.13, 0.19), MUTED = rgb(0.42, 0.45, 0.5), ACCENT = rgb(0.72, 0.4, 0.29), TINT = rgb(0.937, 0.914, 0.894), RULE = rgb(0.85, 0.83, 0.8);
+
+export async function pnlPdf(s: Statement): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const regular = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
-  const W = 612, H = 792, M = 54, AMT = W - M;
+  const branded = s.picks.style === 'branded';
+  // A column per month (a T-12) when there are twelve or fewer; else a month's figure and the total.
+  const columns = s.picks.columns === 'months' && s.months.length > 12 ? 'monthly' : s.picks.columns;
+  const landscape = columns === 'months';
+  const W = landscape ? 792 : 612, H = landscape ? 612 : 792, M = landscape ? 36 : 54, AMT = W - M;
+  const n = s.months.length;
+  const income = s.totals.income;
+  // The figure columns: [heading, width, value of a row].
+  type Col = { head: string; width: number; value: (r: Row) => string };
+  const cols: Col[] = columns === 'months'
+    ? [...s.months.map(m => ({ head: shortMonth(m), width: 0, value: (r: Row) => (r.months ? money(r.months[m] ?? 0, false) : '') })),
+      { head: n === 12 ? 'T-12' : 'Total', width: 0, value: (r: Row) => (r.amount != null ? money(r.amount, false) : '') }]
+    : columns === 'monthly'
+      ? [{ head: 'A month', width: 78, value: (r: Row) => (r.amount != null ? money(r.amount / Math.max(1, n)) : '') },
+        { head: n === 12 ? 'A year' : `${n} months`, width: 88, value: (r: Row) => (r.amount != null ? money(r.amount) : '') },
+        { head: '% of income', width: 62, value: (r: Row) => (r.amount != null && Math.abs(income) > 0.004 && r.kind !== 'heading' ? `${((r.amount / income) * 100).toFixed(1)}%` : '') }]
+      : [{ head: '', width: 96, value: (r: Row) => (r.amount != null ? money(r.amount) : '') }];
+  const labelW = landscape ? 150 : W - 2 * M - cols.reduce((t, c) => t + c.width, 0) - 8;
+  if (landscape) { const each = (W - 2 * M - labelW) / cols.length; cols.forEach(c => { c.width = each; }); }
+  const figSize = landscape ? 6.6 : 9.5;
+
   let page: PDFPage = doc.addPage([W, H]);
   let y = H - M;
-  const text = (t: string, x: number, size: number, font: PDFFont, color = rgb(0.1, 0.1, 0.1)) => page.drawText(printable(font, t), { x, y, size, font, color });
-  const right = (t: string, xr: number, size: number, font: PDFFont, color = rgb(0.1, 0.1, 0.1)) => {
+  const pages: PDFPage[] = [page];
+  const text = (t: string, x: number, size: number, font: PDFFont, color = INK) => page.drawText(printable(font, t), { x, y, size, font, color });
+  const right = (t: string, xr: number, size: number, font: PDFFont, color = INK) => {
     const p = printable(font, t); page.drawText(p, { x: xr - font.widthOfTextAtSize(p, size), y, size, font, color });
   };
-  const need = (h: number) => { if (y - h < M) { page = doc.addPage([W, H]); y = H - M; } };
-  const rule = (weight = 0.5) => { page.drawLine({ start: { x: M, y: y + 9 }, end: { x: AMT, y: y + 9 }, thickness: weight, color: rgb(0.6, 0.6, 0.6) }); };
+  const rule = (weight = 0.5, color = RULE, from = M) => page.drawLine({ start: { x: from, y: y + (landscape ? 7 : 9) }, end: { x: AMT, y: y + (landscape ? 7 : 9) }, thickness: weight, color });
 
-  text('Profit and loss statement', M, 16, bold); y -= 20;
-  text(s.property.name, M, 11, bold); y -= 14;
-  if (s.property.address && s.property.address !== s.property.name) { text(s.property.address, M, 9, regular, rgb(0.35, 0.35, 0.35)); y -= 12; }
-  text(`${periodWords(s.from, s.to)} · ${basisWords(s.basis)}`, M, 9, regular, rgb(0.35, 0.35, 0.35)); y -= 24;
+  // ── Header ──
+  const title = statementTitle(s);
+  const metaLine = `${periodWords(s.from, s.to)} · ${basisWords(s.basis)}`;
+  if (branded) {
+    page.drawSvgPath('M4 20V10l8-6 8 6v10 M9 20v-6h6v6', { x: M - 3, y: y + 18, scale: 1.1, borderColor: ACCENT, borderWidth: 2, borderLineCap: LineCapStyle.Round });
+    text('S O L L U X', M + 34, 17, bold);
+    right(title.toUpperCase(), AMT, 8.5, bold);
+    page.drawLine({ start: { x: AMT - 80, y: y - 6 }, end: { x: AMT, y: y - 6 }, thickness: 1.5, color: ACCENT });
+    y -= 40;
+    text(s.property.name, M, 18, bold); y -= 16;
+    if (s.property.address && s.property.address !== s.property.name) { text(s.property.address, M, 9.5, regular, MUTED); y -= 13; }
+    text(metaLine, M, 9.5, regular, MUTED); y -= 22;
+  } else {
+    text(title, M, 16, bold); y -= 20;
+    text(s.property.name, M, 11, bold); y -= 14;
+    if (s.property.address && s.property.address !== s.property.name) { text(s.property.address, M, 9, regular, MUTED); y -= 12; }
+    text(metaLine, M, 9, regular, MUTED); y -= 22;
+  }
 
-  const row = (label: string, amount: number | null, o: { indent?: number; bold?: boolean; size?: number; muted?: boolean } = {}) => {
-    const size = o.size ?? 9.5; const font = o.bold ? bold : regular; const color = o.muted ? rgb(0.45, 0.45, 0.45) : rgb(0.1, 0.1, 0.1);
-    const lines = wrap(font, label, size, AMT - M - 110 - (o.indent ?? 0));
-    need(lines.length * (size + 3) + 2);
-    lines.forEach((ln, i) => { text(ln, M + (o.indent ?? 0), size, font, color); if (i === 0 && amount != null) right(money(amount), AMT, size, font, color); y -= size + 3; });
+  const colHeads = () => {
+    if (columns === 'total') return;
+    let x = M + labelW;
+    for (const c of cols) { x += c.width; right(c.head, x - 2, landscape ? 6.6 : 8, bold, branded ? ACCENT : MUTED); }
+    page.drawLine({ start: { x: M, y: y - 4 }, end: { x: AMT, y: y - 4 }, thickness: 0.6, color: RULE });
+    y -= landscape ? 16 : 20;
   };
-  const sectionBlock = (sec: PickedStatement['sections'][number], label: string) => {
-    if (!sec.included && sec.key !== 'REIMBURSEMENTS') return;
-    const shown = sec.lines.filter(l => l.included);
-    if (!shown.length && !(sec.key === 'UTILITIES' && s.offset)) return;
-    row(label, null, { bold: true, size: 10 });
-    for (const l of shown) {
-      row(`${l.label}${l.sub ? ` (${l.sub})` : ''}`, l.amount, { indent: 12 });
-      if (l.chargesOff > 0.004) row(`less charges left out: ${(l.charges ?? []).filter(c => c.off).map(c => c.label).join(', ')}`, null, { indent: 24, size: 8, muted: true });
-    }
-    if (sec.key === 'UTILITIES' && s.offset && s.offset.total) row('Less: paid back by tenants', -s.offset.total, { indent: 12 });
-    y -= 1; rule(); row(`Total ${label.toLowerCase()}`, sec.total, { bold: true }); y -= 8;
+  const need = (h: number) => {
+    if (y - h >= M + (branded ? 14 : 0)) return;
+    page = doc.addPage([W, H]); pages.push(page); y = H - M;
+    text(`${s.property.name} · ${title}`, M, 8, regular, MUTED); y -= 16;
+    colHeads();
   };
+  colHeads();
 
-  row('INCOME', null, { bold: true, size: 11 }); y -= 2;
-  for (const sec of s.sections.filter(x => x.kind === 'income')) if (sec.included) sectionBlock(sec, sec.label);
-  rule(1); row('Total income', s.totals.income, { bold: true, size: 10.5 }); y -= 14;
+  const rowsOut = fileRows(s);
+  for (const [ri, r] of rowsOut.entries()) {
+    const size = r.kind === 'grand' ? (landscape ? 8 : 11) : r.kind === 'heading' ? (landscape ? 8.5 : 11) : r.kind === 'total' ? (landscape ? 7.5 : 10) : landscape ? 7 : 9.5;
+    const font = r.kind === 'line' ? regular : bold;
+    const indent = r.kind === 'line' ? 12 : 0;
+    const lines = wrap(font, r.label, size, labelW - indent - 6);
+    const h = lines.length * (size + 3) + (r.kind === 'heading' ? 6 : r.kind === 'grand' || r.kind === 'total' ? 6 : 1);
+    need(h + 4);
+    if (r.kind === 'heading') { y -= 2; text(r.label.toUpperCase(), M, size, bold, branded ? ACCENT : INK); y -= size + 5; continue; }
+    if (r.kind === 'section') { text(r.label, M, size, bold); y -= size + 3; continue; }
+    if (r.kind === 'total' || r.kind === 'grand') {
+      y -= 4;
+      if (branded) page.drawRectangle({ x: M - 4, y: y - 4, width: AMT - M + 8, height: size + 8, color: r.kind === 'grand' ? TINT : rgb(0.975, 0.965, 0.955) });
+      page.drawLine({ start: { x: M, y: y + size + 4 }, end: { x: AMT, y: y + size + 4 }, thickness: r.kind === 'grand' ? 1.2 : 0.8, color: r.kind === 'grand' && branded ? ACCENT : rgb(0.55, 0.55, 0.55) });
+    } else if (r.kind === 'subtotal') rule(0.4);
+    lines.forEach((ln, i) => {
+      text(ln, M + indent, size, font, r.kind === 'subtotal' ? MUTED : INK);
+      if (i === 0) {
+        let x = M + labelW;
+        for (const c of cols) { x += c.width; right(c.value(r), x - 2, r.kind === 'line' ? figSize : Math.min(size, landscape ? 7 : size), font, r.kind === 'subtotal' ? MUTED : INK); }
+      }
+      y -= size + 3;
+    });
+    // A section's last line, with no total under it, ends the section.
+    const endsSection = r.kind === 'line' && !['line', 'subtotal'].includes(rowsOut[ri + 1]?.kind ?? '');
+    y -= r.kind === 'grand' || r.kind === 'total' ? 9 : r.kind === 'subtotal' || r.kind === 'single' || endsSection ? 6 : 0;
+  }
 
-  row('OPERATING EXPENSES', null, { bold: true, size: 11 }); y -= 2;
-  for (const sec of s.sections.filter(x => x.kind === 'expense' && x.key !== 'CAPITAL' && x.key !== 'DEBT_SERVICE')) sectionBlock(sec, sec.label);
-  rule(1); row('Total operating expenses', s.totals.operating, { bold: true, size: 10.5 }); y -= 14;
-  rule(1.2); row('Net operating income', s.totals.noi, { bold: true, size: 11.5 }); y -= 14;
-
-  const cap = s.sections.find(x => x.key === 'CAPITAL'), debt = s.sections.find(x => x.key === 'DEBT_SERVICE');
-  if (s.picks.capital && cap) sectionBlock(cap, cap.label);
-  if (s.picks.debtService && debt) sectionBlock(debt, debt.label);
-  if (s.picks.capital || s.picks.debtService) { rule(1.2); row('Net cash flow', s.totals.net, { bold: true, size: 11.5 }); y -= 14; }
-
-  const notes = leftOutNotes(s);
-  if (notes.length) { y -= 4; row('Notes', null, { bold: true, size: 9 }); for (const n of notes) row(n, null, { size: 8.5, muted: true }); }
-  y -= 6; row(`Prepared ${new Date().toISOString().slice(0, 10)} from Sollux records.`, null, { size: 8, muted: true });
+  const notes = methodNotes(s);
+  if (notes.length) {
+    y -= 4; need(16 + notes.length * 12);
+    text('Notes', M, 9, bold, MUTED); y -= 12;
+    for (const note of notes) for (const ln of wrap(regular, note, 8.5, AMT - M)) { need(12); text(ln, M, 8.5, regular, MUTED); y -= 11; }
+  }
+  if (!branded) { y -= 6; need(12); text(`Prepared ${today()}.`, M, 8, regular, MUTED); }
+  if (branded) {
+    pages.forEach((pg, i) => {
+      const foot = `Prepared with Sollux · ${today()}`;
+      pg.drawLine({ start: { x: M, y: M - 6 }, end: { x: AMT, y: M - 6 }, thickness: 0.5, color: RULE });
+      pg.drawText(printable(regular, foot), { x: M, y: M - 18, size: 7.5, font: regular, color: MUTED });
+      const pn = `${i + 1} of ${pages.length}`;
+      pg.drawText(pn, { x: AMT - regular.widthOfTextAtSize(pn, 7.5), y: M - 18, size: 7.5, font: regular, color: MUTED });
+    });
+  }
   return doc.save();
 }
 
-/** The statement as a spreadsheet: one row per line, a column per month and the total. */
-export function pnlCsv(s: Awaited<ReturnType<typeof pnlStatement>>): string {
+/** The statement as a spreadsheet: one row per line (no tenants, nothing left out), a column per month and the total. */
+export function pnlCsv(s: Statement): string {
   const q = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
-  const rows: string[][] = [['Section', 'Line', 'Counted', ...s.months.map(monthName), 'Total']];
   const fig = (n: number) => n.toFixed(2);
-  for (const sec of s.sections) {
-    for (const l of sec.lines) {
-      rows.push([sec.label, l.label + (l.sub ? ` (${l.sub})` : ''), l.included ? 'yes' : `no (${l.leftOutBy})`, ...s.months.map(m => fig(l.counted[m] ?? 0)), fig(l.amount)]);
-      for (const c of l.charges ?? []) if (c.off) rows.push([sec.label, `  ${c.label} (left out of ${l.label})`, 'no', ...s.months.map(m => fig(-(c.months[m] ?? 0))), fig(-c.total)]);
-    }
-    if (sec.key === 'UTILITIES' && s.offset) rows.push([sec.label, 'Less: paid back by tenants', 'yes', ...s.months.map(m => fig(-(s.offset!.months[m] ?? 0))), fig(-s.offset.total)]);
-    rows.push([sec.label, `Total ${sec.label.toLowerCase()}`, sec.included ? 'yes' : 'no', ...s.months.map(m => fig(sec.months[m] ?? 0)), fig(sec.total)]);
+  const rows: string[][] = [
+    [statementTitle(s)], [s.property.name], ...(s.property.address && s.property.address !== s.property.name ? [[s.property.address]] : []),
+    [`${periodWords(s.from, s.to)} · ${basisWords(s.basis)}`], [],
+    ['Section', 'Line', ...s.months.map(monthName), 'Total'],
+  ];
+  let section = '';
+  for (const r of fileRows(s)) {
+    if (r.kind === 'heading') { section = ''; continue; }
+    if (r.kind === 'section') { section = r.label; continue; }
+    rows.push([r.kind === 'line' || r.kind === 'subtotal' ? section : '', r.label, ...s.months.map(m => fig(r.months?.[m] ?? 0)), fig(r.amount ?? 0)]);
+    if (r.kind === 'single' || r.kind === 'subtotal') section = '';
   }
-  const t = s.totals;
-  rows.push(['', 'Total income', '', ...s.months.map(m => fig(t.months.income[m])), fig(t.income)]);
-  rows.push(['', 'Total operating expenses', '', ...s.months.map(m => fig(t.months.operating[m])), fig(t.operating)]);
-  rows.push(['', 'Net operating income', '', ...s.months.map(m => fig(t.months.noi[m])), fig(t.noi)]);
-  if (s.picks.capital || s.picks.debtService) rows.push(['', 'Net cash flow', '', ...s.months.map(m => fig(t.months.net[m])), fig(t.net)]);
+  const notes = methodNotes(s);
+  if (notes.length) { rows.push([]); for (const note of notes) rows.push(['Note', note]); }
   return rows.map(r => r.map(q).join(',')).join('\n') + '\n';
 }
 
 export function pnlFileName(s: { property: { name: string }; from: string; to: string }, ext: 'pdf' | 'csv') {
   return `P&L ${s.property.name} ${s.from}${s.to !== s.from ? ` to ${s.to}` : ''}.${ext}`.replace(/[\\/:*?"<>|]/g, '-');
 }
+

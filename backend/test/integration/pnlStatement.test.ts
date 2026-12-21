@@ -3,7 +3,9 @@
  * by tenants, a hauler whose bills carry a contamination charge and a late fee, a water bill with a penalty, a repair;
  * the owner's picks (the contamination charge left out, every late fee and penalty left out, a space left out, the
  * paid-back utilities taken off the utilities) saved and read back; the billed basis from the rent roll; the PDF and the
- * CSV; another owner refused.
+ * CSV, which name units and never what was left out; rent counted from one month's rent roll, a figure set by hand, a
+ * line of the owner's own, a lender's adjustments, the paid-back utilities left out with the bill they pay; another
+ * owner refused.
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -93,8 +95,45 @@ test('the PDF and the CSV are the same statement', { skip }, async () => {
   assert.equal(pdf.headers.get('content-type'), 'application/pdf');
   assert.ok((await pdf.arrayBuffer()).byteLength > 1000);
   const csv = await (await fetch(`${api.url}/api/pnl/statement/${ids.p}.csv?${q}&basis=paid`)).text();
-  assert.match(csv, /Net operating income,,[-\d.]+,[-\d.]+,350\.00/);
-  assert.match(csv, /Contamination Charge \(left out of Valley Disposal\)/);
+  assert.match(csv, /,Net operating income,[-\d.]+,[-\d.]+,350\.00/);
+  // For a lender or buyer: the unit, never the tenant; nothing about what was left out.
+  assert.match(csv, /Rent,Space 1,800\.00,800\.00,1600\.00/);
+  assert.doesNotMatch(csv, /Jordan|Rivera|Tomas|Vela|Space 2|Contamination|[Ll]ate fee|left out/);
+  const json = await get(`/pnl/statement/${ids.p}?${q}&basis=paid`);
+  assert.deepEqual([line(json, `rent:${ids.a}`).label, line(json, `rent:${ids.a}`).who], ['Space 1', 'Jordan Rivera'], 'the page keeps who is on the lease');
+});
+
+test('counted from one month, a figure set by hand, a line of the owner’s own, a lender’s adjustments; the letterhead and a T-12', { skip }, async () => {
+  const { db } = api;
+  // City Water is paid back by Space 1's tenant.
+  await db.utilityReimbursement.create({ data: { leaseId: ids.a, rulesJson: [{ category: 'WATER', mode: 'FULL', value: 100 }] } as any });
+  const put = (body: object) => fetch(`${api.url}/api/pnl/statement/${ids.p}/picks`, { method: 'PUT', headers: json, body: JSON.stringify(body) });
+  assert.equal((await put({
+    count: { RENT: 'month', REIMBURSEMENTS: 'month' }, countMonth: M2, set: { [`account:${ids.water}`]: { amount: 100, per: 'month' } },
+    added: [{ id: 'land1', section: 'MAINTENANCE', label: 'Landscaping', amount: 150, per: 'month' }],
+    adjust: { vacancyPct: 5, reservesPerUnit: 240 }, style: 'branded', columns: 'months', detail: 'summary',
+  })).status, 200);
+  let s = await get(`/pnl/statement/${ids.p}?${q}&basis=paid`);
+  assert.equal(s.sections.find((x: any) => x.key === 'RENT').total, 3100, 'both spaces from the rent roll, two months');
+  assert.equal(line(s, `account:${ids.water}`).amount, 200);
+  assert.equal(line(s, `account:${ids.water}`).billedBack, true);
+  assert.equal(s.sections.find((x: any) => x.key === 'MAINTENANCE').total, 200 + 300);
+  assert.equal(s.sections.find((x: any) => x.key === 'VACANCY').total, -155);
+  assert.equal(s.sections.find((x: any) => x.key === 'RESERVES').total, 80, '$240 a unit a year, 2 units, 2 months');
+  const pdf = await fetch(`${api.url}/api/pnl/statement/${ids.p}.pdf?${q}&basis=paid`);
+  assert.equal(pdf.status, 200);
+  assert.ok((await pdf.arrayBuffer()).byteLength > 1000);
+  const csv = await (await fetch(`${api.url}/api/pnl/statement/${ids.p}.csv?${q}&basis=paid`)).text();
+  assert.match(csv, /^Projected operating statement\n/);
+  assert.match(csv, /\n,Rent,1550\.00,1550\.00,3100\.00\n/);
+  assert.match(csv, /Utilities,Water,100\.00,100\.00,200\.00/);
+  assert.match(csv, /Note,Rent is the [A-Z][a-z]+ \d{4} rent roll × 2\./);
+  // Paid back, left out with the bills it pays.
+  await put({ reimbursements: 'neither' });
+  s = await get(`/pnl/statement/${ids.p}?${q}&basis=paid`);
+  assert.equal(line(s, `account:${ids.water}`).leftOutBy, 'reimbursements');
+  assert.equal(line(s, `reimb:${ids.a}`).included, false);
+  assert.equal(s.totals.operating, 880 + 200, 'the trash bills as paid (the picks were replaced) and the handyman');
 });
 
 test('another owner is refused', { skip }, async () => {
