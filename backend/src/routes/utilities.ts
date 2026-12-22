@@ -397,6 +397,10 @@ router.get('/:id', async (req, res, next) => {
     if (own) await dropStatementTwins(own.id).catch(() => {});
     // On autopay: a bill whose autopay day has come is recorded paid before the page shows it (services/autopay.ts).
     if (own) await settleAutopay(own.id).catch(() => []);
+    // A payment arrangement the provider may have cancelled (an installment missed, a shut-off notice since): marked
+    // when a notice said so, else asked about once (services/planCheck.ts) — before the plan is read for the page.
+    const planChecks = own ? await import('../services/planCheck') : null;
+    if (own) await planChecks!.settlePlanCheck(own.id).catch(() => null);
     const account = await db.utilityAccount.findFirst({
       where: { id: req.params.id, property: { userId: req.dbUserId! } },
       include: {
@@ -441,7 +445,8 @@ router.get('/:id', async (req, res, next) => {
     // How its bills come in and what to fall back on (services/fetchLadder.ts), with the last fetch's outcome.
     const fetchLadder = (await laddersFor(req.dbUserId!, [account.id]).catch(() => new Map())).get(account.id) ?? null;
     const lastOutcome = (await latestOutcomes([account.id]).catch(() => new Map())).get(account.id) ?? null;
-    res.json({ ...rest, payments, hasCredentials: !!usernameEnc, website: websiteFor(account), ...lookupInfo({ ...account, usernameEnc }), nextFetch, fetchLadder, lastOutcome });
+    const planCheck = planChecks ? await planChecks.planCheckFor(account.id).catch(() => null) : null;
+    res.json({ ...rest, payments, hasCredentials: !!usernameEnc, website: websiteFor(account), ...lookupInfo({ ...account, usernameEnc }), nextFetch, fetchLadder, lastOutcome, planCheck });
   } catch (err) { next(err); }
 });
 
@@ -722,6 +727,17 @@ router.post('/:id/payment-plan', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// POST /api/utilities/:id/payment-plan/still-on — the owner says the arrangement is still in force: the signs that it
+// was cancelled (services/planCheck.ts) are not asked about again; new ones are.
+router.post('/:id/payment-plan/still-on', async (req, res, next) => {
+  try {
+    const account = await requireOwnedAccount(req.params.id, req.dbUserId!);
+    if (!account) return res.status(404).json({ error: 'Not found' });
+    const ok = await (await import('../services/planCheck')).planStillOn(req.params.id);
+    res.json({ ok });
+  } catch (err) { next(err); }
+});
+
 // PATCH /api/utilities/:id/payment-plan  — update fields (including apply a payment)
 router.patch('/:id/payment-plan', async (req, res, next) => {
   try {
@@ -745,6 +761,7 @@ router.patch('/:id/payment-plan', async (req, res, next) => {
           : { status: Number(plan.remainingBalance) <= 0.005 ? 'COMPLETED' : 'ACTIVE', cancelledAt: null, cancelledBy: null, cancelReason: null },
       });
       await recheckAccountNotices(req.params.id).catch(() => {});
+      await (await import('../services/planCheck')).closePlanQuestions(plan.id, cancel ? 'Marked cancelled' : 'Reinstated').catch(() => {});
       return res.json(updated);
     }
 

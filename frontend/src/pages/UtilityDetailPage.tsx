@@ -13,7 +13,7 @@ import { bankAccountLabel } from '../lib/bankAccountLabel';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   getUtility, syncUtility, cancelFetch, deleteUtility, updateUtility, getStatementDownloadUrl,
-  getPaymentPlan, createPaymentPlan, updatePaymentPlan, deletePaymentPlan,
+  getPaymentPlan, createPaymentPlan, updatePaymentPlan, deletePaymentPlan, planStillOn,
   upsertUtilityLoan, deleteUtilityLoan, patchStatement, createStatement, deleteStatement, markStatementUnpaid,
   revealUtilityAccountNumber, createPayment, createSplitPayment, updatePayment, deletePayment,
   getBankAccounts, getCostSettings, updateCostSettings, getLoans, getLoanPayments,
@@ -28,7 +28,7 @@ import { Pill, Skeleton, EmptyState, LoadFailed } from '../components/ui';
 import MoreMenu from '../components/ui/MoreMenu';
 import { format, isAfter } from 'date-fns';
 import { monthKey, fmtDate, yearOf, todayISO, billMonthLabel } from '../lib/date';
-import { downPaymentDue, downPaymentToLog } from '../lib/planDownPayment';
+import { downPaymentDue, downPaymentToLog, cancelledDeferred } from '../lib/planDownPayment';
 import { projectLoanBalance } from '../lib/loanMath';
 import LoanComponentsPanel from '../components/LoanComponentsPanel';
 import BillPicker, { emptyBillPick, splitAllocations, type BillPickerValue } from '../components/payments/BillPicker';
@@ -582,23 +582,12 @@ function EscrowFunding({ account, policy, onAccountChange }: {
 }
 
 // ── Payment Plan Card ─────────────────────────────────────────────────────────
-/**
- * An arrangement whose installment the bills carried, and whose newest bill carries none: perhaps the provider
- * cancelled it (missed installments) — the date of that bill, for the card to ask. Null otherwise.
- */
-function planDroppedOn(plan: any, statements: any[]): string | null {
-  if (!plan || plan.status !== 'ACTIVE') return null;
-  const since = String(plan.startDate ?? '').slice(0, 10);
-  const after = statements.filter(s => !s.isScheduled && !s.isDownPayment && String(s.statementDate ?? '').slice(0, 10) >= since)
-    .sort((a, b) => String(b.statementDate).localeCompare(String(a.statementDate)));
-  if (after.length < 2) return null;
-  const [latest, ...before] = after;
-  return Number(latest.paymentPlanAmount ?? 0) <= 0 && before.some(s => Number(s.paymentPlanAmount ?? 0) > 0) ? String(latest.statementDate) : null;
-}
+/** The signs that the provider cancelled the arrangement (backend lib/planCheck.ts, `planCheck` on the account). */
+type PlanCheckView = { sure: boolean; likely: boolean; signs: string[]; on: string; dismissed: boolean };
 
 function PaymentPlanCard({
-  plan, accountId, onUpdate, onDelete, provider, droppedOn, onLogDown,
-}: { plan: any; accountId: string; onUpdate: (p: any) => void; onDelete: () => void; provider?: string; droppedOn?: string | null;
+  plan, accountId, onUpdate, onDelete, provider, check, onLogDown,
+}: { plan: any; accountId: string; onUpdate: (p: any) => void; onDelete: () => void; provider?: string; check?: PlanCheckView | null;
   /** Opens Log payment filled in with the down payment (amount, date). */
   onLogDown?: (amount: number, date: string) => void }) {
   // Ended before it was paid off: who ended it, when, and why.
@@ -705,10 +694,10 @@ function PaymentPlanCard({
           </div>
         )}
         {/* The bills carried its installment, and the newest one carries none: the provider may have cancelled it. */}
-        {!isCancelled && !ending && droppedOn && (
+        {!isCancelled && !ending && check && !check.dismissed && (
           <p className="text-xs text-amber-400 mb-3">
-            The newest bill ({fmtDate(droppedOn, 'MMM d')}) charges no arrangement installment. If {provider || 'the provider'} cancelled the plan,{' '}
-            <button onClick={() => setEnding({ by: 'PROVIDER', on: String(droppedOn).slice(0, 10), reason: '' })} className="underline hover:text-amber-300">mark it cancelled</button>.
+            {check.signs.join(' ')} If {provider || 'the provider'} cancelled the plan,{' '}
+            <button onClick={() => setEnding({ by: 'PROVIDER', on: check.on, reason: check.signs[0] ?? '' })} className="underline hover:text-amber-300">mark it cancelled</button>.
           </p>
         )}
 
@@ -1320,13 +1309,18 @@ export default function UtilityDetailPage() {
   // on a portal that lists bills one by one, an overdue bill is outside the newest one's total.
   const olderOpen = runningTotal != null ? 0 : olderOpenBills(statements, payments, paidMap).total;
   // Owed now, the same on the computer and the phone.
-  const owedNow = runningTotal ?? Number(((isLatestPaid ? 0 : (latestTotalDue ?? latestAmt ?? 0)) + olderOpen).toFixed(2));
+  // A cancelled arrangement whose installments were on the bills: what it still deferred is owed beside them until the
+  // provider's next bill adds it to the past due (lib/planDownPayment.ts cancelledDeferred).
+  const deferredBack = cancelledDeferred(plan, statements);
+  const owedNow = Number(((runningTotal ?? ((isLatestPaid ? 0 : (latestTotalDue ?? latestAmt ?? 0)) + olderOpen)) + deferredBack).toFixed(2));
 
   // Every hook above the early returns: one below them crashed the page once the account loaded.
   const [recheck, setRecheck] = useState<{ running: boolean; result: AccountRecheckResult | null; error?: string } | null>(null);
   const [insurerRecords, setInsurerRecords] = useState(false);
   // Check against the provider's account activity (components/utility/ProviderActivityDialog.tsx).
   const [activityCheck, setActivityCheck] = useState(false);
+  // Settling whether the provider cancelled the arrangement (the balance box's It was cancelled / It's still on).
+  const [planBusy, setPlanBusy] = useState(false);
   const [autopayOpen, setAutopayOpen] = useState(false);
   if (loading) return <div className="p-6 space-y-4"><Skeleton className="h-24" /><Skeleton className="h-64" /></div>;
   if (!account) return <LoadFailed what="this account" error={loadError ?? { response: { status: 404 } }} onRetry={loadAccount} back={{ to: '/bills', label: 'Back to bills' }} />;
@@ -1459,6 +1453,27 @@ export default function UtilityDetailPage() {
 
   // Why the balance is what it is: paid, past due, on a plan, deferred to
   // the true-up, the penalty date. Shared by the desktop stats and the phone.
+  // The provider may have cancelled the arrangement (backend services/planCheck.ts): the owner settles it here.
+  const planCheck: PlanCheckView | null = (account as any)?.planCheck ?? null;
+  async function markPlanCancelled() {
+    if (!planCheck) return;
+    setPlanBusy(true);
+    try { setPlan(await updatePaymentPlan(accountId!, { cancel: { by: 'PROVIDER', on: planCheck.on, reason: planCheck.signs[0] ?? null } })); toast('Marked cancelled — what it deferred is past due again.'); await reloadAccount(); }
+    catch { toast('Could not mark it cancelled.', 'error'); }
+    finally { setPlanBusy(false); }
+  }
+  async function keepPlan() {
+    setPlanBusy(true);
+    try { await planStillOn(accountId!); toast('Kept as in force — Sollux asks again only if something new shows.'); await reloadAccount(); }
+    catch { toast('Could not save that.', 'error'); }
+    finally { setPlanBusy(false); }
+  }
+  async function reinstatePlan() {
+    setPlanBusy(true);
+    try { setPlan(await updatePaymentPlan(accountId!, { reinstate: true })); toast('Reinstated.'); await reloadAccount(); }
+    catch { toast('Could not reinstate it.', 'error'); }
+    finally { setPlanBusy(false); }
+  }
   const balanceSub = latestStmt && coveredByCredit(latestStmt)
               ? (
                 <span className="text-emerald-400">
@@ -1471,7 +1486,8 @@ export default function UtilityDetailPage() {
               : (
                 <span>
                   {(() => {
-                    const carried = (runningPastDue ?? latestPastDue ?? 0) + olderOpen;
+                    // A cancelled arrangement's balance no bill carries yet is past due with the rest (cancelledDeferred).
+                    const carried = (runningPastDue ?? latestPastDue ?? 0) + olderOpen + deferredBack;
                     const active = plan && plan.status === 'ACTIVE' ? plan : null;
                     const installmentBilled = Number(latestStmt?.paymentPlanAmount ?? 0) > 0;
                     // Under an arrangement the deferred balance is owed, not
@@ -1522,6 +1538,26 @@ export default function UtilityDetailPage() {
                         )}
                         {active && installmentBilled && latestTotalDue != null && (
                           <span className="text-gray-500 block">Account balance {fmtMoney(latestTotalDue + onPlan)} incl. plan</span>
+                        )}
+                        {/* The provider may have cancelled the arrangement: the signs, and the owner's word on it. */}
+                        {active && planCheck && !planCheck.dismissed && (
+                          <span className="block mt-2 rounded-lg px-2.5 py-2 text-amber-300" style={{ background: 'rgba(245,166,35,0.08)' }}>
+                            <span className="block font-medium">{account?.providerName ?? 'The provider'} may have cancelled the payment arrangement</span>
+                            <span className="block text-amber-200/80">{planCheck.signs.join(' ')} If it did, the {fmtMoney(Number(active.remainingBalance))} it deferred is past due again.</span>
+                            <span className="flex flex-wrap gap-2 mt-1.5">
+                              <button onClick={() => void markPlanCancelled()} disabled={planBusy} className="px-2.5 py-1 rounded-md font-medium text-black bg-amber-500 disabled:opacity-50">It was cancelled</button>
+                              <button onClick={() => void keepPlan()} disabled={planBusy} className="px-2.5 py-1 rounded-md text-gray-300 hover:text-white disabled:opacity-50" style={{ background: 'rgba(255,255,255,0.06)' }}>It's still on</button>
+                            </span>
+                          </span>
+                        )}
+                        {/* Cancelled: nothing is deferred any more — all of it is owed now. */}
+                        {plan?.status === 'CANCELLED' && (
+                          <span className="block mt-1 text-red-300">
+                            Payment arrangement {plan.cancelledBy === 'OWNER' ? 'stopped' : `cancelled by ${account?.providerName ?? 'the provider'}`}{plan.cancelledAt ? ` ${fmtDate(plan.cancelledAt, 'MMM d')}` : ''}
+                            {Number(plan.remainingBalance) > 0.005 ? <> — the {fmtMoney(Number(plan.remainingBalance))} it deferred is {deferredBack > 0.005 ? 'owed now (in Owed now; the next bill adds it to the past due)' : 'past due again'}</> : null}.
+                            {owedNow > 0.005 && <span className="block text-gray-300">Pay {fmtMoney(owedNow)} to bring the account current, or ask {account?.providerName ?? 'them'} for a new arrangement.</span>}
+                            <button onClick={() => void reinstatePlan()} disabled={planBusy} className="text-gray-500 hover:text-gray-300 underline">Reinstated?</button>
+                          </span>
                         )}
                         {/* Net metering: what this bill deferred, the deferred
                             balance, and when it settles. */}
@@ -1708,7 +1744,7 @@ export default function UtilityDetailPage() {
             <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account}
               onAccountChange={patch => setAccount((prev: any) => prev ? { ...prev, ...patch } : prev)} />
           )}
-          {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} droppedOn={planDroppedOn(plan, statements)} onLogDown={logDownPayment} />}
+          {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} check={(account as any)?.planCheck ?? null} onLogDown={logDownPayment} />}
         </div>
       ) : null}
       addPlan={() => setShowPlanModal(true)} addLoan={() => setShowLoanModal(true)} hasPlan={!!plan} hasLoan={!!loan}
@@ -2545,7 +2581,7 @@ export default function UtilityDetailPage() {
               <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account}
                 onAccountChange={patch => setAccount((prev: any) => prev ? { ...prev, ...patch } : prev)} />
             )}
-            {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} droppedOn={planDroppedOn(plan, statements)} onLogDown={logDownPayment} />}
+            {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} check={(account as any)?.planCheck ?? null} onLogDown={logDownPayment} />}
           </div>
         )}
         <FinancedOnBill accountId={account.id} providerName={account.providerName} always={account.category === 'PHONE' || showFinanced} className="mt-6 mb-8" />

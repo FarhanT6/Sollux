@@ -1600,6 +1600,9 @@ export const updatePaymentPlan = (utilityAccountId: string, data: {
   /** A cancelled plan back in force. */
   reinstate?: boolean;
 }) => api.patch(`/utilities/${utilityAccountId}/payment-plan`, data).then(r => r.data);
+/** The arrangement is still in force: the signs that the provider cancelled it are not asked about again (backend services/planCheck.ts). */
+export const planStillOn = (utilityAccountId: string) =>
+  api.post<{ ok: boolean }>(`/utilities/${utilityAccountId}/payment-plan/still-on`).then(r => r.data);
 export const deletePaymentPlan = (utilityAccountId: string) =>
   api.delete(`/utilities/${utilityAccountId}/payment-plan`);
 
