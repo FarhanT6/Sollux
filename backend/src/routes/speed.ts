@@ -13,6 +13,7 @@
 import { Router } from 'express';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
+import { readAwake } from '../services/apiAwake';
 
 const router = Router();
 const STARTED_AT = Date.now();
@@ -43,6 +44,8 @@ router.get('/', attachDbUser, async (req, res, next) => {
     const t = performance.now();
     await fetchSummary(req.dbUserId!);
     const summaryMs = Math.round(performance.now() - t);
+    // The worker's pings that keep this server awake (services/apiAwake.ts): no address in it.
+    const awake = await readAwake();
     res.json({
       server: { startedAt: new Date(STARTED_AT).toISOString(), upSeconds: Math.round((Date.now() - STARTED_AT) / 1000), commit: process.env.RENDER_GIT_COMMIT?.slice(0, 7) ?? null },
       database: {
@@ -51,6 +54,7 @@ router.get('/', attachDbUser, async (req, res, next) => {
         // Its region is shown to the person who runs Sollux only.
         ...(req.isPlatformAdmin ? databasePlace(process.env.DATABASE_URL) : {}),
       },
+      keptAwake: { lastPing: awake.lastPing, lastOk: awake.lastOk, lastMs: awake.lastMs, outages: awake.outages.slice(-5) },
       signInMs, summaryMs, serverMs: Math.round(performance.now() - arrived),
     });
   } catch (err) { next(err); }
