@@ -288,7 +288,7 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
 }
 
 /** "Pay from": each bank account with what it can spend, then cash and the apps with their balances. */
-function PayFromOptions({ plan, wallets }: { plan: PayPlan; wallets: WalletT[] }) {
+export function PayFromOptions({ plan, wallets }: { plan: PayPlan; wallets: WalletT[] }) {
   return (
     <>
       <optgroup label="Bank accounts">
@@ -307,7 +307,7 @@ function PayFromOptions({ plan, wallets }: { plan: PayPlan; wallets: WalletT[] }
  * Every account and wallet, to allocate by: what it holds, what is pending out of it, what it can spend, what these
  * payments take from it (and what deposits or transfers bring in), and what is left.
  */
-function YourMoney({ plan, wallets, checks, fromWallet, deposits, toPay }: {
+export function YourMoney({ plan, wallets, checks, fromWallet, deposits, toPay }: {
   plan: PayPlan; wallets: WalletT[]; checks: WalletT | null; fromWallet: (w: WalletT) => number;
   deposits: NonNullable<PayPlan['deposits']>; toPay: number;
 }) {
@@ -362,7 +362,7 @@ function YourMoney({ plan, wallets, checks, fromWallet, deposits, toPay }: {
   );
 }
 
-function Stat({ label, value, note, tone }: { label: string; value: string; note?: string; tone?: 'amber' | 'red' }) {
+export function Stat({ label, value, note, tone }: { label: string; value: string; note?: string; tone?: 'amber' | 'red' }) {
   return (
     <div className="rounded-lg px-3 py-2" style={tile}>
       <p className="text-[11px] text-gray-500">{label}</p>
