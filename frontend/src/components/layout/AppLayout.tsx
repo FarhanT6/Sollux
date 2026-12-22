@@ -11,6 +11,7 @@ import { useThemeChoice } from '../../lib/theme';
 import { useModules, type ModuleKey } from '../../lib/modules';
 import { watchForNewBuild, reloadIfStale } from '../../lib/appVersion';
 import { PageLoading, prefetchPages } from '../../lib/lazyPage';
+import PageErrorBoundary from '../ui/PageErrorBoundary';
 import { sectionOf } from './Section';
 import { useDataRefresh } from '../../lib/dataChanged';
 
@@ -296,7 +297,7 @@ export default function AppLayout() {
               Demo account — invented data. <Link to="/settings?tab=account" className="underline">What’s staged in it</Link>
             </div>
           )}
-          <div className="app-page"><Suspense fallback={<PageLoading />}><Outlet /></Suspense></div>
+          <div className="app-page"><PageErrorBoundary key={location.pathname}><Suspense fallback={<PageLoading />}><Outlet /></Suspense></PageErrorBoundary></div>
           {/* Keep the last row clear of the tab bar on pages not yet on the iOS layer. */}
           {!ownHeader && <div className="md:hidden h-20" />}
         </main>
