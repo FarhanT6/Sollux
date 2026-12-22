@@ -21,3 +21,24 @@ export function downPaymentToLog(plan: { downPayment?: unknown; downPaymentDue?:
   if (!plan || !(amount > 0) || !plan.downPaymentDue || !plan.downPaymentPaidAt || plan.downPaymentPaymentId) return null;
   return { amount: Math.round(amount * 100) / 100, due: String(plan.downPaymentDue).slice(0, 10), markedOn: String(plan.downPaymentPaidAt).slice(0, 10) };
 }
+
+/**
+ * What a cancelled arrangement puts back that no bill shows yet (the same rule as backend lib/planCheck.ts
+ * cancelledDeferred): where the bills charged the installment, the deferred balance was kept out of their past due, so
+ * until the provider's next bill adds it back it is owed beside the bills. Nothing once a bill dated after the
+ * cancellation that charges no installment is on file, nor where the plan was an agreement on the side of a past due that already held it.
+ */
+export function cancelledDeferred(
+  plan: { status?: string; remainingBalance?: unknown; startDate?: string | null; cancelledAt?: string | null } | null | undefined,
+  bills: { statementDate?: string | null; paymentPlanAmount?: unknown; isScheduled?: boolean | null }[],
+): number {
+  if (!plan || plan.status !== 'CANCELLED' || !plan.cancelledAt) return 0;
+  const left = Number(plan.remainingBalance ?? 0);
+  if (!(left > 0.005)) return 0;
+  const start = String(plan.startDate ?? '').slice(0, 10), ended = String(plan.cancelledAt).slice(0, 10);
+  const real = bills.filter(b => !b.isScheduled);
+  if (!real.some(b => String(b.statementDate ?? '').slice(0, 10) >= start && Number(b.paymentPlanAmount ?? 0) > 0.005)) return 0;
+  // A bill since that still charges the installment was printed under the plan: it carries none of it back.
+  if (real.some(b => String(b.statementDate ?? '').slice(0, 10) > ended && !(Number(b.paymentPlanAmount ?? 0) > 0.005))) return 0;
+  return Math.round(left * 100) / 100;
+}

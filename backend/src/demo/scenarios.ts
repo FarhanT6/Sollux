@@ -1005,6 +1005,31 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'The owner paid the older bill to the cent (with its confirmation); the provider put it on the newer bill, so the older one read as two months unpaid and an "Additional Service Charge" followed. Filing the next bill, Sollux saw its aging table still count the paid month as two months old: an alert, and a to-do on the account with the message to send them (the payment, its confirmation, the charge it was for, and the fee to take off). On the account, More… → Check against the provider\'s account activity… reads their Account Activity page (a screenshot, PDF or pasted text) and shows it charge by charge — a payment on the wrong charge, one not credited, payments either side lacks, and what each says is open. A portal fetch that passes an activity page is checked the same way.',
       `${P.orchard.nickname} → Valley Springs Water; Home → To do; Insights`);
   }
+  // ── 29f-3. A payment arrangement the provider cancelled without saying so ──────────────────────────
+  // The installment on one bill was missed, and a disconnection notice followed: Sollux asks on the account whether
+  // the arrangement was cancelled (It was cancelled / It's still on), with an alert and a to-do; marked cancelled,
+  // what it deferred is past due again and Owed now asks for all of it.
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.orchard.id, providerName: 'Harbor Light & Power', providerSlug: 'gmail-fallback', category: 'ELECTRIC', accountNumber: '123456-654321', billingCadence: 'MONTHLY' } });
+    c.bump('utilityAccounts');
+    const at = (n: number) => addDays(TODAY, -n);
+    const bill = async (n: number, amountDue: number, pastDueCarried: number, paymentPlanAmount: number | null) => {
+      c.bump('statements');
+      return db.statement.create({ data: { utilityAccountId: a.id, statementDate: at(n), dueDate: at(n - 19), amountDue, pastDueCarried, paymentPlanAmount, sourceType: 'MANUAL', rawDataJson: { demo: true } } });
+    };
+    await bill(102, 188.4, 640, null);
+    await db.paymentPlan.create({ data: { utilityAccountId: a.id, totalAmount: 600, remainingBalance: 450, monthlyAmount: 150, startDate: at(95), description: 'Past-due balance in four installments on the bills', status: 'ACTIVE' } });
+    const b1 = await bill(72, 201.15, 40, 150);
+    await bill(42, 176.9, 0, 150);
+    await db.payment.create({ data: { utilityAccountId: a.id, statementId: b1.id, amount: 201.15, paymentDate: at(56), paymentMethod: 'ONLINE', status: 'PAID', bankAccountId: B.operating.id } });
+    c.bump('payments');
+    await bill(12, 163.3, 326.9, 150);
+    await db.serviceNotice.create({ data: { userId, utilityAccountId: a.id, kind: 'DISCONNECTION', provider: 'Harbor Light & Power', noticeDate: at(8), cutoffDate: addDays(TODAY, 6), amountDemanded: 776.9, summary: 'Past due balance of $776.90 must be paid to avoid disconnection.', status: 'OPEN' } });
+    await import('../services/planCheck').then(m => m.settlePlanCheck(a.id)).catch(() => null);
+    scn('plan-cancelled-check', 'A payment arrangement the provider may have cancelled',
+      'An installment on one bill was missed and a disconnection notice came after it. The account\'s balance asks whether the provider cancelled the arrangement, with what showed it (It was cancelled / It\'s still on), and there is an alert and a to-do. Marked cancelled — or on its own when a notice says so — the balance reads "Payment arrangement cancelled by … — the $450.00 it deferred is past due again", Owed now and the pay planner ask for all of it, the shut-off notice is no longer read as answered by the plan, and Reinstated? puts it back. The SDG&E Apartments account at the storefront shows one already cancelled.',
+      `${P.orchard.nickname} → Harbor Light & Power; Home → To do`);
+  }
   scn('loan-selection-money', 'Every account and the cash, to allocate by',
     'Review and pay lists every checking and savings account (balance, pending out, what it can spend, what these payments take, what is left) and the cash and app balances; Pay from shows each account\'s spendable amount and offers Cash and the apps for a lender paid that way — a payment from Cash comes out of the Cash wallet when logged, and the plan does not also deposit that cash. An account already below zero from pending items, with nothing planned from it, is not told to take a deposit.',
     'Money → Finances → Loans → Payments by month → tick loans → Review and pay… → Your money');
