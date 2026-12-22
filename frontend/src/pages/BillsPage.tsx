@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import ExternalLink from '../components/ui/ExternalLink';
 import BelongsTo from '../components/household/BelongsTo';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -9,7 +10,6 @@ import { PageHeader, LoadFailed } from '../components/ui';
 import { fmtMoney } from '../lib/money';
 import { fmtDate, monthKey, todayISO, lastMonthISO } from '../lib/date';
 import { computePaidMap, computeResolvedByFutureCheckpoint, openBalanceOf, deferredOf, isUpcoming } from '../lib/paidState';
-import { openUrl } from '../lib/native';
 import { describeApiError } from '../lib/apiError';
 import PaymentsPage from './PaymentsPage';
 import FeesSummaryPage from './FeesSummaryPage';
@@ -354,7 +354,7 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
                               {a.last4 && <span>••{a.last4}</span>}
                               {a.serves && <span className="truncate max-w-[80px]">{a.serves}</span>}
                               {a.autopay && <span className="text-emerald-500" title="On autopay: each bill is recorded paid on the day it is taken">Autopay</span>}
-                              {a.website && <button onClick={() => void openUrl(a.website!)} className="text-amber-400/80 hover:text-amber-300" title={a.website}>Pay ↗</button>}
+                              {a.website && <ExternalLink href={a.website} className="text-amber-400/80 hover:text-amber-300" title={a.website}>Pay ↗</ExternalLink>}
                             </div>
                             {a.notes && <div className="text-gray-500 truncate" title={a.notes}>{a.notes}</div>}
                           </td>
@@ -378,7 +378,7 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
                           <Link to={`/loans/${r.loanId}`} className="text-gray-100 hover:text-amber-400 font-medium">{r.lender}</Link>
                           <div className="text-gray-500 flex gap-1.5 items-center">
                             <span>Loan</span>
-                            {r.paymentUrl && <button onClick={() => void openUrl(r.paymentUrl!)} className="text-amber-400/80 hover:text-amber-300">Pay ↗</button>}
+                            {r.paymentUrl && <ExternalLink href={r.paymentUrl} className="text-amber-400/80 hover:text-amber-300">Pay ↗</ExternalLink>}
                           </div>
                           {r.paymentInstructions && <div className="text-gray-500 truncate" title={r.paymentInstructions}>{r.paymentInstructions}</div>}
                         </td>
@@ -748,7 +748,7 @@ function BillPanel({ bills, month, onClose, onChanged }: { bills: Bill[]; month:
         {err && <p className="text-xs text-red-400">{err}</p>}
         <div className="flex gap-3 text-xs pt-1">
           <Link to={`/properties/${bills[0].propertyId}/utilities/${a.id}`} className="text-amber-400 hover:text-amber-300">Open account →</Link>
-          {a.website && <button onClick={() => void openUrl(a.website!)} className="text-gray-400 hover:text-white">Pay online ↗</button>}
+          {a.website && <ExternalLink href={a.website} className="text-gray-400 hover:text-white">Pay online ↗</ExternalLink>}
         </div>
       </div>
     </Panel>
@@ -789,7 +789,7 @@ function LoanPanel({ row, month, onClose, onChanged }: { row: LoanTrackerYear['r
       {err && <p className="text-xs text-red-400 mt-2">{err}</p>}
       <div className="flex gap-3 text-xs pt-3">
         <Link to={`/loans/${row.loanId}`} className="text-amber-400 hover:text-amber-300">Open loan →</Link>
-        {row.paymentUrl && <button onClick={() => void openUrl(row.paymentUrl!)} className="text-gray-400 hover:text-white">Pay online ↗</button>}
+        {row.paymentUrl && <ExternalLink href={row.paymentUrl} className="text-gray-400 hover:text-white">Pay online ↗</ExternalLink>}
       </div>
     </Panel>
   );

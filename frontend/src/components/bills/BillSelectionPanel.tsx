@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
+import ExternalLink from '../ui/ExternalLink';
 import { Link } from 'react-router-dom';
 import { planBillPayments, logBillPaymentsBatch, logLoanPaymentsBatch, getWallets, addWalletMovement, type WalletT } from '../../api/client';
 import type { PayPlan } from '../../types';
 import { fmtMoney } from '../../lib/money';
 import { fmtDate, todayISO } from '../../lib/date';
 import { describeApiError } from '../../lib/apiError';
-import { openUrl } from '../../lib/native';
 import { payeesOf, pickFacts, spreadOver, type Payee, type PickedItem } from '../../lib/billSelection';
 import { PayFromOptions, YourMoney, Stat } from '../loans/LoanSelectionPanel';
 import Overlay from '../ui/Overlay';
@@ -250,7 +250,7 @@ export default function BillSelectionPanel({ items, onClose, onLogged, onRemove 
                     <label className="w-28 shrink-0"><span className="block text-[11px] text-gray-500 mb-0.5">Pay</span><input type="number" step="0.01" className="input-dark text-sm w-full" value={amounts[p.key] ?? p.owed.toFixed(2)} onChange={e => setAmounts(a => ({ ...a, [p.key]: e.target.value }))} /></label>
                     <label className="min-w-0 flex-1"><span className="block text-[11px] text-gray-500 mb-0.5">From{choices[p.key] ? ' (your pick)' : ''}</span>{fromSelect(p, 'input-dark text-sm w-full')}</label>
                   </div>
-                  {(p.how || p.payUrl) && <p className="text-[11px] text-gray-400">{p.how}{p.payUrl && <button onClick={() => void openUrl(p.payUrl!)} className="text-amber-400 ml-1">Pay online ↗</button>}</p>}
+                  {(p.how || p.payUrl) && <p className="text-[11px] text-gray-400">{p.how}{p.payUrl && <ExternalLink href={p.payUrl} className="text-amber-400 ml-1">Pay online ↗</ExternalLink>}</p>}
                 </div>
               ))}
               <p className="text-xs text-white font-semibold">{paying.length} to pay · {fmtMoney(payTotal)}</p>
@@ -276,7 +276,7 @@ export default function BillSelectionPanel({ items, onClose, onLogged, onRemove 
                         </td>
                         <td className="py-2 pl-3 text-gray-400 max-w-[14rem]">
                           {p.how || '—'}
-                          {p.payUrl && <button onClick={() => void openUrl(p.payUrl!)} className="block text-amber-400 hover:text-amber-300">Pay online ↗</button>}
+                          {p.payUrl && <ExternalLink href={p.payUrl} className="block text-amber-400 hover:text-amber-300">Pay online ↗</ExternalLink>}
                         </td>
                         <td className="py-2 pl-2"><button onClick={() => onRemove(p.items.map(i => i.key))} className="text-gray-600 hover:text-red-400" title="Take it out of the pick">✕</button></td>
                       </tr>
