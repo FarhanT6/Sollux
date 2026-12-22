@@ -104,6 +104,10 @@ Whether you are one of those agents or an interactive session, ship changes the 
    Changes to billing, plan limits, account isolation or payments also run `npm run test:integration` with
    `TEST_DATABASE_URL` set to a disposable local Postgres database (it is wiped) and `REDIS_URL`.
    Stripe's own end-to-end checks are in `docs/STRIPE-CHECKLIST.md`.
+   The server build (`npm run build` on Render) does not type-check: `scripts/build.cjs` turns each file into the same
+   JavaScript `tsc` writes (TypeScript's `transpileModule`, a few hundred MB) — `tsc` held every package's types in
+   memory at once (googleapis, twilio, the Prisma client: past 2.5 GB) and Render's build stopped with "Exited with
+   status 134" from #649 to #658, so nothing after #648 went live. So the type-check above is the only one: never skip it.
 3. Schema changes: edit `backend/prisma/schema.prisma` AND add a hand-written migration under
    `backend/prisma/migrations/<YYYYMMDDHHMMSS>_<name>/migration.sql` using `IF NOT EXISTS` guards. Render runs
    `prisma migrate deploy` on every build for both the API and the workers.
