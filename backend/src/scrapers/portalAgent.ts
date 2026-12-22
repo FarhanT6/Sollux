@@ -118,6 +118,11 @@ const TOOLS: Anthropic.Tool[] = [
   { name: 'goto', description: "Open a URL on the provider's own site.", input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
   { name: 'download_statement', description: 'Click element [n] that downloads or opens one statement PDF, and keep it. Give the statement date if shown.', input_schema: { type: 'object', properties: { ref: { type: 'number' }, statementDate: { type: 'string' }, account: { type: 'string', description: 'When several accounts were listed: the last 4 of the account whose statement this is (the one open now).' } }, required: ['ref'] } },
   { name: 'save_page_as_statement', description: "The portal has no statement PDFs, but the page now open shows the bill itself: the amount due and due date, or a payment schedule / payment history with the latest installment (premium financing, some lenders and insurers). Saves this page as a PDF and files it like a statement — fees included (a late fee, an NSF fee), so they are caught every time it is fetched. For each account save the payment schedule / payment history page (every installment, payment and fee charged) — on an insurer's policy page with tabs, the installments / billing schedule tab (AmTrust's \"Policy Installments\": every installment and fee with its date), not the \"Payments Made\" tab, which lists only what was paid and, when it shows a current amount due or fees due, the account's main summary page too. Only when there is no statement document to download. statementDate: the date of the bill it shows (the current installment's due date), YYYY-MM-DD.", input_schema: { type: 'object', properties: { statementDate: { type: 'string' }, account: { type: 'string', description: 'When several accounts were listed: the last 4 of the account whose page this is.' } }, required: ['statementDate'] } },
+  { name: 'note_account_activity', description: "Only when the page open now already shows the account's activity — its charges with what is still open of each, and the payments received (\"Account Activity\", \"Transaction History\", \"Open charges\" / \"Payments & Credits\") — pass its rows here once, as printed (the last 12 months at most), so Sollux can check each payment went on the right charge. Never go to another page for it. Not a statement: still download the statements.", input_schema: { type: 'object', properties: {
+    account: { type: 'string', description: 'When several accounts were listed: the last 4 of the account whose activity this is.' },
+    charges: { type: 'array', items: { type: 'object', properties: { date: { type: 'string', description: 'YYYY-MM-DD' }, description: { type: 'string' }, amount: { type: 'number', description: 'its whole amount, when printed (leave out otherwise)' }, balance: { type: 'number', description: 'what is still open of it; 0 when closed' } }, required: ['date', 'description', 'balance'] } },
+    payments: { type: 'array', items: { type: 'object', properties: { date: { type: 'string', description: 'YYYY-MM-DD' }, amount: { type: 'number' }, reference: { type: 'string' }, credit: { type: 'boolean', description: 'a credit or adjustment the provider gave, not money paid in' } }, required: ['date', 'amount'] } },
+  }, required: ['charges', 'payments'] } },
   { name: 'ask_owner_for_code', description: "The portal sent a verification code. Reads it from the owner's email (up to 2 minutes), else asks the owner (up to 5 more). Say where it was sent.", input_schema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] } },
   { name: 'open_emailed_link', description: 'The portal emailed a link that signs you in, instead of a code ("magic link", "Access your account", "check your email to log in"). Finds that link in the owner\'s email (up to 2 minutes) and opens it in this browser; returns the page afterwards.', input_schema: { type: 'object', properties: {} } },
   { name: 'type_code', description: 'Type the verification code into field [ref] (a code split into one-digit boxes: give the first box), tick [rememberRef] ("remember this device") if given, then click [submitRef].', input_schema: { type: 'object', properties: { ref: { type: 'number' }, rememberRef: { type: 'number' }, submitRef: { type: 'number' } }, required: ['ref'] } },
@@ -154,7 +159,7 @@ export async function pageAsPdf(page: Page): Promise<Buffer | null> {
 const portalGivesPdfs = (accountIds: string[], host?: string | null) => accountGivesPdfs(accountIds, host);
 
 /** The tools for an account found by its biller's lookup page: no way to sign in. */
-const LOOKUP_TOOLS = TOOLS.filter(t => !['fill_login', 'ask_owner_for_code', 'open_emailed_link', 'type_code'].includes(t.name));
+const LOOKUP_TOOLS = TOOLS.filter(t => !['fill_login', 'ask_owner_for_code', 'open_emailed_link', 'type_code', 'note_account_activity'].includes(t.name));
 const SIGN_IN_URL = /log-?in|log-?on|sign-?in|sign-?on|register|auth/i;
 /** A sign-in page, whatever its address: a password box is showing. */
 const onSignIn = (page: Page) => page.locator('input[type="password"]').first().isVisible().catch(() => false);
@@ -1029,6 +1034,8 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   let toldAccounts = false;
   // Told once to look for the statement PDF before saving the bill's page (a portal that may give one).
   let toldToExplore = false;
+  // Accounts whose activity page was noted this run (services/providerActivity.ts): once each.
+  const activityNoted = new Set<string>();
   // Where in the recorded steps the first real statement PDF came down; whether a page was saved.
   let pdfStepAt: number | null = null;
   // The click that gave that first PDF: kept as the saved route's last step, so the next run downloads with it (lib/fetchRoute.ts).
@@ -1503,6 +1510,20 @@ Always end with the finish tool, never with a message. If the page seems gone or
               }
               if (!navDone) rec = { tool: 'goto', url: url.toString() };
               content = await after('Opened.');
+              break;
+            }
+            case 'note_account_activity': {
+              // The provider's own record of which charge each payment went on: a payment put on a newer charge,
+              // or not credited, alerts the owner (services/providerActivity.ts). Nothing to click.
+              if (isCard) { content = 'Not for a card — carry on.'; break; }
+              const whose = forAccounts.length === 1 ? forAccounts[0].id : whichAccount(i.account, forAccounts)?.id;
+              if (!whose) { content = 'Which account is this activity for? Call note_account_activity again with account set to its last 4.'; break; }
+              if (activityNoted.has(whose)) { content = 'Already noted for this account — carry on.'; break; }
+              activityNoted.add(whose);
+              const credits = await import('../services/providerActivity');
+              const checked = await credits.checkProviderActivity(userId, whose, credits.cleanActivity(i)).catch(err => { console.warn('[Credits] activity check failed:', err?.message ?? err); return null; });
+              const wrong = checked?.findings.filter(f => f.kind === 'misapplied' || f.kind === 'not_credited').length ?? 0;
+              content = `Noted${checked ? ` — ${wrong ? `${wrong} payment(s) not on the right charge; the owner is told` : 'every payment on the right charge'}` : ''}. Carry on with the statements.`;
               break;
             }
             case 'save_page_as_statement':

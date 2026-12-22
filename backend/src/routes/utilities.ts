@@ -913,6 +913,35 @@ router.post('/:id/insurer-records/apply', async (req, res, next) => {
   } catch (err: any) { if (err?.status) return res.status(err.status).json({ error: err.message }); next(err); }
 });
 
+// POST /api/utilities/:id/provider-activity { files?: [{ fileData (base64), filename }], text?, owedNow? } — the
+// provider's account activity page read (one model call) and set against the bills and payments on file: a payment
+// put on a newer charge or not credited, a fee after it, payments either side lacks, and what each says is open
+// (services/providerActivity.ts). A payment on the wrong charge or not credited alerts the owner and makes a to-do.
+router.post('/:id/provider-activity', async (req, res, next) => {
+  try {
+    const { z } = await import('zod');
+    const { files, text, owedNow } = z.object({
+      files: z.array(z.object({ fileData: z.string().min(1), filename: z.string().max(200).default('page.png') })).max(8).default([]),
+      text: z.string().max(60_000).optional(),
+      owedNow: z.number().nullable().optional(),
+    }).parse(req.body);
+    if (!files.length && !text?.trim()) return res.status(400).json({ error: 'Upload the account activity page, or paste it.' });
+    const account = await db.utilityAccount.findFirst({ where: { id: req.params.id, property: { userId: req.dbUserId! } }, select: { providerName: true } });
+    if (!account) return res.status(404).json({ error: 'Utility account not found' });
+    const bufs = files.map(f => ({ buf: Buffer.from(f.fileData, 'base64'), name: f.filename }));
+    if (bufs.reduce((s, f) => s + f.buf.length, 0) > 20 * 1024 * 1024) return res.status(400).json({ error: 'Those files are over 20 MB together — send fewer or smaller screenshots.' });
+    const { detectContentType } = await import('../services/s3Service');
+    for (const f of bufs) if (!/^(application\/pdf|image\/)/.test(detectContentType(f.buf, f.name))) return res.status(400).json({ error: `${f.name}: send screenshots or a PDF of the page.` });
+    const svc = await import('../services/providerActivity');
+    const activity = await svc.readProviderActivity(account.providerName, { files: bufs, text });
+    const result = await svc.checkProviderActivity(req.dbUserId!, req.params.id, activity, { owedNow: owedNow ?? null });
+    res.json({ activity, ...result });
+  } catch (err: any) {
+    if (err?.status) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
+});
+
 // ── Loan linked to this utility account ──────────────────────────────────────
 
 // PUT /api/utilities/:id/loan  — create or update the linked loan

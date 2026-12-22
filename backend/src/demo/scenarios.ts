@@ -12,6 +12,7 @@ import type { PrismaClient, Prisma } from '@prisma/client';
 import { saveStatement, buildRawData } from '../services/saveStatement';
 import type { ExtractedBillData } from '../services/pdfImportService';
 import { settleCarriedFees } from '../services/carriedFees';
+import { checkBillCredited } from '../services/providerActivity';
 import { linkBilledLoans } from '../services/billedLoans';
 import { recheckStoredStatements } from '../services/textRecheck';
 import { repairNoticesFiledAsBills } from '../services/noticesAsBills';
@@ -980,6 +981,30 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
   scn('bills-pick', 'Picking bills to pay together',
     'On the Bills sheet, Pick bills to pay… and tap the bills and loan months to pay (All overdue, Everything due by a date, All open on screen): Review and pay shows what they add up to — overdue, due within the week, not due yet, on autopay, by kind and by property — and where to pay each from by the bank balances: each account\'s bills (and each loan\'s months) one payment from one account, autopay kept on its own account, cash and checks deposited first where one comes up short. Log them paid together: one payment an account, split over its bills, pending on the account until the bank shows it; one already logged is skipped and named. Untick Mortgages to leave the mortgages and property loans off the sheet, its totals and the pick.',
     'Bills & accounts → Bills → By month → Pick bills to pay… → Review and pay…');
+  // ── 29f-2. A payment the provider put on the wrong charge ─────────────────────────────────────────
+  // The owner paid the older bill to the cent; the provider put the money on the newer one, so the older one read as
+  // two months unpaid and a fee followed. The new bill's aging table gives it away as it is filed: an alert, a to-do
+  // with the words to send, and Check against the account activity… on the account to see it charge by charge.
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.orchard.id, providerName: 'Valley Springs Water', providerSlug: 'gmail-fallback', category: 'WATER', accountNumber: '123456-654321', billingCadence: 'MONTHLY' } });
+    c.bump('utilityAccounts');
+    const at = (n: number) => addDays(TODAY, -n);
+    const bill = async (n: number, amountDue: number, pastDueCarried: number, extra: object = {}) => {
+      c.bump('statements');
+      return db.statement.create({ data: { utilityAccountId: a.id, statementDate: at(n), dueDate: at(n - 20), amountDue, pastDueCarried, sourceType: 'MANUAL', rawDataJson: { demo: true }, ...extra } });
+    };
+    const s1 = await bill(92, 210, 0);
+    await bill(62, 245.10, 0);
+    await bill(32, 300, 245.10);
+    await db.payment.create({ data: { utilityAccountId: a.id, statementId: s1.id, amount: 210, paymentDate: at(85), paymentMethod: 'CARD', status: 'PAID', confirmationNumber: '400000000010', bankAccountId: B.operating.id } });
+    await db.payment.create({ data: { utilityAccountId: a.id, amount: 245.10, paymentDate: at(16), paymentMethod: 'CARD', status: 'PAID', confirmationNumber: '400000000011', bankAccountId: B.operating.id, notes: 'For the older bill' } });
+    c.bump('payments', 2);
+    const newest = await bill(2, 325, 300, { penaltiesFees: 25, agingBuckets: { current: 325, days30: 54.90, days60: 245.10, days90plus: 0 } });
+    await checkBillCredited(newest.id).catch(() => []);
+    scn('payment-wrong-charge', 'A payment the provider put on the wrong charge',
+      'The owner paid the older bill to the cent (with its confirmation); the provider put it on the newer bill, so the older one read as two months unpaid and an "Additional Service Charge" followed. Filing the next bill, Sollux saw its aging table still count the paid month as two months old: an alert, and a to-do on the account with the message to send them (the payment, its confirmation, the charge it was for, and the fee to take off). On the account, More… → Check against the provider\'s account activity… reads their Account Activity page (a screenshot, PDF or pasted text) and shows it charge by charge — a payment on the wrong charge, one not credited, payments either side lacks, and what each says is open. A portal fetch that passes an activity page is checked the same way.',
+      `${P.orchard.nickname} → Valley Springs Water; Home → To do; Insights`);
+  }
   scn('loan-selection-money', 'Every account and the cash, to allocate by',
     'Review and pay lists every checking and savings account (balance, pending out, what it can spend, what these payments take, what is left) and the cash and app balances; Pay from shows each account\'s spendable amount and offers Cash and the apps for a lender paid that way — a payment from Cash comes out of the Cash wallet when logged, and the plan does not also deposit that cash. An account already below zero from pending items, with nothing planned from it, is not told to take a deposit.',
     'Money → Finances → Loans → Payments by month → tick loans → Review and pay… → Your money');

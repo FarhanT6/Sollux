@@ -1,6 +1,7 @@
 import UrgentNotices from '../components/UrgentNotices';
 import CodeFromSelect from '../components/utility/CodeFromSelect';
 import InsurerRecordsDialog from '../components/InsurerRecordsDialog';
+import ProviderActivityDialog from '../components/utility/ProviderActivityDialog';
 import AutopayDialog from '../components/utility/AutopayDialog';
 import { FEE_LINE, FEE_KIND_IDS, FEE_KIND_LABELS, billOwnFees, paymentFees, feeKindPhrase, feesPaidParts, type FeeKind } from '../lib/feeKinds';
 import { useCallback, useEffect, useState, useMemo, useRef } from 'react';
@@ -1323,6 +1324,8 @@ export default function UtilityDetailPage() {
   // Every hook above the early returns: one below them crashed the page once the account loaded.
   const [recheck, setRecheck] = useState<{ running: boolean; result: AccountRecheckResult | null; error?: string } | null>(null);
   const [insurerRecords, setInsurerRecords] = useState(false);
+  // Check against the provider's account activity (components/utility/ProviderActivityDialog.tsx).
+  const [activityCheck, setActivityCheck] = useState(false);
   const [autopayOpen, setAutopayOpen] = useState(false);
   if (loading) return <div className="p-6 space-y-4"><Skeleton className="h-24" /><Skeleton className="h-64" /></div>;
   if (!account) return <LoadFailed what="this account" error={loadError ?? { response: { status: 404 } }} onRetry={loadAccount} back={{ to: '/bills', label: 'Back to bills' }} />;
@@ -1628,6 +1631,7 @@ export default function UtilityDetailPage() {
   // The dialogs, shared by both layouts.
   const modals = (
     <>
+      {activityCheck && <ProviderActivityDialog accountId={account.id} provider={account.providerName} owedNow={owedNow} onClose={() => { setActivityCheck(false); void reloadAccount(); }} />}
       {autopayOpen && (
         <AutopayDialog account={account} statements={statements}
           defaultSince={(statements.filter((x: any) => x.dueDate && !x.isDownPayment && !isEffectivelyPaid(x, payments, resolvedByFuture, paidMap)).slice(0, 12).pop()?.dueDate ?? null) as string | null}
@@ -1684,6 +1688,7 @@ export default function UtilityDetailPage() {
       siteLabel={siteLabel} openWebsite={openWebsite} saveWebsite={() => void saveWebsite()}
       openPortalLogin={() => setPortalLogin(true)}
       openAutopay={() => setAutopayOpen(true)}
+      openActivityCheck={() => setActivityCheck(true)}
       lookupPage={lookupPage} lookupLabel={lookupLabel} lookupValue={lookupValue} saveLookupName={saveLookupName}
       payment={{
         open: showPayForm || !!editPaymentId, editing: !!editPaymentId, saving: savingPayment, canSave: !!payForm.amount,
@@ -1838,6 +1843,7 @@ export default function UtilityDetailPage() {
             { label: `${website ? 'Edit' : 'Save'} website link`, onClick: () => void saveWebsite(), title: 'Set the website for this account' },
             { label: account.autopay ? 'Autopay…' : 'Turn on autopay…', onClick: () => setAutopayOpen(true), title: 'The provider takes each bill on its own: Sollux records it paid on that day' },
             { label: 'Check figures against the PDFs', onClick: () => void runRecheck(), title: 'Free: reads the saved PDFs again with the readers that check their own arithmetic, and shows what it changed' },
+            { label: `Check against ${account.providerName}'s account activity…`, onClick: () => setActivityCheck(true), title: "Upload the provider's account activity page: Sollux checks each payment went on the charge it was for, and words a message to send them if not" },
             ...(account.category === 'INSURANCE' ? [{ label: `Line up with ${account.providerName}'s records`, onClick: () => setInsurerRecords(true), title: "Upload the insurer's installments and payments pages; every bill and payment is set to match them, after you see the changes" }] : []),
             { label: 'Re-read statements (AI)', onClick: () => void rereadStatements(), title: "Read this account's saved statement PDFs again with the latest reader" },
             ...(account.category === 'ELECTRIC' || account.category === 'SOLAR' ? [{ label: account.hasTrueUp ? 'Turn off true-up' : 'Set true-up (net metering)', onClick: () => void toggleTrueUp() }] : []),

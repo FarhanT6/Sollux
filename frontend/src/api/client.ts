@@ -136,6 +136,24 @@ export const planInsurerRecords = (accountId: string, read: InsurerLedgerRead, i
   api.post<{ plan: InsurerLineUpPlan }>(`/utilities/${accountId}/insurer-records/plan`, { read, installmentFee }).then(r => r.data.plan);
 export const applyInsurerRecords = (accountId: string, read: InsurerLedgerRead, installmentFee: number) =>
   api.post<{ updated: number; added: number; removed: number; paymentsAdded: number; paymentsRemoved: number }>(`/utilities/${accountId}/insurer-records/apply`, { read, installmentFee }, { timeout: 120_000 }).then(r => r.data);
+/** The provider's account activity, read (backend lib/providerActivity.ts). */
+export interface ProviderActivityRead {
+  charges: { date: string; description: string; amount: number | null; balance: number }[];
+  payments: { date: string; amount: number; description?: string | null; reference?: string | null; credit?: boolean }[];
+}
+export interface ProviderActivityFinding {
+  kind: 'misapplied' | 'fee_after' | 'not_credited' | 'not_logged' | 'gap';
+  text: string;
+  amount: number;
+  payment?: { date: string; amount: number; confirmation: string | null; id?: string };
+  charge?: { date: string; description: string; balance: number };
+  wentTo?: { date: string; description: string; balance: number; amount: number | null };
+}
+/** The provider's account activity page read and set against the account (services/providerActivity.ts): a payment on
+ *  the wrong charge or not credited also alerts the owner and adds a to-do (`alerted`: how many were new). */
+export const checkProviderActivity = (accountId: string, body: { files: { fileData: string; filename: string }[]; text?: string; owedNow?: number | null }) =>
+  api.post<{ activity: ProviderActivityRead; findings: ProviderActivityFinding[]; providerOpen: number; message: string | null; alerted: number; bills: number; payments: number }>(
+    `/utilities/${accountId}/provider-activity`, body, { timeout: 180_000 }).then(r => r.data);
 export const recordDeposit = (body: { bankAccountId: string; postDate: string; total: number; checks: { leaseId: string; amount: number; month: string; rent: number; utilities: number; payer?: string | null; checkNumber?: string | null; memo?: string | null }[] }) =>
   api.post<{ key: string; rent: number; utilities: number; checks: number }>('/deposits/record', body, { timeout: 120_000 }).then(r => r.data);
 export const undoDeposit = (key: string) => api.post<{ removed: number }>('/deposits/undo', { key }).then(r => r.data);
