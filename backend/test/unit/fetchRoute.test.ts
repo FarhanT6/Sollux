@@ -75,3 +75,15 @@ test('what the agent said is read by account id, so two accounts sharing a last 
   // A run from before ids were kept: by last 4.
   assert.equal(agentSaid({ accountResults: { '1111': 'downloaded' } }, { id: 'q', last4: '1111' }), 'downloaded');
 });
+
+test('a recent bill known only from its email still wants its PDF; an old one, or one saved as figures, does not', async () => {
+  const { pdfStillWanted } = await import('../../src/lib/fetchRoute');
+  const now = Date.parse('2026-12-22T12:00:00Z');
+  const d = (s: string) => new Date(`${s}T12:00:00Z`);
+  assert.equal(pdfStillWanted({ statementDate: d('2026-10-29'), pdfS3Key: null, rawDataJson: { emailNotice: true } }, now), true);
+  assert.equal(pdfStillWanted({ statementDate: d('2026-06-29'), pdfS3Key: null, rawDataJson: { emailNotice: true } }, now), false, 'over four months old');
+  assert.equal(pdfStillWanted({ statementDate: d('2026-10-29'), pdfS3Key: null, rawDataJson: { scraped: true } }, now), false, 'figures from an old connector');
+  assert.equal(pdfStillWanted({ statementDate: d('2026-10-29'), pdfS3Key: 'k', rawDataJson: { emailNotice: true } }, now), false, 'its PDF is on file');
+  assert.equal(pdfStillWanted({ statementDate: d('2026-10-29'), pdfS3Key: 'k', rawDataJson: { pageSaved: true, pdfToCome: true } }, now), true, 'a saved page standing in');
+  assert.equal(pdfStillWanted({ statementDate: d('2026-10-29'), pdfS3Key: 'k', rawDataJson: { pageSaved: true } }, now), false, 'a page that is the statement');
+});
