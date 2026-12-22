@@ -34,6 +34,7 @@ import householdRouter from './routes/household';
 import connectorRouter from './routes/connector';
 import { attachConnector, verifySession, takeFiles, closeTunnelsForRestart, lastDrop, lastDropAgent } from './services/connector';
 import { noteApiStart } from './services/connectorLog';
+import { noteApiUrl } from './services/apiAwake';
 import portalRouter from './routes/portal';
 import rentCollectionRouter from './routes/rentCollection';
 import maintenanceRouter from './routes/maintenance';
@@ -336,6 +337,8 @@ const server = app.listen(PORT, () => {
   console.log(`🌅 Sollux API running on http://localhost:${PORT}`);
   // On record, so a computer's dropped connection that came with a restart (a crash, out of memory) is told apart.
   if (process.env.NODE_ENV !== 'test') void noteApiStart();
+  // Its public address, for the worker that keeps it awake (services/apiAwake.ts).
+  if (process.env.NODE_ENV !== 'test') void noteApiUrl();
   // Once: lease files stored with a data-URL label decoded into them are restored (services/repairUploads.ts).
   if (process.env.NODE_ENV !== 'test') setTimeout(() => { void repairLeaseUploadsOnce().catch(err => console.warn('[RepairUploads]', err instanceof Error ? err.message : err)); }, 60_000).unref();
 });

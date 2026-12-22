@@ -9,6 +9,24 @@ const TONE = { good: 'text-emerald-400', warn: 'text-amber-400', bad: 'text-red-
 const ms = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${Math.round(n)} ms`);
 const ago = (sec: number) => (sec < 120 ? `${sec} seconds ago` : sec < 7200 ? `${Math.round(sec / 60)} minutes ago` : sec < 172800 ? `${Math.round(sec / 3600)} hours ago` : `${Math.round(sec / 86400)} days ago`);
 
+/** Whether the background worker's pings keep the server from sleeping, and when it last did not answer them. */
+function awakeVerdict(k: SpeedCheckResult['keptAwake']): Verdict | null {
+  if (!k) return null;
+  const label = 'Kept awake';
+  const since = (iso: string) => Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (!k.lastPing) return { label, value: 'not yet', tone: 'warn', note: 'The background worker pings this server every 10 minutes so it never falls asleep; it has not pinged yet. It starts once sollux-workers runs the latest update.' };
+  if (since(k.lastPing) > 25 * 60) return { label, value: `last ping ${ago(since(k.lastPing))}`, tone: 'bad', note: 'The background worker stopped pinging this server, so it falls asleep after 15 minutes without visits and the next open waits for it. Check that sollux-workers is running on Render.' };
+  const open = k.outages.find(o => !o.to);
+  if (open) return { label, value: `no answer since ${fmtMoment(open.from)}`, tone: 'bad', note: `The worker's last ${open.pings === 1 ? 'ping' : `${open.pings} pings`} got ${open.status}.` };
+  const recent = [...k.outages].reverse().find(o => o.to && o.pings > 1 && Date.now() - new Date(o.to).getTime() < 7 * 86_400_000);
+  return {
+    label, value: `pinged ${ago(since(k.lastPing))}`, tone: recent ? 'warn' : 'good',
+    note: recent
+      ? `It did not answer from ${fmtMoment(recent.from)} to ${fmtMoment(recent.to!)} (${recent.status}, ${recent.pings} pings in a row): the server was down or restarting over and over. Render's Events and Logs for sollux-api at that time say why.`
+      : 'The background worker pings this server every 10 minutes, so it does not fall asleep between visits.',
+  };
+}
+
 /** What each measurement means, in a line, and whether it is the slow part. */
 function verdicts(r: SpeedCheckResult & { totalMs: number; tokenMs: number }): Verdict[] {
   const db = r.database;
@@ -20,9 +38,10 @@ function verdicts(r: SpeedCheckResult & { totalMs: number; tokenMs: number }): V
       label: 'Server', value: `started ${ago(r.server.upSeconds)}`,
       tone: woke ? 'bad' : r.server.upSeconds < 180 ? 'warn' : 'good',
       note: woke
-        ? 'It was asleep and started for this visit — that is the wait. On Render, a web service on the Free instance type sleeps after 15 minutes without visits; Starter keeps it running.'
+        ? 'It was asleep and started for this visit — that is the wait. On Render, a web service on the Free instance type sleeps after 15 minutes without visits. The background worker\'s ping keeps it awake (Kept awake, below); Starter keeps it running without one.'
         : r.server.upSeconds < 180 ? 'Started moments ago — an update was just deployed, or it was asleep. The last open above tells which: a long "server\'s first answer" with no update just before means it sleeps.' : undefined,
     },
+    ...[awakeVerdict(r.keptAwake)].filter((v): v is Verdict => !!v),
     {
       label: 'Database, one trip', value: `${ms(db.tripMs)}${db.region ? ` · ${db.provider ?? ''} ${db.region}`.trimEnd() : ''}`,
       tone: db.tripMs < 8 ? 'good' : db.tripMs < 30 ? 'warn' : 'bad',

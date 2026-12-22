@@ -174,6 +174,8 @@ export const ignoreWaitingDeposit = (id: string) => api.post(`/deposits/waiting/
 export interface SpeedCheckResult {
   server: { startedAt: string; upSeconds: number; commit: string | null };
   database: { tripMs: number; bestMs: number; firstTripMs: number; region?: string | null; pooled?: boolean; provider?: string | null };
+  /** The worker's pings that keep the server awake (services/apiAwake.ts); absent from an older server. */
+  keptAwake?: { lastPing: string | null; lastOk: string | null; lastMs: number | null; outages: { from: string; to: string | null; status: string; pings: number }[] };
   signInMs: number; summaryMs: number; serverMs: number;
 }
 export const getSpeedCheck = () => api.get<SpeedCheckResult>('/speed').then(r => r.data);

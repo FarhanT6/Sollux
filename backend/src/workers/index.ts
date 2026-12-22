@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { startHeartbeat } from './heartbeat';
+import { startKeepAwake } from '../services/apiAwake';
 import { runAutopay } from '../services/rentCollection';
 import '../config/playwrightPath';
 import { handOffActiveJobs, sameLogin, stopTakingJobs, runningCount } from './scrapeWorker';
@@ -43,6 +44,8 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 }
 // Inside the API process (RUN_WORKERS_IN_API) the heartbeat says so.
 startHeartbeat(process.env.RUN_WORKERS_IN_API === 'true' ? 'sollux-api' : 'sollux-workers');
+// The API's /health every 10 minutes, so Render's free instance never sleeps (services/apiAwake.ts).
+startKeepAwake();
 // Payments taken off a loan in full though part of them paid a bill's late
 // fee: corrected once the fees are on the bills (planApplication.ts).
 void import('../services/planApplication').then(m => m.reapplyLoanPaymentsLessFees())

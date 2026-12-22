@@ -3,6 +3,7 @@ import { outcomeGroups } from '../services/fetchOutcomes';
 import { isPlatformAdmin } from '../lib/plans';
 import { workerStatus } from '../workers/heartbeat';
 import { connectionAudit } from '../services/connectorLog';
+import { readAwake } from '../services/apiAwake';
 import { syncFailureKind } from '../lib/syncFailure';
 import { timingSafeEqual } from 'crypto';
 import { db } from '../config/db';
@@ -204,6 +205,10 @@ router.get('/report', async (req, res, next) => {
       // The owners' connectors that kept dropping in the last day, as counts and reasons, and how often the API
       // itself started (a deploy, or a crash): drops that follow a start are the server's, not the computer's.
       connector: await connectionAudit(owners.map(o => o.id)).catch(() => null),
+      // The worker's pings that keep the API awake: when it last answered and the stretches it did not, with
+      // what it answered (a run of 503s is the server down or restarting over and over). No ping in 25 minutes
+      // means nothing keeps it awake and every open waits for it to start — a defect to file.
+      apiAwake: await readAwake().catch(() => null),
       // The one-time passes the workers run after a deploy: when each ran and what it changed. A pass
       // missing here never ran (the workers were down, or failed before it) — that is a defect.
       maintenance: Object.fromEntries((await db.appSetting.findMany({
