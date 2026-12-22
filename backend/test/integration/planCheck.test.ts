@@ -91,3 +91,15 @@ test('a notice that says the arrangement was cancelled marks it cancelled on its
   const todo = await api.db.propertyTask.findFirst({ where: { utilityAccountId: ids.gas, sourceRef: { startsWith: 'plan-cancel:' } } });
   assert.ok(todo?.title.includes('Placeholder Gas cancelled the payment arrangement'), todo?.title ?? '');
 });
+
+test('a plan whose amount is not a whole number of installments: the leftover on the last, and installments made counted by the schedule', { skip }, async () => {
+  const a = await api.db.utilityAccount.create({ data: { propertyId: (await api.db.property.findFirst({ where: { userId: ids.user } }))!.id, providerName: 'Example Electric', providerSlug: 'gmail-fallback', category: 'ELECTRIC' } as any });
+  const body = { totalAmount: 7325.40, downPayment: 1500, monthlyAmount: 485, startDate: '2026-12-01', remainderOn: 'LAST', installmentsMade: 11 };
+  const r = await fetch(`${api.url}/api/utilities/${a.id}/payment-plan`, { method: 'POST', headers: json, body: JSON.stringify(body) });
+  assert.equal(r.status, 200, await r.clone().text());
+  const plan = await r.json() as any;
+  assert.equal(plan.remainderOn, 'LAST');
+  assert.equal(Number(plan.remainingBalance), 490.40, 'the 12th, with the $5.40, is what is left');
+  const bad = await fetch(`${api.url}/api/utilities/${a.id}/payment-plan`, { method: 'POST', headers: json, body: JSON.stringify({ ...body, remainderOn: 'SOMETIMES' }) });
+  assert.equal(bad.status >= 400, true);
+});

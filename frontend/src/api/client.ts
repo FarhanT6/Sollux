@@ -1589,6 +1589,8 @@ export const createPaymentPlan = (utilityAccountId: string, data: {
   totalAmount: number; monthlyAmount: number; installmentFee?: number | null; downPayment?: number | null; startDate: string; description?: string; installmentsMade?: number;
   /** When the down payment is due (YYYY-MM-DD), and whether it is paid already: unpaid, it stays on the plan until a payment pays it. */
   downPaymentDue?: string | null; downPaymentPaid?: boolean;
+  /** Where the leftover goes when the amount is not a whole number of installments: LAST, FIRST, OWN or an installment's number. */
+  remainderOn?: string | null;
 }) => api.post(`/utilities/${utilityAccountId}/payment-plan`, data).then(r => r.data);
 export const updatePaymentPlan = (utilityAccountId: string, data: {
   applyPayment?: number; remainingBalance?: number; monthlyAmount?: number; installmentFee?: number | null;

@@ -186,14 +186,19 @@ function TodoRow({ t, showProperty, focused, onChanged, onEdit }: { t: Todo; sho
   );
 }
 
-export default function TodoList({ propertyId, accountId, showProperty = false, compact = false, title }: {
+export default function TodoList({ propertyId, accountId, showProperty = false, compact = false, title, collapseKey }: {
   propertyId?: string; accountId?: string;
   /** Every property's list: each row names its property. */
   showProperty?: boolean;
-  /** On an account page: open ones only, no filter. */
+  /** On an account page: no filter; open ones, and the last few done with how they were settled behind "Done". */
   compact?: boolean;
   title?: string;
+  /** Minimize / expand, remembered on this device under this key. */
+  collapseKey?: string;
 }) {
+  const [collapsed, setCollapsed] = useState<boolean>(() => { try { return !!collapseKey && localStorage.getItem(collapseKey) === '1'; } catch { return false; } });
+  const toggleCollapsed = () => setCollapsed(c => { const next = !c; try { if (collapseKey) localStorage.setItem(collapseKey, next ? '1' : '0'); } catch { /* private window */ } return next; });
+  const [showDone, setShowDone] = useState(false);
   const [params] = useSearchParams();
   const focus = params.get('focus');
   const [filter, setFilter] = useState<Filter>(params.get('status') === 'done' ? 'done' : 'open');
@@ -203,7 +208,7 @@ export default function TodoList({ propertyId, accountId, showProperty = false, 
   const [editing, setEditing] = useState<Todo | 'new' | null>(null);
   const [propFilter, setPropFilter] = useState<string>('');
 
-  const load = () => getTodos({ propertyId, accountId, status: compact ? 'open' : filter === 'open' ? 'open' : filter === 'done' ? 'done' : 'all' })
+  const load = () => getTodos({ propertyId, accountId, status: compact ? 'all' : filter === 'open' ? 'open' : filter === 'done' ? 'done' : 'all' })
     .then(r => { setTodos(r.todos); setCounts(r.counts); setErr(null); })
     .catch(e => setErr(describeApiError(e, "Couldn't load the to-dos.")));
   useEffect(() => { void load(); }, [propertyId, accountId, filter]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -215,12 +220,15 @@ export default function TodoList({ propertyId, accountId, showProperty = false, 
     void load();
   };
   const shown = useMemo(() => (todos ?? []).filter(t => !propFilter || (propFilter === 'none' ? !t.propertyId : t.propertyId === propFilter)), [todos, propFilter]);
+  // Done ones newest first: on an account page the last few, each with how it was settled (its note and paper).
+  const done = shown.filter(t => t.status === 'DONE').sort((a, b) => String(b.doneAt ?? '').localeCompare(String(a.doneAt ?? '')));
   const groups = [
     { key: 'REVIEW', title: 'Waiting on your word', items: shown.filter(t => t.status === 'REVIEW') },
     { key: 'OPEN', title: 'To do', items: shown.filter(t => t.status === 'OPEN') },
-    { key: 'DONE', title: 'Done', items: shown.filter(t => t.status === 'DONE').slice(0, 30) },
-    { key: 'DISMISSED', title: 'Dismissed', items: shown.filter(t => t.status === 'DISMISSED').slice(0, 30) },
+    { key: 'DONE', title: 'Done', items: compact ? (showDone ? done.slice(0, 10) : []) : done.slice(0, 30) },
+    { key: 'DISMISSED', title: 'Dismissed', items: compact ? [] : shown.filter(t => t.status === 'DISMISSED').slice(0, 30) },
   ].filter(g => g.items.length);
+  const openCount = shown.filter(t => t.status === 'OPEN' || t.status === 'REVIEW').length;
   // On a property's or an account's page the counts are that list's own, not every property's.
   const shownCounts = useMemo<TodoCounts | null>(() => {
     if (!propertyId && !accountId) return counts;
@@ -233,13 +241,14 @@ export default function TodoList({ propertyId, accountId, showProperty = false, 
     return [...m.entries()].sort((a, b) => a[1].localeCompare(b[1]));
   }, [todos]);
 
-  if (compact && todos && !todos.length) return (
+  if (compact && todos && !openCount) return (
     <div className="card p-4">
       <div className="flex items-center justify-between">
         <p className="text-sm font-semibold text-white">{title ?? 'To do'}</p>
         <button onClick={() => setEditing('new')} className="text-xs text-amber-400 hover:underline">+ Add a to-do</button>
       </div>
-      <p className="text-xs text-gray-500 mt-1">Nothing to do here.</p>
+      <p className="text-xs text-gray-500 mt-1">Nothing to do here.{done.length ? <> <button onClick={() => setShowDone(v => !v)} className="text-gray-400 hover:text-gray-200 underline">{showDone ? 'Hide' : 'Show'} done ({done.length})</button></> : null}</p>
+      {showDone && <ul className="space-y-2 mt-2">{done.slice(0, 10).map(t => <TodoRow key={t.id} t={t} showProperty={showProperty} focused={focus === t.id} onChanged={() => void load()} onEdit={setEditing} />)}</ul>}
       {editing && <TodoForm todo={editing === 'new' ? null : editing} propertyId={propertyId} accountId={accountId} onClose={() => setEditing(null)} onSaved={saved} />}
     </div>
   );
@@ -248,7 +257,11 @@ export default function TodoList({ propertyId, accountId, showProperty = false, 
     <div className={compact ? 'card p-4' : ''}>
       <div className="flex flex-wrap items-center gap-2 mb-3">
         <p className="text-sm font-semibold text-white mr-auto">
+          {collapseKey && (
+            <button onClick={toggleCollapsed} className="mr-1.5 text-gray-400 hover:text-white" aria-expanded={!collapsed} title={collapsed ? 'Expand' : 'Minimize'}>{collapsed ? '▸' : '▾'}</button>
+          )}
           {title ?? 'To do'}
+          {compact && collapsed && todos ? <span className="ml-2 text-xs font-normal text-gray-400">{openCount} open{shownCounts?.review ? ` · ${shownCounts.review} waiting on you` : ''}</span> : null}
           {shownCounts && !compact && (shownCounts.review || shownCounts.overdue) ? (
             <span className="ml-2 text-xs font-normal text-amber-300">{[shownCounts.review ? `${shownCounts.review} waiting on you` : null, shownCounts.overdue ? `${shownCounts.overdue} overdue` : null].filter(Boolean).join(' · ')}</span>
           ) : null}
@@ -271,6 +284,7 @@ export default function TodoList({ propertyId, accountId, showProperty = false, 
         )}
         <button onClick={() => setEditing('new')} className="btn btn-primary text-xs">+ Add a to-do</button>
       </div>
+      {!(compact && collapsed) && <>
       {err && <p className="text-xs text-red-400 mb-2">{err} <button onClick={() => void load()} className="underline">Try again</button></p>}
       {!todos && !err && <p className="text-xs text-gray-500">Loading…</p>}
       {todos && !groups.length && (
@@ -288,6 +302,10 @@ export default function TodoList({ propertyId, accountId, showProperty = false, 
           </div>
         ))}
       </div>
+      {compact && done.length > 0 && (
+        <button onClick={() => setShowDone(v => !v)} className="text-[11px] text-gray-400 hover:text-gray-200 mt-3">{showDone ? 'Hide done' : `Show done (${done.length}) — with how each was settled`}</button>
+      )}
+      </>}
       {editing && <TodoForm todo={editing === 'new' ? null : editing} propertyId={propertyId} accountId={accountId} onClose={() => setEditing(null)} onSaved={saved} />}
     </div>
   );

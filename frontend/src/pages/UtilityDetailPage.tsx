@@ -28,7 +28,7 @@ import { Pill, Skeleton, EmptyState, LoadFailed } from '../components/ui';
 import MoreMenu from '../components/ui/MoreMenu';
 import { format, isAfter } from 'date-fns';
 import { monthKey, fmtDate, yearOf, todayISO, billMonthLabel } from '../lib/date';
-import { downPaymentDue, downPaymentToLog, cancelledDeferred } from '../lib/planDownPayment';
+import { downPaymentDue, downPaymentToLog, cancelledDeferred, planInstallments, planProgress } from '../lib/planDownPayment';
 import { projectLoanBalance } from '../lib/loanMath';
 import LoanComponentsPanel from '../components/LoanComponentsPanel';
 import BillPicker, { emptyBillPick, splitAllocations, type BillPickerValue } from '../components/payments/BillPicker';
@@ -72,6 +72,8 @@ function fmtMoney(v?: number | string | null) {
 type Tab = 'statements' | 'payments' | 'fees' | 'charges';
 
 // ── Payment Plan Modal ────────────────────────────────────────────────────────
+const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
+
 function PaymentPlanModal({
   accountId, existing, onClose, onSave,
 }: { accountId: string; existing: any | null; onClose: () => void; onSave: (p: any) => void }) {
@@ -96,6 +98,8 @@ function PaymentPlanModal({
     const paid = Number(existing.totalAmount) - downOff - Number(existing.remainingBalance);
     return m > 0 && paid > 0 ? String(Math.round(paid / m)) : '';
   });
+  // Where the leftover goes when the amount is not a whole number of installments (most providers put it on the last).
+  const [remainderOn, setRemainderOn] = useState<string>(existing?.remainderOn ?? 'LAST');
   const [saving, setSaving] = useState(false);
 
   const totalNum = parseFloat(total) || 0;
@@ -107,7 +111,10 @@ function PaymentPlanModal({
   const months = monthlyNum > 0 ? Math.round((financed / monthlyNum) * 100) / 100 : null;
   // A down payment due on a date and not ticked paid is still owed on the plan.
   const downOwed = downNum > 0 && !!downDue && !downPaid;
-  const remaining = Math.max(0, financed - madeNum * monthlyNum + (downOwed ? downNum : 0));
+  const schedule = planInstallments({ totalAmount: totalNum, downPayment: downNum, monthlyAmount: monthlyNum, remainderOn });
+  const whole = monthlyNum > 0 ? Math.floor((financed + 0.005) / monthlyNum) : 0;
+  const leftover = monthlyNum > 0 ? Math.round((financed - whole * monthlyNum) * 100) / 100 : 0;
+  const remaining = Math.max(0, financed - schedule.slice(0, madeNum).reduce((t, a) => t + a, 0) + (downOwed ? downNum : 0));
 
   async function handleSave() {
     if (!total || !monthly) return;
@@ -123,6 +130,7 @@ function PaymentPlanModal({
         startDate,
         description: desc || undefined,
         installmentsMade: madeNum > 0 ? madeNum : undefined,
+        remainderOn: leftover > 0.005 ? remainderOn : null,
       });
       onSave(plan);
       onClose();
@@ -169,6 +177,30 @@ function PaymentPlanModal({
                 {feeNum > 0 ? ` · ${fmtMoney(monthlyNum + feeNum)} paid each month` : ''}.</>
             )}
           </p>
+          {/* Not a whole number of installments: where the provider puts what is left over. */}
+          {leftover > 0.005 && whole > 0 && (
+            <div className="rounded-lg p-2.5 space-y-1.5" style={{ background: 'rgba(245,166,35,0.06)', border: '1px solid rgba(245,166,35,0.18)' }}>
+              <label className="text-xs text-gray-300 block">The {fmtMoney(leftover)} left over goes on</label>
+              <div className="flex flex-wrap items-center gap-2">
+                <select value={/^\d+$/.test(remainderOn) ? 'N' : remainderOn} onChange={e => setRemainderOn(e.target.value === 'N' ? String(Math.min(whole, 2)) : e.target.value)}
+                  className="rounded-lg px-2 py-1.5 text-xs text-white bg-black/30 border border-white/10 focus:outline-none focus:border-amber-500">
+                  <option value="LAST">the last installment</option>
+                  <option value="FIRST">the first installment</option>
+                  <option value="N">installment number…</option>
+                  <option value="OWN">an installment of its own</option>
+                </select>
+                {/^\d+$/.test(remainderOn) && (
+                  <input type="number" min={1} max={whole} value={remainderOn} onChange={e => setRemainderOn(String(Math.min(whole, Math.max(1, parseInt(e.target.value, 10) || 1))))}
+                    className="w-16 rounded-lg px-2 py-1.5 text-xs text-white bg-black/30 border border-white/10 focus:outline-none focus:border-amber-500" />
+                )}
+              </div>
+              <p className="text-[11px] text-gray-400">
+                {schedule.length} installments: {remainderOn === 'OWN'
+                  ? `${whole} × ${fmtMoney(monthlyNum)} and ${fmtMoney(leftover)}`
+                  : `${schedule.length - 1} × ${fmtMoney(monthlyNum)} and ${fmtMoney(monthlyNum + leftover)} as the ${ordinal(schedule.findIndex(a => Math.abs(a - monthlyNum) > 0.005) + 1)}`}.
+              </p>
+            </div>
+          )}
           {downNum > 0 && (
             <div className="grid grid-cols-2 gap-3 items-end">
               <div>
@@ -586,8 +618,8 @@ function EscrowFunding({ account, policy, onAccountChange }: {
 type PlanCheckView = { sure: boolean; likely: boolean; signs: string[]; on: string; dismissed: boolean };
 
 function PaymentPlanCard({
-  plan, accountId, onUpdate, onDelete, provider, check, onLogDown,
-}: { plan: any; accountId: string; onUpdate: (p: any) => void; onDelete: () => void; provider?: string; check?: PlanCheckView | null;
+  plan, accountId, onUpdate, onDelete, provider, onLogDown,
+}: { plan: any; accountId: string; onUpdate: (p: any) => void; onDelete: () => void; provider?: string;
   /** Opens Log payment filled in with the down payment (amount, date). */
   onLogDown?: (amount: number, date: string) => void }) {
   // Ended before it was paid off: who ended it, when, and why.
@@ -616,7 +648,11 @@ function PaymentPlanCard({
   const paid = total - remaining;
   const pct = total > 0 ? Math.min(100, (paid / total) * 100) : 0;
   // Installments left: what remains less a down payment still due (paid on its own, not in installments).
-  const monthsLeft = monthly > 0 ? Math.ceil(Math.max(0, remaining - (downPaymentDue(plan)?.amount ?? 0)) / monthly) : null;
+  // From the plan's own schedule: the leftover on the last installment makes 12, not 13 (lib/planDownPayment.ts planProgress).
+  const progress = planProgress(plan);
+  const monthsLeft = monthly > 0 ? progress.left : null;
+  const schedule = planInstallments(plan);
+  const odd = schedule.findIndex(a => Math.abs(a - monthly) > 0.005);
   const isCompleted = !isCancelled && (plan.status === 'COMPLETED' || remaining <= 0);
 
   async function handleApplyPayment() {
@@ -670,7 +706,7 @@ function PaymentPlanCard({
         {/* Ended before it was paid off: when, by whom, and that what it deferred is owed again. */}
         {isCancelled && (
           <p className="text-xs text-red-300 mb-3">
-            {plan.cancelledBy === 'OWNER' ? 'You stopped it' : `${provider || 'The provider'} cancelled it`}{plan.cancelledAt ? ` ${fmtDate(plan.cancelledAt, 'MMM d, yyyy')}` : ''}{plan.cancelReason ? ` — ${plan.cancelReason}` : ''}.
+            {plan.cancelledBy === 'OWNER' ? 'You stopped it' : `${provider || 'The provider'} cancelled it`}{plan.cancelledAt ? ` ${fmtDate(plan.cancelledAt, 'MMM d, yyyy')}` : ''}{plan.cancelReason ? ` — ${String(plan.cancelReason).replace(/[.\s]+$/, '')}` : ''}.
             {' '}The {fmtMoney(remaining)} it still deferred is due again with the bills, as past due.
           </p>
         )}
@@ -694,12 +730,6 @@ function PaymentPlanCard({
           </div>
         )}
         {/* The bills carried its installment, and the newest one carries none: the provider may have cancelled it. */}
-        {!isCancelled && !ending && check && !check.dismissed && (
-          <p className="text-xs text-amber-400 mb-3">
-            {check.signs.join(' ')} If {provider || 'the provider'} cancelled the plan,{' '}
-            <button onClick={() => setEnding({ by: 'PROVIDER', on: check.on, reason: check.signs[0] ?? '' })} className="underline hover:text-amber-300">mark it cancelled</button>.
-          </p>
-        )}
 
         {/* Progress bar */}
         <div className="mb-3">
@@ -741,8 +771,9 @@ function PaymentPlanCard({
           </div>
           {monthsLeft != null && !isCompleted && !isCancelled && (
             <div>
-              <span className="text-gray-500">Est. payoff: </span>
-              <span className="text-white font-medium">~{monthsLeft} month{monthsLeft !== 1 ? 's' : ''}</span>
+              <span className="text-gray-500">Installments left: </span>
+              <span className="text-white font-medium">{monthsLeft} of {progress.count}</span>
+              {odd >= 0 && <span className="text-gray-500"> · the {ordinal(odd + 1)} is {fmtMoney(schedule[odd]!)}</span>}
             </div>
           )}
           {plan.startDate && (
@@ -1371,7 +1402,7 @@ export default function UtilityDetailPage() {
               <BillPicker className="sm:col-span-2" statements={statements} payments={payments}
                 amount={parseFloat(payForm.amount) || 0} value={bill} onChange={setBill}
                 onLateFee={amt => setFeeRows(rows => [...rows.filter(r => !(r.kind === 'late' && !(parseFloat(r.amount) > 0))), { kind: 'late', amount: amt.toFixed(2) }])}
-                plan={plan && plan.status === 'ACTIVE' && Number(plan.remainingBalance) > 0 ? { installment: Number(plan.monthlyAmount), fee: plan.installmentFee != null ? Number(plan.installmentFee) : null, agreement: String(plan.description ?? '').match(/Agreement (\d+)/)?.[1] ?? null, downPayment: downPaymentToLog(plan) } : null} />
+                plan={plan && plan.status === 'ACTIVE' && Number(plan.remainingBalance) > 0 ? { installment: planProgress(plan).next ?? Number(plan.monthlyAmount), fee: plan.installmentFee != null ? Number(plan.installmentFee) : null, agreement: String(plan.description ?? '').match(/Agreement (\d+)/)?.[1] ?? null, downPayment: downPaymentToLog(plan) } : null} />
               <PaymentSourcePicker accounts={bankAccounts} paymentMethod={payForm.paymentMethod}
                 value={payForm.bankAccountId} onChange={id => setPayForm(f => ({ ...f, bankAccountId: id }))}
                 card={newCard} onCardChange={setNewCard} />
@@ -1502,7 +1533,9 @@ export default function UtilityDetailPage() {
                     // Installments start with the first bill after the plan began (SDG&E's go on the bills that follow
                     // it): a plan made after the newest bill asks for none yet.
                     const installmentsStarted = !!active && !!latestStmt && String(latestStmt.statementDate ?? '').slice(0, 10) >= String(active.startDate ?? '').slice(0, 10);
-                    const installment = !downLeft && installmentsStarted ? Math.min(Number(active?.monthlyAmount ?? 0), onPlan) + Number(active?.installmentFee ?? 0) : 0;
+                    // The next installment as the plan's schedule has it (the one carrying the leftover asks for all of it).
+                    const nextInst = active ? (planProgress(active).next ?? Number(active.monthlyAmount ?? 0)) : 0;
+                    const installment = !downLeft && installmentsStarted ? Math.min(nextInst, onPlan) + Number(active?.installmentFee ?? 0) : 0;
                     // What is owed outside the plan is Owed now (every payment counted, the true-up's deferral left
                     // out) less what the plan defers: the past due it does not take, and this bill's own part. It was
                     // the bill's whole charge (true-up deferral included) + a past due counting money already paid +
@@ -1744,13 +1777,13 @@ export default function UtilityDetailPage() {
             <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account}
               onAccountChange={patch => setAccount((prev: any) => prev ? { ...prev, ...patch } : prev)} />
           )}
-          {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} check={(account as any)?.planCheck ?? null} onLogDown={logDownPayment} />}
+          {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} onLogDown={logDownPayment} />}
         </div>
       ) : null}
       addPlan={() => setShowPlanModal(true)} addLoan={() => setShowLoanModal(true)} hasPlan={!!plan} hasLoan={!!loan}
       financed={<FinancedOnBill accountId={account.id} providerName={account.providerName} compact always={account.category === 'PHONE' || showFinanced} className="mb-3" />}
       addFinanced={() => setShowFinanced(true)}
-      todos={<div className="mb-3"><TodoList accountId={account.id} propertyId={propertyId!} compact title="To do" /></div>}
+      todos={<div className="mb-3"><TodoList accountId={account.id} propertyId={propertyId!} compact title="To do" collapseKey="sollux:account-todos-collapsed" /></div>}
       charges={<ChargeAnalyticsPanel accountId={account.id} />}
       modals={modals}
     />
@@ -1937,6 +1970,18 @@ export default function UtilityDetailPage() {
             {momPct != null && <><dt className="text-gray-500">Last bill vs the one before</dt><dd className={`text-right tabular-nums ${momPct > 0 ? 'text-red-400' : 'text-emerald-400'}`}>{momPct > 0 ? '↑' : '↓'} {Math.abs(momPct).toFixed(1)}%</dd></>}
           </dl>
         </div>
+      </div>
+
+      {/* The payment arrangement and this account's to-dos, under the balance they are about (they were below every bill). */}
+      <div className="px-8 pt-4 space-y-4">
+        {plan && (
+          <div>
+            <p className="text-sm font-medium text-white mb-2">Payment arrangement</p>
+            <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} onLogDown={logDownPayment} />
+          </div>
+        )}
+        {/* This account's to-dos (components/todos/TodoList.tsx): every property's are on Home → To do. */}
+        <TodoList accountId={account.id} propertyId={propertyId!} compact title="To do for this account" collapseKey="sollux:account-todos-collapsed" />
       </div>
 
       <div className="px-8 pt-6">
@@ -2572,21 +2617,19 @@ export default function UtilityDetailPage() {
             )
         )}
 
-        {/* The loan, policy or payment arrangement behind the bills, after them (added from More ⋯). */}
-        {(loan || plan || account.category === 'INSURANCE') && (
+        {/* The loan or policy behind the bills, after them (added from More ⋯); a payment arrangement is under the balance. */}
+        {(loan || account.category === 'INSURANCE') && (
           <div className="mt-6 mb-8">
-            <p className="text-sm font-medium text-white mb-3">{loan ? 'Loan' : plan ? 'Payment arrangement' : 'Policy'}</p>
+            <p className="text-sm font-medium text-white mb-3">{loan ? 'Loan' : 'Policy'}</p>
             {loan && <LoanCard loan={loan} accountId={accountId!} arrears={latestPastDue} onUpdate={setLoan} onDelete={() => setLoan(null)} />}
             {account.category === 'INSURANCE' && (
               <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account}
                 onAccountChange={patch => setAccount((prev: any) => prev ? { ...prev, ...patch } : prev)} />
             )}
-            {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} check={(account as any)?.planCheck ?? null} onLogDown={logDownPayment} />}
           </div>
         )}
         <FinancedOnBill accountId={account.id} providerName={account.providerName} always={account.category === 'PHONE' || showFinanced} className="mt-6 mb-8" />
-        {/* This account's to-dos (components/todos/TodoList.tsx): every property's are on Home → To do. */}
-        <div className="mb-8"><TodoList accountId={account.id} propertyId={propertyId!} compact title="To do for this account" /></div>
+        <div className="mb-8" />
       </div>
     </div>
   );

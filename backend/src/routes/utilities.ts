@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { downPaymentDue } from '../lib/planDownPayment';
+import { downPaymentDue, planInstallments } from '../lib/planDownPayment';
 import { recheckAccountNotices } from '../services/noticeTracker';
 import { nextBillExpected } from '../services/nextFetch';
 import { websiteFor, isLookupPage, isLookupAccount, lookupStartFor } from '../lib/providerDirectory';
@@ -660,6 +660,8 @@ const PaymentPlanSchema = z.object({
   // Installments already made before the plan was entered here, so the
   // remaining balance starts where the arrangement actually stands.
   installmentsMade: z.number().int().min(0).optional(),
+  // Where the leftover goes when the amount is not a whole number of installments (lib/planDownPayment.ts planInstallments).
+  remainderOn: z.string().regex(/^(LAST|FIRST|OWN|\d{1,3})$/).optional().nullable(),
 });
 
 /** Verify the utility account belongs to the requesting user. */
@@ -696,7 +698,10 @@ router.post('/:id/payment-plan', async (req, res, next) => {
     const down = body.downPayment ?? 0;
     const downDue = down > 0 && body.downPaymentDue ? new Date(`${body.downPaymentDue.slice(0, 10)}T00:00:00.000Z`) : null;
     const downPaid = down <= 0 || !downDue || body.downPaymentPaid === true;
-    const remaining = Math.max(0, Number((body.totalAmount - (downPaid ? down : 0) - (body.installmentsMade ?? 0) * body.monthlyAmount).toFixed(2)));
+    // The installments already made, as the schedule has them (the first may carry the leftover).
+    const schedule = planInstallments({ totalAmount: body.totalAmount, downPayment: down, monthlyAmount: body.monthlyAmount, remainderOn: body.remainderOn ?? null });
+    const madeSum = schedule.slice(0, body.installmentsMade ?? 0).reduce((t, a) => t + a, 0);
+    const remaining = Math.max(0, Number((body.totalAmount - (downPaid ? down : 0) - madeSum).toFixed(2)));
     // Marked unpaid again: the payment that had paid it no longer did.
     if (!downPaid && existing?.downPaymentPaymentId) {
       await db.payment.updateMany({ where: { id: existing.downPaymentPaymentId, utilityAccountId: req.params.id }, data: { planApplied: null } });
@@ -712,6 +717,7 @@ router.post('/:id/payment-plan', async (req, res, next) => {
       downPaymentPaymentId: downDue && downPaid ? existing?.downPaymentPaymentId ?? null : null,
       startDate:        new Date(body.startDate),
       description:      body.description,
+      remainderOn:      body.remainderOn ?? null,
       status:           remaining <= 0 ? 'COMPLETED' as const : 'ACTIVE' as const,
       // Entered or edited: a plan in force (a cancelled one is reinstated from its card, not by editing).
       cancelledAt: null, cancelledBy: null, cancelReason: null,

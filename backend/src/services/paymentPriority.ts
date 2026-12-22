@@ -1,6 +1,6 @@
 import { db } from '../config/db';
 import { cancelledDeferred } from '../lib/planCheck';
-import { downPaymentDue } from '../lib/planDownPayment';
+import { downPaymentDue, planProgress } from '../lib/planDownPayment';
 import { notOnBill } from '../lib/notOnBill';
 import { normaliseLabel, isFeeLikeCharge } from './chargeAnalytics';
 
@@ -166,7 +166,7 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
         orderBy: { paymentDate: 'desc' }, take: 24,
         select: { amount: true, paymentDate: true, statementId: true, status: true, lateFeeAdded: true, feesAddedJson: true },
       },
-      paymentPlan: { select: { monthlyAmount: true, installmentFee: true, remainingBalance: true, endDate: true, description: true, status: true, downPayment: true, downPaymentDue: true, downPaymentPaidAt: true, startDate: true, cancelledAt: true } },
+      paymentPlan: { select: { monthlyAmount: true, installmentFee: true, remainingBalance: true, endDate: true, description: true, status: true, downPayment: true, downPaymentDue: true, downPaymentPaidAt: true, startDate: true, cancelledAt: true, totalAmount: true, remainderOn: true } },
     },
   });
 
@@ -236,7 +236,9 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
     // Installments start with the first bill after the plan began (SDG&E's go on the bills that follow it): one made
     // after the newest bill asks for no installment yet — it added $50 to "this month" for a plan made days before.
     const installmentsStarted = !!plan && latest.statementDate >= plan.startDate;
-    const planPart = down ? Math.min(down.amount, onPlan) : installmentsStarted ? Math.min(num(plan?.monthlyAmount), onPlan) + planFee : 0;
+    // The next installment as the schedule has it: the one carrying the leftover ($490.40 as the 12th) asks for it all.
+    const nextInstallment = plan ? (planProgress(plan).next ?? num(plan.monthlyAmount)) : 0;
+    const planPart = down ? Math.min(down.amount, onPlan) : installmentsStarted ? Math.min(nextInstallment, onPlan) + planFee : 0;
     const payThisMonth = latest.paidOverride === 'PAID' ? 0 : plan && !installmentBilled
       ? Math.max(0, currentCharges + pastDueOffPlan + planPart - paidSince - statementPaid)
       : balanceToCurrent;
