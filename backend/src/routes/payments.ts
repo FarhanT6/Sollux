@@ -11,6 +11,7 @@ import { allocateAccountPayments } from '../lib/paymentAllocation';
 import { applyPaymentToPlan, unapplyPaymentFromPlan, applyPaymentToLoan, unapplyPaymentFromLoan } from '../services/planApplication';
 import { dropStatementTwins } from '../services/statementPaymentTwins';
 import { rememberAutopayRemoved } from '../services/autopay';
+import { pendingForBillPayment, dropBillPaymentPending } from '../services/pendingMoney';
 
 const router = Router();
 router.use(attachDbUser);
@@ -335,6 +336,8 @@ router.delete('/:id', async (req, res, next) => {
     // So do fees it added to the bill.
     await applyFees(existing.statementId, feesOf(existing), -1);
     await db.payment.delete({ where: { id: existing.id } });
+    // Logged as not out of the account yet: its pending item there goes with it.
+    await dropBillPaymentPending(req.dbUserId!, { id: existing.id, splitGroupId: existing.splitGroupId ?? null, amount: Number(existing.amount) }).catch(() => {});
     // A payment autopay was recorded for, deleted by the owner, is not recorded again (services/autopay.ts).
     await rememberAutopayRemoved(existing.utilityAccountId, existing.notes).catch(() => {});
     // Removing the last payment leaves the statement unpaid again.
@@ -344,6 +347,83 @@ router.delete('/:id', async (req, res, next) => {
     // A notice's balance less the payments up to it is a checkpoint for fees charged since the last bill.
     await settleCarriedFees(existing.utilityAccountId).catch(() => null);
     res.status(204).send();
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/payments/batch { items: [{ utilityAccountId, parts: [{ statementId, amount }], paymentDate, paymentMethod?,
+// bankAccountId?, confirmationNumber?, notes?, pendingFrom? }] } — several accounts' bills paid at once (Bills → pick
+// bills → Log as paid). Each account is one payment: on one bill, else split over its bills (one row a bill sharing a
+// splitGroupId, as POST /split). One already on record — a payment of the same total on the account within three
+// days — is skipped and said so; the rest go in. pendingFrom: not out of that bank account yet (a pending item there).
+const BatchItemSchema = z.object({
+  utilityAccountId: z.string(),
+  parts: z.array(z.object({ statementId: z.string(), amount: z.number().positive() })).min(1).max(24),
+  paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}/),
+  paymentMethod: z.string().max(40).optional().nullable(),
+  bankAccountId: z.string().optional().nullable(),
+  confirmationNumber: z.string().max(100).optional().nullable(),
+  notes: z.string().max(500).optional().nullable(),
+  pendingFrom: z.string().optional().nullable(),
+});
+router.post('/batch', async (req, res, next) => {
+  try {
+    const items = z.array(BatchItemSchema).min(1).max(100).parse(req.body?.items);
+    const userId = req.dbUserId!;
+    // Every account, bill and bank account is the owner's, checked before anything is written.
+    const accounts = await db.utilityAccount.findMany({ where: { id: { in: items.map(i => i.utilityAccountId) }, property: { userId } }, select: { id: true, providerName: true } });
+    if (accounts.length !== new Set(items.map(i => i.utilityAccountId)).size) return res.status(404).json({ error: 'Utility account not found' });
+    for (const i of items) {
+      const ids = i.parts.map(p => p.statementId);
+      if (new Set(ids).size !== ids.length) return res.status(400).json({ error: 'Each bill can appear once.' });
+      const n = await db.statement.count({ where: { id: { in: ids }, utilityAccountId: i.utilityAccountId } });
+      if (n !== ids.length) return res.status(404).json({ error: 'Statement not found on this account' });
+    }
+    const banks = [...new Set(items.flatMap(i => [i.bankAccountId, i.pendingFrom]).filter((x): x is string => !!x))];
+    if (banks.length && (await db.bankAccount.count({ where: { id: { in: banks }, userId } })) !== banks.length) return res.status(404).json({ error: 'Bank account not found' });
+
+    const logged: { utilityAccountId: string; ids: string[]; amount: number }[] = [];
+    const skipped: { utilityAccountId: string; provider: string; why: string }[] = [];
+    for (const i of items) {
+      const acct = accounts.find(a => a.id === i.utilityAccountId)!;
+      const amount = Number(i.parts.reduce((t, p) => t + p.amount, 0).toFixed(2));
+      const date = new Date(i.paymentDate.slice(0, 10) + 'T12:00:00.000Z');
+      // The same total on this account within three days: already on record (a split counts as its parts together).
+      const near = await db.payment.findMany({
+        where: { utilityAccountId: acct.id, status: { not: 'FAILED' }, paymentDate: { gte: new Date(date.getTime() - 3 * 86_400_000), lte: new Date(date.getTime() + 3 * 86_400_000) } },
+        select: { amount: true, paymentDate: true, splitGroupId: true },
+      });
+      const totals = new Map<string, { amount: number; date: Date }>();
+      near.forEach((p, k) => { const key = p.splitGroupId ?? `one:${k}`; const t = totals.get(key) ?? { amount: 0, date: p.paymentDate }; t.amount += Number(p.amount); totals.set(key, t); });
+      const twin = [...totals.values()].find(t => Math.abs(t.amount - amount) < 0.01);
+      if (twin) { skipped.push({ utilityAccountId: acct.id, provider: acct.providerName, why: `a $${amount.toFixed(2)} payment on ${twin.date.toISOString().slice(0, 10)} is already logged` }); continue; }
+
+      const splitGroupId = i.parts.length > 1 ? `split_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}` : null;
+      const ids: string[] = [];
+      for (const part of i.parts) {
+        const payment = await db.payment.create({
+          data: {
+            utilityAccountId: acct.id, statementId: part.statementId, amount: part.amount, paymentDate: date, status: 'PAID',
+            paymentMethod: i.paymentMethod ?? null, bankAccountId: i.bankAccountId ?? null, confirmationNumber: i.confirmationNumber ?? null,
+            notes: i.notes ?? 'Paid from Bills.', splitGroupId,
+          },
+        });
+        ids.push(payment.id);
+        await syncStatementPaid(part.statementId);
+        await applyPaymentToPlan(payment.id);
+        await applyPaymentToLoan(payment.id);
+      }
+      await resolveAccountNotices(acct.id).catch(() => {});
+      await settleCarriedFees(acct.id).catch(() => null);
+      await dropStatementTwins(acct.id).catch(() => {});
+      if (i.pendingFrom) {
+        await pendingForBillPayment(userId, i.pendingFrom, { ref: splitGroupId ?? ids[0], amount, date, method: i.paymentMethod ?? null, provider: acct.providerName })
+          .catch(err => console.warn('[Payments] pending bill payment:', err instanceof Error ? err.message : err));
+      }
+      logged.push({ utilityAccountId: acct.id, ids, amount });
+    }
+    res.status(201).json({ logged, skipped });
   } catch (err) {
     next(err);
   }

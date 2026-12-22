@@ -41,4 +41,21 @@ router.post('/loans', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// POST /api/pay-plan/bills { bills: [{ accountId, amount, dueDate }], loans?: [{ loanId, amount, dueDate }], choices?, fundsHeld? }
+// Where to pay exactly the bills and loan months picked on the Bills page from: each account's picked bills (and
+// each loan's months) as one payment, from one account, with deposits or a transfer where an account comes up short.
+router.post('/bills', async (req, res, next) => {
+  try {
+    const d = z.object({
+      bills: z.array(z.object({ accountId: z.string(), amount: z.number().min(0), dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}/) })).max(200),
+      loans: z.array(z.object({ loanId: z.string(), amount: z.number().min(0), dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}/) })).max(100).optional(),
+      choices: z.array(z.object({ payment: z.string().max(200), account: z.string().max(200) })).max(300).optional(),
+      cushion: z.number().min(0).optional(),
+      fundsHeld: z.record(z.string().max(40), z.number().min(0)).optional(),
+    }).parse(req.body);
+    await settlePending(req.dbUserId!);
+    res.json(await buildPayPlan(req.dbUserId!, { bills: d.bills, loans: d.loans ?? [], choices: d.choices, cushion: d.cushion, fundsHeld: d.fundsHeld }));
+  } catch (err) { next(err); }
+});
+
 export default router;

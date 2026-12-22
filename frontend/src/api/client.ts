@@ -1637,6 +1637,12 @@ export const planLoanPayments = (loans: { loanId: string; amount: number; dueDat
 /** Several loans' payments logged at once; one already on record is skipped with the one it matches. */
 export const logLoanPaymentsBatch = (items: ({ loanId: string; date: string; amount: number; billAmount?: number; status?: 'PAID'; periodMonth?: string; method?: string | null; pendingFrom?: string | null })[]) =>
   api.post<{ logged: { loanId: string; id: string; amount: number }[]; skipped: { loanId: string; lender: string; why: string }[] }>('/loans/batch-payments', { items }).then(r => r.data);
+/** Where to pay the bills and loan months picked on the Bills page from: each account's bills (and each loan's months) as one payment. */
+export const planBillPayments = (bills: { accountId: string; amount: number; dueDate: string }[], loans: { loanId: string; amount: number; dueDate: string }[], choices?: { payment: string; account: string }[], fundsHeld?: Record<string, number>) =>
+  api.post<PayPlan>('/pay-plan/bills', { bills, loans, choices, fundsHeld }).then(r => r.data);
+/** Several accounts' bills logged paid at once, each account one payment (split over its bills); one already on record is skipped. */
+export const logBillPaymentsBatch = (items: { utilityAccountId: string; parts: { statementId: string; amount: number }[]; paymentDate: string; paymentMethod?: string | null; bankAccountId?: string | null; notes?: string | null; pendingFrom?: string | null }[]) =>
+  api.post<{ logged: { utilityAccountId: string; ids: string[]; amount: number }[]; skipped: { utilityAccountId: string; provider: string; why: string }[] }>('/payments/batch', { items }).then(r => r.data);
 export const getPayPlan = (params?: { days?: number; cushion?: number; utilities?: boolean }) =>
   api.get<PayPlan>('/pay-plan', { params: { days: params?.days, cushion: params?.cushion, utilities: params?.utilities === false ? '0' : undefined } }).then(r => r.data);
 
