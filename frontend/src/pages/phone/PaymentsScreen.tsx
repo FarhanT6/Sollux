@@ -1,11 +1,11 @@
 import { useState } from 'react';
+import ExternalLink from '../../components/ui/ExternalLink';
 import { Link } from 'react-router-dom';
 import { Screen, Section, Row, Segmented, Sheet } from '../../ios';
 import { usePayPlan } from '../PayPlanPage';
 import type { PayPlanObligation } from '../../types';
 import { fmtMoney } from '../../lib/money';
 import { fmtDate } from '../../lib/date';
-import { openUrl } from '../../lib/native';
 
 const whenText = (o: PayPlanObligation) =>
   o.daysUntil < 0 ? `${-o.daysUntil}d overdue` : o.daysUntil === 0 ? 'Due today' : o.daysUntil === 1 ? 'Due tomorrow' : `Due ${fmtDate(o.dueDate, 'MMM d')}`;
@@ -113,7 +113,7 @@ export default function PaymentsScreen() {
               <Section header="How to pay"><Row title={open.howToPay} wrap chevron={false} /></Section>
             )}
             <div style={{ display: 'grid', gap: 10 }}>
-              {open.payUrl && <button className="ios-btn gray" onClick={() => void openUrl(open.payUrl!)}>Pay online</button>}
+              {open.payUrl && <ExternalLink href={open.payUrl} className="ios-btn gray" style={{ textAlign: 'center', textDecoration: 'none' }}>Pay online</ExternalLink>}
               {open.status !== 'SENT' && open.payFrom.length > 0 && (
                 <button className="ios-btn filled" disabled={busy === open.key}
                   onClick={async () => { await markSent(open); setOpen(null); }}>

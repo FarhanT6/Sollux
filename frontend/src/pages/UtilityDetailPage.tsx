@@ -1,4 +1,5 @@
 import UrgentNotices from '../components/UrgentNotices';
+import ExternalLink from '../components/ui/ExternalLink';
 import CodeFromSelect from '../components/utility/CodeFromSelect';
 import InsurerRecordsDialog from '../components/InsurerRecordsDialog';
 import ProviderActivityDialog from '../components/utility/ProviderActivityDialog';
@@ -1570,7 +1571,8 @@ export default function UtilityDetailPage() {
   // Unknown, a search finds it; Save keeps the one the owner lands on.
   const website: { url: string; source: string } | null = account?.website ?? null;
   const siteLabel = website ? new URL(website.url).hostname.replace(/^www\./, '') : null;
-  const openWebsite = () => void openUrl(website?.url ?? `https://www.google.com/search?q=${encodeURIComponent(`${account?.providerName ?? ''} pay bill online login`)}`);
+  const websiteHref = website?.url ?? `https://www.google.com/search?q=${encodeURIComponent(`${account?.providerName ?? ''} pay bill online login`)}`;
+  const openWebsite = () => void openUrl(websiteHref);
   // Saved PDFs read again with the current reader: a reading fix reaches
   // bills already on file. Runs in the background.
   // Check figures against the PDFs: free, now, with a report of each bill (its state is declared above the early returns).
@@ -1797,9 +1799,9 @@ export default function UtilityDetailPage() {
                 Autopay{Number(account.autopayDaysBefore ?? 0) > 0 ? ` ${account.autopayDaysBefore}d before due` : ''}{autopayFrom}
               </button>
             )}
-            <button onClick={openWebsite} className="hover:text-gray-300 transition-colors" title={website ? website.url : 'Search for this provider\'s website'}>
+            <ExternalLink href={websiteHref} className="hover:text-gray-300 transition-colors" title={website ? website.url : 'Search for this provider\'s website'}>
               {siteLabel ? `${siteLabel} ↗` : 'Find website ↗'}
-            </button>
+            </ExternalLink>
             {(account as any)?.nextFetch && (account as any)?.hasCredentials && (
               <span title={(account as any).nextFetch.learned
                 ? `Its bills come about every ${(account as any).nextFetch.cycleDays} days (the longest usual gap between its statements), so Sollux fetches from then; if nothing is there yet it tries again after 1, 2, 4 and then 7 days.`
