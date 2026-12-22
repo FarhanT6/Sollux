@@ -42,3 +42,45 @@ export function cancelledDeferred(
   if (real.some(b => String(b.statementDate ?? '').slice(0, 10) > ended && !(Number(b.paymentPlanAmount ?? 0) > 0.005))) return 0;
   return Math.round(left * 100) / 100;
 }
+
+// The same rule as backend lib/planDownPayment.ts.
+const r2 = (n: number) => Math.round(n * 100) / 100;
+export interface PlanScheduleFields { totalAmount?: unknown; monthlyAmount?: unknown; remainderOn?: string | null; downPayment?: unknown; downPaymentDue?: string | null; downPaymentPaidAt?: string | null }
+
+/**
+ * The installments a plan is paid in, after its down payment. When the amount is not a whole number of installments
+ * ($5,825.40 at $485.00 is 12 × $485.00 and $5.40 over), the leftover goes where the provider puts it (`remainderOn`):
+ * on the last installment ($490.40 as the 12th), the first, a numbered one, or an installment of its own (13 — how
+ * every plan read before, so a 12-installment plan said "~13 months").
+ */
+export function planInstallments(p: PlanScheduleFields): number[] {
+  const monthly = Number(p.monthlyAmount ?? 0);
+  const financed = Math.max(0, r2(Number(p.totalAmount ?? 0) - Number(p.downPayment ?? 0)));
+  if (!(monthly > 0) || !(financed > 0.005)) return [];
+  const whole = Math.floor((financed + 0.005) / monthly);
+  const left = r2(financed - whole * monthly);
+  const list: number[] = Array.from({ length: whole }, () => monthly);
+  if (left <= 0.005) return list;
+  const on = String(p.remainderOn ?? 'OWN').toUpperCase();
+  if (on === 'OWN' || whole === 0) return [...list, left];
+  const n = on === 'FIRST' ? 1 : on === 'LAST' ? whole : Math.min(whole, Math.max(1, parseInt(on, 10) || whole));
+  list[n - 1] = r2(monthly + left);
+  return list;
+}
+
+/**
+ * Where a plan stands in its installments from what it still has on it (`remainingBalance`, its down payment while
+ * owed left out): how many are left, the next one's amount (what is left of it when part was paid), and the whole
+ * schedule's count.
+ */
+export function planProgress(p: PlanScheduleFields & { remainingBalance?: unknown }): { count: number; left: number; next: number | null } {
+  const list = planInstallments(p);
+  const down = downPaymentDue(p)?.amount ?? 0;
+  const owed = Math.max(0, r2(Number(p.remainingBalance ?? 0) - down));
+  const total = r2(list.reduce((t, a) => t + a, 0));
+  const paid = Math.max(0, r2(total - owed));
+  let acc = 0, k = 0;
+  while (k < list.length && acc + list[k]! <= paid + 0.005) { acc = r2(acc + list[k]!); k++; }
+  if (k >= list.length || owed <= 0.005) return { count: list.length, left: 0, next: null };
+  return { count: list.length, left: list.length - k, next: r2(Math.min(list[k]! - (paid - acc), owed)) };
+}

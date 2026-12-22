@@ -734,6 +734,10 @@ model PaymentPlan {
   // (Seabreeze's $30 monitoring fee). Part of what is paid each month, never
   // part of what is owed on the plan.
   installmentFee   Decimal?          @db.Decimal(10, 2)
+  /// Where the amount left over goes when the plan is not a whole number of installments ($5,825.40 at $485 is
+  /// 12 × $485 + $5.40): LAST (the last installment is $490.40), FIRST, OWN (an installment of its own: 13), or
+  /// the installment's number ("5"). Null: OWN, as plans were read before (lib/planDownPayment.ts planInstallments).
+  remainderOn      String?
   // Paid up front when the arrangement was made; off the balance from day one —
   // unless it has a due date and is not paid yet.
   downPayment      Decimal?          @db.Decimal(10, 2)
