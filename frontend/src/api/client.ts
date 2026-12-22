@@ -661,8 +661,25 @@ export interface PnlStatementView {
   offset: { months: Record<string, number>; total: number } | null;
   totals: { income: number; operating: number; noi: number; capital: number; debtService: number; net: number; months: Record<'income' | 'operating' | 'noi' | 'capital' | 'debtService' | 'net', Record<string, number>> };
 }
+/** The owner's P&L picks with every field there: an older server (one whose update did not deploy) sends fewer, and the
+ *  page read `picks.adjust.vacancyPct` of nothing and went blank. */
+const pnlPicksOf = (p: Partial<PnlPicks> | null | undefined): PnlPicks => ({
+  off: [], charges: {}, reimbursements: 'income', noFees: false, debtService: false, capital: false,
+  count: {}, countMonth: null, set: {}, added: [], spread: false, style: 'plain', detail: 'lines', columns: 'total',
+  ...(p ?? {}),
+  adjust: { vacancyPct: null, managementPct: null, reservesPerUnit: null, ...(p?.adjust ?? {}) },
+} as PnlPicks);
 export const getPnlStatement = (propertyId: string, p: { from: string; to: string; basis: PnlBasis }) =>
-  api.get<PnlStatementView>(`/pnl/statement/${propertyId}`, { params: p }).then(r => r.data);
+  api.get<PnlStatementView>(`/pnl/statement/${propertyId}`, { params: p }).then(r => {
+    const s = r.data;
+    return {
+      ...s,
+      picks: pnlPicksOf(s.picks),
+      months: s.months ?? [],
+      sections: (s.sections ?? []).map(sec => ({ ...sec, lines: sec.lines ?? [], months: sec.months ?? {} })),
+      totals: { ...s.totals, months: Object.assign({ income: {}, operating: {}, noi: {}, net: {} }, s.totals?.months ?? {}) },
+    } as PnlStatementView;
+  });
 export const savePnlPicks = (propertyId: string, picks: PnlPicks) => api.put<PnlPicks>(`/pnl/statement/${propertyId}/picks`, picks).then(r => r.data);
 export const getPnlFile = (propertyId: string, format: 'pdf' | 'csv', p: { from: string; to: string; basis: PnlBasis }) =>
   api.get(`/pnl/statement/${propertyId}.${format}`, { params: p, responseType: 'blob' }).then(r => r.data as Blob);
