@@ -2279,8 +2279,10 @@ export const suggestProviders = (q: string, propertyId: string | undefined, sign
   api.get<{ suggestions: ProviderSuggestion[] }>('/providers/suggest', { params: { q, propertyId }, signal }).then(r => r.data.suggestions);
 
 // ─── Back rent from a known figure (routes/leases.ts, lib/arrearsAsOf.ts) ──
-export interface ArrearsAsOf { balance: number; current: number; lastRolled: string | null; saved: boolean; lines: { kind: 'payment' | 'month'; label: string; date: string; amount: number }[] }
-export const arrearsAsOf = (leaseId: string, body: { amount: number; through: string; asOf: string; save?: boolean }) =>
+/** `thisMonth`: this month's rent still owed, counted on its own beside back rent. */
+export interface ArrearsAsOf { balance: number; current: number; lastRolled: string | null; saved: boolean; thisMonth: number; lines: { kind: 'payment' | 'month'; label: string; date: string; amount: number }[] }
+/** `total`: the amount is what he owes in all today, this month included; else a figure for rent through a month, as of a date. */
+export const arrearsAsOf = (leaseId: string, body: { amount: number; total?: boolean; through?: string; asOf?: string; save?: boolean }) =>
   api.post<ArrearsAsOf>(`/leases/${leaseId}/arrears-as-of`, body).then(r => r.data);
 /** A tenant's utility payment on one invoice, with where it was deposited and a note (matched to the invoice's lines). */
 export const payUtilityInvoice = (id: string, body: { amount: number; paidAt: string; method: string; bankAccountId?: string | null; notes?: string | null }) =>
