@@ -1358,6 +1358,20 @@ export interface FinancedItem {
   now: { made: number; left: number; remaining: number; done: boolean; payoffMonth: string };
 }
 export interface FinancedFields { label: string; lineLast4?: string | null; monthly: number; paymentsMade: number; paymentsTotal: number; remaining?: number | null; totalAmount?: number | null; asOf?: string; notes?: string | null }
+/** A credit the provider promised on an account (a charge waived), checked against the next bill (services/promisedCredits.ts). */
+export type PromisedCreditStatus = 'PENDING' | 'APPLIED' | 'MISSING' | 'CANCELLED';
+export interface PromisedCreditT {
+  id: string; amount: number; reason: string; forStatementId: string | null; promisedOn: string; expectedBy: string | null;
+  reference: string | null; notes: string | null; status: PromisedCreditStatus;
+  checkedStatementId: string | null; checkedAt: string | null; checkNote: string | null;
+}
+export interface PromisedCreditFields { amount: number; reason: string; promisedOn: string; expectedBy?: string | null; forStatementId?: string | null; reference?: string | null; notes?: string | null }
+const creditOf = (c: any): PromisedCreditT => ({ ...c, amount: Number(c.amount) });
+export const getPromisedCredits = (accountId: string) => api.get<any[]>(`/utilities/${accountId}/credits`).then(r => r.data.map(creditOf));
+export const addPromisedCredit = (accountId: string, data: PromisedCreditFields) => api.post<any[]>(`/utilities/${accountId}/credits`, data).then(r => r.data.map(creditOf));
+export const updatePromisedCredit = (accountId: string, creditId: string, data: Partial<PromisedCreditFields> & { status?: 'PENDING' | 'APPLIED' | 'CANCELLED' }) =>
+  api.patch<any[]>(`/utilities/${accountId}/credits/${creditId}`, data).then(r => r.data.map(creditOf));
+export const deletePromisedCredit = (accountId: string, creditId: string) => api.delete<any[]>(`/utilities/${accountId}/credits/${creditId}`).then(r => r.data.map(creditOf));
 export const getFinanced = (accountId: string) =>
   api.get<{ items: FinancedItem[]; summary: { count: number; monthly: number; remaining: number; lastPayoff: string | null } }>('/financed', { params: { accountId } }).then(r => r.data);
 export const addFinanced = (accountId: string, f: FinancedFields) => api.post('/financed', { accountId, ...f }).then(r => r.data);

@@ -422,6 +422,8 @@ router.get('/:id', async (req, res, next) => {
         loan: { include: { components: { orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] } } },
         escrowLoan: { select: { id: true, lender: true, loanType: true, monthlyPayment: true, escrowAmount: true } },
         autopayBankAccount: { select: { id: true, name: true, last4: true } },
+        // Credits the provider promised (services/promisedCredits.ts): pending ones come off Owed now.
+        promisedCredits: { orderBy: [{ promisedOn: 'desc' }, { createdAt: 'desc' }] },
       },
     });
     if (!account) return res.status(404).json({ error: 'Not found' });
@@ -867,6 +869,51 @@ router.put('/:id/autopay', async (req, res, next) => {
     const r = body.autopay ? await reviewAutopay(existing.id, { force: body.force }) : { lines: [], skipped: [] };
     res.json({ recorded: r.lines, skipped: r.skipped });
   } catch (err) { next(err); }
+});
+
+// Credits the provider promised (a charge waived), checked against the next bill (services/promisedCredits.ts).
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).transform(v => new Date(`${v}T00:00:00Z`));
+const CreditSchema = z.object({
+  amount: z.number().positive().max(1_000_000),
+  reason: z.string().trim().min(1).max(200),
+  promisedOn: day,
+  expectedBy: day.nullable().optional(),
+  forStatementId: z.string().nullable().optional(),
+  reference: z.string().max(120).nullable().optional(),
+  notes: z.string().max(1000).nullable().optional(),
+});
+router.get('/:id/credits', async (req, res, next) => {
+  try {
+    const { listCredits } = await import('../services/promisedCredits');
+    res.json(await listCredits(req.dbUserId!, req.params.id));
+  } catch (err: any) { if (err?.status) return res.status(err.status).json({ error: err.message }); next(err); }
+});
+router.post('/:id/credits', async (req, res, next) => {
+  try {
+    const body = CreditSchema.parse(req.body);
+    const { addCredit, listCredits } = await import('../services/promisedCredits');
+    await addCredit(req.dbUserId!, req.params.id, body);
+    res.status(201).json(await listCredits(req.dbUserId!, req.params.id));
+  } catch (err: any) { if (err?.status) return res.status(err.status).json({ error: err.message }); next(err); }
+});
+router.patch('/:id/credits/:creditId', async (req, res, next) => {
+  try {
+    const body = CreditSchema.partial().extend({ status: z.enum(['PENDING', 'APPLIED', 'CANCELLED']).optional() }).parse(req.body);
+    const { updateCredit, listCredits } = await import('../services/promisedCredits');
+    const c = await db.promisedCredit.findFirst({ where: { id: req.params.creditId, utilityAccountId: req.params.id, userId: req.dbUserId! }, select: { id: true } });
+    if (!c) return res.status(404).json({ error: 'Credit not found' });
+    await updateCredit(req.dbUserId!, c.id, body);
+    res.json(await listCredits(req.dbUserId!, req.params.id));
+  } catch (err: any) { if (err?.status) return res.status(err.status).json({ error: err.message }); next(err); }
+});
+router.delete('/:id/credits/:creditId', async (req, res, next) => {
+  try {
+    const { deleteCredit, listCredits } = await import('../services/promisedCredits');
+    const c = await db.promisedCredit.findFirst({ where: { id: req.params.creditId, utilityAccountId: req.params.id, userId: req.dbUserId! }, select: { id: true } });
+    if (!c) return res.status(404).json({ error: 'Credit not found' });
+    await deleteCredit(req.dbUserId!, c.id);
+    res.json(await listCredits(req.dbUserId!, req.params.id));
+  } catch (err: any) { if (err?.status) return res.status(err.status).json({ error: err.message }); next(err); }
 });
 
 router.post('/:id/recheck', async (req, res, next) => {

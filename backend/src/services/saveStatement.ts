@@ -198,6 +198,8 @@ export async function saveStatement(o: SaveStatementInput): Promise<{ id: string
   await settleCarriedFees(accountId).catch(() => {});
   // A payment the provider put on a newer bill, or did not credit (services/providerActivity.ts): the owner is told.
   await checkBillCredited(id).catch(e => console.warn('[Credits] check failed:', e?.message ?? e));
+  // A credit the provider promised: on this bill, or missing from the bill it was due on (services/promisedCredits.ts).
+  await import('./promisedCredits').then(m => m.checkPromisedCredits(accountId)).catch(e => console.warn('[PromisedCredits] check failed:', e?.message ?? e));
   // An installment missed or dropped from the bill: the provider may have cancelled the arrangement (services/planCheck.ts).
   await import('./planCheck').then(m => m.settlePlanCheck(accountId)).catch(e => console.warn('[PlanCheck] failed:', e?.message ?? e));
   return { id, outcome };

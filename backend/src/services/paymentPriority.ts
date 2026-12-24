@@ -1,5 +1,6 @@
 import { db } from '../config/db';
 import { cancelledDeferred } from '../lib/planCheck';
+import { pendingCreditTotal } from '../lib/promisedCredits';
 import { downPaymentDue, planProgress } from '../lib/planDownPayment';
 import { notOnBill } from '../lib/notOnBill';
 import { normaliseLabel, isFeeLikeCharge } from './chargeAnalytics';
@@ -167,6 +168,7 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
         select: { amount: true, paymentDate: true, statementId: true, status: true, lateFeeAdded: true, feesAddedJson: true },
       },
       paymentPlan: { select: { monthlyAmount: true, installmentFee: true, remainingBalance: true, endDate: true, description: true, status: true, downPayment: true, downPaymentDue: true, downPaymentPaidAt: true, startDate: true, cancelledAt: true, totalAmount: true, remainderOn: true } },
+      promisedCredits: { where: { status: 'PENDING' }, select: { amount: true, status: true, reason: true } },
     },
   });
 
@@ -207,6 +209,9 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
     // due, until the provider's next bill adds it to the carried balance (lib/planCheck.ts cancelledDeferred).
     const deferredBack = cancelledDeferred(account.paymentPlan, statements);
     if (deferredBack > 0) balanceToCurrent = Math.round((balanceToCurrent + deferredBack) * 100) / 100;
+    // A credit the provider promised and has not billed yet: it will not be collected, so it is not owed (services/promisedCredits.ts).
+    const credited = pendingCreditTotal(account.promisedCredits);
+    if (credited > 0) balanceToCurrent = Math.max(0, Math.round((balanceToCurrent - credited) * 100) / 100);
 
     // An arrears arrangement changes the question. The carried balance is
     // still owed, but it is not overdue: the provider has agreed to take it
@@ -227,7 +232,8 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
     const pastDueOffPlan = plan && !installmentBilled ? Math.max(0, pastDue - onPlan) : pastDue;
     // What of it is still owed: money paid since the bill goes to the oldest charges first. "$960.00 past due" stayed
     // beside "$310.00 to pay" once the past due was paid.
-    const pastDueStill = pastDueOffPlan > 0 ? Math.max(0, Math.round((pastDueOffPlan - paidSince) * 100) / 100) : pastDueOffPlan;
+    // A promised credit takes off the oldest charges first, as a payment does (the charges it waives are past due).
+    const pastDueStill = pastDueOffPlan > 0 ? Math.max(0, Math.round((pastDueOffPlan - paidSince - credited) * 100) / 100) : pastDueOffPlan;
     // The plan's per-installment fee is paid each month with the
     // installment; it never comes off the balance.
     const planFee = plan && !installmentBilled && onPlan > 0 ? num(plan.installmentFee) : 0;
@@ -240,7 +246,7 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
     const nextInstallment = plan ? (planProgress(plan).next ?? num(plan.monthlyAmount)) : 0;
     const planPart = down ? Math.min(down.amount, onPlan) : installmentsStarted ? Math.min(nextInstallment, onPlan) + planFee : 0;
     const payThisMonth = latest.paidOverride === 'PAID' ? 0 : plan && !installmentBilled
-      ? Math.max(0, currentCharges + pastDueOffPlan + planPart - paidSince - statementPaid)
+      ? Math.max(0, currentCharges + pastDueOffPlan + planPart - paidSince - statementPaid - credited)
       : balanceToCurrent;
     // Urgency is judged on what is actually late: the charge and any arrears
     // outside the plan.
@@ -355,6 +361,7 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
       reasons.push('Nothing owed');
     }
     if (deferredBack > 0) reasons.push(`${deferredBack.toFixed(2)} the cancelled payment arrangement still deferred is due again`);
+    if (credited > 0) reasons.push(`${credited.toFixed(2)} credit promised (${account.promisedCredits.map(c => c.reason).join(', ')}) is left out until the next bill shows it`);
     if (plan && onPlan > 0) {
       reasons.push(`${onPlan.toFixed(2)} is deferred on a payment plan: ${num(plan.monthlyAmount).toFixed(2)}/month${installmentBilled ? ', billed inside each statement' : ''}${plan.endDate ? ` until ${plan.endDate.toISOString().slice(0, 10)}` : ''}`);
     }
