@@ -1217,7 +1217,8 @@ function TenantsTab({ propertyId, leases, setLeases, propertyType }: {
     openEditLease(lease);
     const next = new URLSearchParams(leaseParams); next.delete('editLease');
     setLeaseParams(next, { replace: true });
-    setTimeout(() => scrollIntoRoot(document.getElementById(`lease-${id}`)), 100);
+    // Once the editor under the card is laid out, so the scroll is measured against the page as it will stand.
+    setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => scrollIntoRoot(document.getElementById(`lease-${id}`)))), 100);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leases, leaseParams]);
 
