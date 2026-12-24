@@ -1,3 +1,5 @@
+import { mptsBillUrl } from './mptsPage';
+
 /**
  * The pure half of a property-tax lookup (services/propertyTaxLookup.ts):
  * where it starts for a county, and the shape of what the agent reports,
@@ -36,15 +38,22 @@ function mptsPages(code: string, apn: string, today: string): { main: string | n
  * Sollux's own browser, so from a phone with the computer off it sat "Waiting for a browser". The current year
  * first, then each year before, `years` in all; null for a county without such pages or a parcel with no number.
  */
-export function directPagesFor(state: string | null | undefined, county: string | null | undefined, apn: string | null | undefined, today: string, years = 12): { fy: number; url: string }[] | null {
+export function directPagesFor(state: string | null | undefined, county: string | null | undefined, apn: string | null | undefined, today: string, years = 12): DirectPage[] | null {
   const key = `${String(state ?? '').trim().toLowerCase()}:${String(county ?? '').trim().toLowerCase().replace(/\s+county$/, '')}`;
   const code = MPTS_COUNTIES[key];
   if (!code || !apn) return null;
   const { main } = mptsPages(code, apn, today);
   if (!main) return null;
   const now = taxYearStart(today);
-  return Array.from({ length: years }, (_, i) => ({ fy: now - i, url: main.replace(`/${now}/0000`, `/${now - i}/0000`) }));
+  // Each year's bill too: a year left unpaid (moved to the delinquent roll) links none, but its original bill is still there.
+  return Array.from({ length: years }, (_, i) => ({
+    fy: now - i, url: main.replace(`/${now}/0000`, `/${now - i}/0000`),
+    bill: mptsBillUrl(code, apn, now - i, true), billPdf: mptsBillUrl(code, apn, now - i),
+  }));
 }
+
+/** A year's Tax Details page, and where its bill is when the page links none (the accessible page and the PDF). */
+export interface DirectPage { fy: number; url: string; bill?: string; billPdf?: string }
 
 /** A page's words, for reading: scripts, styles and tags out, cells and rows kept apart. */
 export function pageText(html: string): string {
@@ -64,13 +73,16 @@ export function looksLikeTaxPage(text: string, apn: string): boolean {
   return text.replace(/\D/g, '').includes(digits.slice(0, 9));
 }
 
-/** Links on an MPTS page to the year's bill (View current tax bill: RollCatCS.aspx), made absolute. */
+/**
+ * Links on an MPTS page to the year's bill (View current tax bill: RollCatCS.aspx, or apps.mptsweb.com/TaxBillv2 with
+ * RollCat=), made absolute — the accessible web page first: the plain link is the PDF, which has no words to read.
+ */
 export function billLinksIn(html: string, base: string): string[] {
   const out = new Set<string>();
   for (const m of html.matchAll(/href\s*=\s*["']([^"']*RollCat[^"']*)["']/gi)) {
     try { out.add(new URL(m[1].replace(/&amp;/g, '&'), base).toString()); } catch { /* not a link */ }
   }
-  return [...out];
+  return [...out].sort((a, b) => Number(/DisplayType=HTML/i.test(b)) - Number(/DisplayType=HTML/i.test(a)));
 }
 
 /**
@@ -79,31 +91,34 @@ export function billLinksIn(html: string, base: string): string[] {
  * the address), with each year's bill page; at most about 90,000 characters. An error when the first page is not
  * the parcel's — the site refused the server, or showed no such parcel — and the browser takes over.
  */
-export async function gatherDirectPages(pages: { fy: number; url: string }[], apn: string, get: (url: string) => Promise<string | null>,
-  say: (t: string) => void = () => {}, cancelled: () => Promise<boolean> = async () => false): Promise<{ read: { url: string; text: string }[]; error?: string }> {
+export async function gatherDirectPages(pages: DirectPage[], apn: string, get: (url: string) => Promise<string | null>,
+  say: (t: string) => void = () => {}, cancelled: () => Promise<boolean> = async () => false): Promise<{ read: { url: string; text: string }[]; years: { page: DirectPage; html: string; billText: string | null }[]; error?: string }> {
   const read: { url: string; text: string }[] = [];
+  const years: { page: DirectPage; html: string; billText: string | null }[] = [];
   const seen = new Set<string>();
   const sameAs = (t: string) => t.replace(/\d{1,2}:\d{2}(:\d{2})?\s*[AP]M/gi, '').replace(/\s+/g, ' ');
   for (const pg of pages) {
-    if (await cancelled()) return { read, error: 'Cancelled.' };
+    if (await cancelled()) return { read, years, error: 'Cancelled.' };
     say(`${pg.fy}-${String(pg.fy + 1).slice(2)}`);
     const html = await get(pg.url).catch(() => null);
     const text = html ? pageText(html) : '';
     if (!html || !looksLikeTaxPage(text, apn)) {
-      if (!read.length) return { read, error: `The county's tax site did not show parcel ${apn} to Sollux's server.` };
+      if (!read.length) return { read, years, error: `The county's tax site did not show parcel ${apn} to Sollux's server.` };
       break;
     }
     const key = sameAs(text);
     if (seen.has(key)) break;
     seen.add(key);
     read.push({ url: pg.url, text: text.slice(0, 9000) });
-    for (const link of billLinksIn(html, pg.url).slice(0, 1)) {
+    const entry = { page: pg, html, billText: null as string | null };
+    years.push(entry);
+    for (const link of [...billLinksIn(html, pg.url), ...(pg.bill ? [pg.bill] : [])].slice(0, 1)) {
       const bill = await get(link).catch(() => null);
-      if (bill) read.push({ url: link, text: pageText(bill).slice(0, 9000) });
+      if (bill) { entry.billText = pageText(bill); read.push({ url: link, text: entry.billText.slice(0, 9000) }); }
     }
     if (read.reduce((t, r) => t + r.text.length, 0) > 90_000) break;
   }
-  return { read };
+  return { read, years };
 }
 
 /**
@@ -168,6 +183,8 @@ export interface LookupDefault {
   taxAmount?: number | null; penalties?: number | null; costs?: number | null; amountToRedeem?: number | null; redeemGoodThrough?: string | null;
   powerToSellDate?: string | null; payPlan?: { started?: string | null; installment?: number | null; nextDue?: string | null; remaining?: number | null; balance?: number | null } | null;
   certificateNumber?: string | null; certificateHolder?: string | null; certificateRate?: number | null; certificateIssued?: string | null; redeemedOn?: string | null; notes?: string | null;
+  /** Later years left unpaid that this default's redemption also pays (California adds each to the parcel's default). */
+  coversYears?: string[] | null;
 }
 export interface LookupReport {
   found: boolean; sourceUrl?: string | null; taxingAuthority?: string | null; apn?: string | null;
@@ -205,6 +222,7 @@ export function cleanReport(r: any): LookupReport {
       : null,
     certificateNumber: str(d.certificateNumber), certificateHolder: str(d.certificateHolder), certificateRate: num(d.certificateRate), certificateIssued: day(d.certificateIssued),
     redeemedOn: day(d.redeemedOn), notes: str(d.notes),
+    coversYears: Array.isArray(d.coversYears) ? d.coversYears.map((y: unknown) => str(y)).filter((y: string | null): y is string => !!y).slice(0, 12) : null,
   }));
   const sourceUrl = str(r?.sourceUrl);
   return { found: !!r?.found, sourceUrl: sourceUrl && /^https?:\/\//.test(sourceUrl) ? sourceUrl : null, taxingAuthority: str(r?.taxingAuthority), apn: str(r?.apn), situsAddress: str(r?.situsAddress), county: str(r?.county), years, defaults, notes: str(r?.notes) };

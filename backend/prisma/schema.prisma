@@ -1937,6 +1937,8 @@ model TaxDefault {
   certificateIssued  DateTime?
   redeemedOn         DateTime?
   notes              String?
+  /// Later years left unpaid that this default's redemption also pays (California adds each to the parcel's default).
+  coversYears        String[]  @default([])
   sourceUrl          String?
   lookedUpAt         DateTime?
   createdAt          DateTime  @default(now())
