@@ -638,7 +638,8 @@ export const recordManagerStatementAgain = (id: string) => api.post<{ rent: numb
 /** Record every emailed statement from this manager again, oldest first, with what has been chosen since. */
 // A property's P&L statement with what the owner leaves out (backend services/pnlStatement.ts, lib/pnlStatement.ts).
 export type PnlBasis = 'paid' | 'billed';
-export type PnlCountHow = 'actual' | 'month' | 'average';
+/** 'covered': property tax and insurance by the months each tax year and policy covers (backend lib/pnlCoverage.ts). */
+export type PnlCountHow = 'actual' | 'month' | 'average' | 'covered';
 export type PnlPer = 'month' | 'total';
 export interface PnlAddedLine { id: string; section: string; label: string; amount: number; per: PnlPer }
 export interface PnlPicks {
@@ -654,13 +655,19 @@ export interface PnlLineView {
   who?: string | null; kind?: string | null; billedBack?: boolean;
   included: boolean; leftOutBy?: 'owner' | 'debt-service' | 'capital' | 'reimbursements' | 'escrow';
   amount: number; actual: number; counted: Record<string, number>; chargesOff: number; charges?: PnlChargeView[];
-  countedBy: 'actual' | 'month' | 'average' | 'spread' | 'set' | 'added' | 'adjust'; cycle?: number; addedId?: string; adjust?: string; set?: { amount: number; per: PnlPer };
+  countedBy: 'actual' | 'month' | 'average' | 'spread' | 'covered' | 'set' | 'added' | 'adjust'; cycle?: number; addedId?: string; adjust?: string; set?: { amount: number; per: PnlPer };
+  /** Counted by coverage: months no tax year or policy on file covers, estimated. */
+  missing?: boolean;
 }
+/** What no tax year or policy on file covers, while it is estimated. */
+export interface PnlGap { section: 'PROPERTY_TAX' | 'INSURANCE'; key: string; label: string; period: string; estimate: number | null; estimatedFrom: string | null }
 export interface PnlSectionView { key: string; label: string; kind: 'income' | 'expense'; lines: PnlLineView[]; total: number; months: Record<string, number>; included: boolean; how: PnlCountHow }
 export interface PnlStatementView {
   property: { id: string; name: string; address: string };
   from: string; to: string; basis: PnlBasis; months: string[]; picks: PnlPicks; sections: PnlSectionView[]; countMonth: string; units: number;
   offset: { months: Record<string, number>; total: number } | null;
+  /** Sections that can be counted by the months each covers, and what nothing on file covers. */
+  coverable: string[]; gaps: PnlGap[];
   totals: { income: number; operating: number; noi: number; capital: number; debtService: number; net: number; months: Record<'income' | 'operating' | 'noi' | 'capital' | 'debtService' | 'net', Record<string, number>> };
 }
 /** The owner's P&L picks with every field there: an older server (one whose update did not deploy) sends fewer, and the
@@ -678,6 +685,7 @@ export const getPnlStatement = (propertyId: string, p: { from: string; to: strin
       ...s,
       picks: pnlPicksOf(s.picks),
       months: s.months ?? [],
+      coverable: s.coverable ?? [], gaps: s.gaps ?? [],
       sections: (s.sections ?? []).map(sec => ({ ...sec, lines: sec.lines ?? [], months: sec.months ?? {} })),
       totals: { ...s.totals, months: Object.assign({ income: {}, operating: {}, noi: {}, net: {} }, s.totals?.months ?? {}) },
     } as PnlStatementView;

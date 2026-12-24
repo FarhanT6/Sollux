@@ -1,3 +1,5 @@
+import type { CoverGap } from './pnlCoverage';
+
 /**
  * A property's profit and loss statement with the owner's picks (services/pnlStatement.ts gathers the figures):
  * income and expenses by section and line, each line's months, and — on a bill account — the kinds of charge its bills
@@ -17,8 +19,11 @@
 
 export type Basis = 'paid' | 'billed';
 export type ReimbursementPick = 'income' | 'offset' | 'exclude' | 'neither';
-/** How a section is counted: from the records, from one month, or from its average month — times the months shown. */
-export type CountHow = 'actual' | 'month' | 'average';
+/**
+ * How a section is counted: from the records, from one month, or from its average month — times the months shown; or,
+ * for property tax and insurance, by the months each tax year and policy covers (lib/pnlCoverage.ts).
+ */
+export type CountHow = 'actual' | 'month' | 'average' | 'covered';
 export type Per = 'month' | 'total';
 export type FileStyle = 'plain' | 'branded';
 export type FileDetail = 'lines' | 'summary';
@@ -48,9 +53,19 @@ export interface PnlLine {
   billedBack?: boolean;
   /** The page only: who is on the lease (the files never name tenants). */
   who?: string | null;
+  /** Counted by coverage: months no tax year or policy on file covers, estimated (lib/pnlCoverage.ts). */
+  missing?: boolean;
 }
 export interface PnlSection { key: string; label: string; kind: 'income' | 'expense'; lines: PnlLine[] }
-export interface PnlRaw { months: string[]; sections: PnlSection[]; /** Units on the property (reserves are a unit's). */ units?: number }
+export interface PnlRaw {
+  months: string[]; sections: PnlSection[]; /** Units on the property (reserves are a unit's). */ units?: number;
+  /** Property tax and insurance by the months each tax year and policy covers: the section's lines that way. */
+  covered?: Record<string, PnlLine[]>;
+  /** What no tax year or policy on file covers, with the estimate made for it. */
+  gaps?: CoverGap[];
+  /** How a section is counted when the owner has not said (by coverage on the billed basis). */
+  defaultCount?: Record<string, CountHow>;
+}
 
 export interface LineSet { amount: number; per: Per }
 export interface AddedLine { id: string; section: string; label: string; amount: number; per: Per }
@@ -111,6 +126,8 @@ export const ADDABLE_SECTIONS = ['RENT', 'OTHER_INCOME', 'UTILITIES', 'INSURANCE
 /** Sections whose counting can be changed (the adjustments are worked out, not counted). */
 export const COUNTABLE_SECTIONS = ['RENT', 'REIMBURSEMENTS', 'OTHER_INCOME', 'UTILITIES', 'INSURANCE', 'PROPERTY_TAX', 'HOA', 'MAINTENANCE', 'MANAGEMENT', 'OTHER', 'CAPITAL', 'DEBT_SERVICE'];
 const SPREADABLE = new Set(['PROPERTY_TAX', 'INSURANCE']);
+/** Sections that can be counted by the months each tax year or policy covers. */
+export const COVERABLE_SECTIONS = ['PROPERTY_TAX', 'INSURANCE'];
 const isIncome = (key: string) => INCOME_ORDER.includes(key);
 /** A bill account's kind, in the files' words. */
 export const KIND_LABELS: Record<string, string> = {
@@ -137,7 +154,10 @@ export function cleanPicks(v: unknown): PnlPicks {
   }
   const count: Record<string, CountHow> = {};
   if (o.count && typeof o.count === 'object') {
-    for (const [k, how] of Object.entries(o.count)) if (COUNTABLE_SECTIONS.includes(k) && (how === 'month' || how === 'average')) count[k] = how;
+    for (const [k, how] of Object.entries(o.count)) {
+      if (COUNTABLE_SECTIONS.includes(k) && (how === 'month' || how === 'average' || how === 'actual')) count[k] = how;
+      else if (COVERABLE_SECTIONS.includes(k) && how === 'covered') count[k] = how;
+    }
   }
   const set: Record<string, LineSet> = {};
   if (o.set && typeof o.set === 'object') {
@@ -178,7 +198,7 @@ export function cleanPicks(v: unknown): PnlPicks {
 }
 
 /** How a line's figure came to be, for the page: from the records, one month, the average, spread, set by hand, the owner's own, an adjustment. */
-export type CountedBy = 'actual' | 'month' | 'average' | 'spread' | 'set' | 'added' | 'adjust';
+export type CountedBy = 'actual' | 'month' | 'average' | 'spread' | 'covered' | 'set' | 'added' | 'adjust';
 
 export interface PickedLine extends PnlLine {
   /** Counted in the statement. */
@@ -259,8 +279,9 @@ export function applyPicks(raw: PnlRaw, picksIn: PnlPicks) {
     const s = rawBy.get(key) ?? { key, label: SECTION_LABELS[key] ?? key, kind: isIncome(key) ? 'income' as const : 'expense' as const, lines: [] };
     const reimbOut = picks.reimbursements === 'exclude' || picks.reimbursements === 'neither' || picks.reimbursements === 'offset';
     const sectionOn = key === 'DEBT_SERVICE' ? picks.debtService : key === 'CAPITAL' ? picks.capital : key === 'REIMBURSEMENTS' ? !reimbOut : true;
-    const how: CountHow = picks.count[key] ?? 'actual';
-    const lines: PickedLine[] = s.lines.map(l => {
+    const asked: CountHow = picks.count[key] ?? raw.defaultCount?.[key] ?? 'actual';
+    const how: CountHow = asked === 'covered' && !raw.covered?.[key] ? 'actual' : asked;
+    const lines: PickedLine[] = (how === 'covered' ? raw.covered![key] : s.lines).map(l => {
       const offCharges = new Set(picks.charges[l.key] ?? []);
       const charges = l.charges?.map(c => ({ ...c, off: offCharges.has(c.key) || (picks.noFees && !!c.fee) }));
       const base = zero();
@@ -275,6 +296,8 @@ export function applyPicks(raw: PnlRaw, picksIn: PnlPicks) {
       } else if (how === 'average') {
         const had = months.map(m => base[m]).filter(v => Math.abs(v) > 0.004);
         counted = flat(had.length ? had.reduce((t, v) => t + v, 0) / had.length : 0); countedBy = 'average';
+      } else if (how === 'covered') {
+        if (l.key.startsWith('cover:')) countedBy = 'covered';
       } else if (picks.spread && SPREADABLE.has(key)) {
         counted = spreadOver(actual); countedBy = 'spread';
       }
@@ -361,8 +384,10 @@ export function applyPicks(raw: PnlRaw, picksIn: PnlPicks) {
     noi[m] = r2(income[m] - operating[m]);
     net[m] = r2(noi[m] - capital[m] - debt[m]);
   }
+  // What no tax year or policy on file covers, while it is estimated (not set by hand or left out).
+  const gaps = (raw.gaps ?? []).filter(g => sections.find(x => x.key === g.section)?.how === 'covered' && !picks.off.includes(g.key) && !picks.set[g.key]);
   return {
-    months, picks, sections, countMonth, units,
+    months, picks, sections, countMonth, units, gaps, coverable: Object.keys(raw.covered ?? {}),
     offset: offset ? { months: offset, total: sumOf(offset) } : null,
     totals: {
       income: sumOf(income), operating: sumOf(operating), noi: sumOf(noi), capital: sumOf(capital), debtService: sumOf(debt), net: sumOf(net),
@@ -439,6 +464,11 @@ export function methodNotes(s: PickedStatement): string[] {
   if (month.length) out.push(`${cap(list(month))} ${verb(month)} ${longMonth(s.countMonth)}’s × ${n}.`);
   if (avg.length) out.push(`${cap(list(avg))} ${verb(avg)} the average month × ${n}.`);
   if (s.picks.spread && shown.some(x => SPREADABLE.has(x.key) && x.how === 'actual')) out.push('Property tax and insurance are spread evenly over the months.');
+  const cov = shown.filter(x => x.how === 'covered');
+  if (cov.length) {
+    out.push(`${cap(list(cov.map(x => x.label.toLowerCase())))} ${verb(cov.map(x => x.label.toLowerCase()))} counted by the months each ${cov.length > 1 ? 'tax year and policy covers' : cov[0].key === 'INSURANCE' ? 'policy covers' : 'tax year covers'}.`);
+    if (cov.some(x => x.lines.some(l => l.included && l.missing && l.countedBy === 'covered'))) out.push('Months that no tax year or policy on file covers are estimated from the nearest one.');
+  }
   if (s.picks.reimbursements === 'offset' && s.offset && Math.abs(s.offset.total) > 0.004) out.push('Utilities are shown net of what tenants pay back.');
   if (!s.picks.debtService && !s.picks.capital) out.push('Net operating income is before debt service and capital improvements.');
   else if (!s.picks.debtService) out.push('Net operating income is before debt service.');
