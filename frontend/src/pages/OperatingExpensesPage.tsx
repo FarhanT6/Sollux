@@ -9,6 +9,7 @@ import { PageHeader, LoadFailed } from '../components/ui';
 import { fmtMoney } from '../lib/money';
 import { fmtDate } from '../lib/date';
 import { describeApiError } from '../lib/apiError';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Operating expenses, property by property. Before the statement is made the
@@ -113,6 +114,8 @@ function PropertyOpex({ propertyId, period }: { propertyId: string; period: Opex
     } catch (e) { setLoadError(e); }
   }
   useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [period]);
+  // Not while the setup is being edited: a reload would put back the setup as saved.
+  useDataRefresh(() => { if (!setup) void load(); });
 
   // Every change to the setup re-prices the statement, a moment after the last one.
   useEffect(() => {

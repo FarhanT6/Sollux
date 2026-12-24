@@ -14,6 +14,7 @@ import { onLoansTab } from '../../lib/loanGroups';
 import MonthPicker, { monthsAround } from '../payments/MonthPicker';
 import LoanSelectionPanel from './LoanSelectionPanel';
 import Overlay from '../ui/Overlay';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 /** Ways of paying by check: it stays pending until it is cashed. */
 const CHECK_METHODS = ['CHECK', 'CHECK_DROPPED'];
@@ -85,6 +86,7 @@ export default function LoanPaymentTracker({ month: fixedMonth }: { month?: stri
     else getLoanTrackerMonth(month, todayISO()).then(setData).catch(e => setErr(describeApiError(e, 'Could not load the tracker.')));
   }, [view, month, year]);
   useEffect(() => { load(); }, [load]);
+  useDataRefresh(() => { void load(); });
 
   // Mortgages and private notes only, like the Loans list: consumer and
   // utility-billed loans are tracked on the Bills page with their accounts.

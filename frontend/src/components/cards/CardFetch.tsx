@@ -6,6 +6,7 @@ import {
 import { describeApiError } from '../../lib/apiError';
 import { fmtDate } from '../../lib/date';
 import PortalCodeBanner from '../utility/PortalCodeBanner';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 /**
  * Statements from the card's website: Sollux's browser agent signs in with the
@@ -26,6 +27,7 @@ export default function CardFetch({ card, onFetched }: { card: CreditCardT; onFe
   const wasRunning = useRef(false);
 
   useEffect(() => { void getCardLogin(card.id).then(setS).catch(() => {}); }, [card.id]);
+  useDataRefresh(() => { void getCardLogin(card.id).then(setS).catch(() => {}); });
   const running = s?.fetch?.status === 'PENDING';
   // While a fetch runs: its live line every few seconds, and the card again once it ends.
   useEffect(() => {

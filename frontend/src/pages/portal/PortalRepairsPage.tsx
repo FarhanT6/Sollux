@@ -7,6 +7,7 @@ import { shrinkPhoto } from '../../lib/photos';
 import { fmtMoment } from '../../lib/date';
 import { toast } from '../../lib/toast';
 import BackLink from '../../components/ui/BackLink';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 const Pill = ({ label, color }: { label: string; color: string }) => (
   <span className="text-[11px] px-2 py-0.5 rounded-full whitespace-nowrap" style={{ color, background: `${color}1f` }}>{label}</span>
@@ -20,6 +21,7 @@ export default function PortalRepairsPage() {
   const [rows, setRows] = useState<RepairRow[] | null>(null);
   const load = () => getPortalRepairs().then(setRows).catch(() => setRows([]));
   useEffect(() => { void load(); }, []);
+  useDataRefresh(() => { void load(); });
   const creating = params.get('new') === '1';
 
   // The form is a step forward in history, so the phone's Back closes it; closing it steps back
@@ -145,6 +147,7 @@ export function PortalRepairPage() {
   const [note, setNote] = useState('');
   const load = () => getPortalRepair(id!).then(setR).catch(() => navigate('/portal/repairs', { replace: true }));
   useEffect(() => { void load(); }, [id]);
+  useDataRefresh(() => { void getPortalRepair(id!).then(setR).catch(() => {}); });
   if (!r) return <p className="text-sm text-gray-500">Loading…</p>;
   const st = REPAIR_STATUS[r.status] ?? REPAIR_STATUS.OPEN;
   return (

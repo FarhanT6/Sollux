@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { getConnector, createConnectorDevice, removeConnectorDevice, apiOrigin, type ConnectorDevice, type ConnectorHistory } from '../api/client';
 import { fmtMoment } from '../lib/date';
 import { toast } from '../lib/toast';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Fetch from your computer: the Sollux connector (public/sollux-connector.mjs)
@@ -21,6 +22,7 @@ export default function ConnectorCard() {
 
   const load = () => getConnector().then(r => { setDevices(r.devices); setHistory(r.history); }).catch(() => setDevices([]));
   useEffect(() => { void load(); }, []);
+  useDataRefresh(() => { void load(); });
   // While a new code waits to be used, watch for the computer to come online.
   useEffect(() => {
     if (!made) return;

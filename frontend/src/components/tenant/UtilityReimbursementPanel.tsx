@@ -7,6 +7,7 @@ import {
 } from '../../api/client';
 import { fmtDate, todayISO } from '../../lib/date';
 import { RENT_PAYMENT_METHODS, RENT_PAYMENT_METHOD_LABELS } from '../../types';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 /**
  * The tenant's utility reimbursement for one lease: which utilities they
@@ -69,6 +70,7 @@ export default function UtilityReimbursementPanel({ leaseId }: { leaseId: string
     } finally { setLoading(false); }
   }
   useEffect(() => { load(); }, [leaseId]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useDataRefresh(() => { void load(); });
 
   async function save() {
     setBusy('save'); setError(null);

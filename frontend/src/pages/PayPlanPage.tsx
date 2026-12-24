@@ -8,6 +8,7 @@ import { PENDING_OUTFLOW_KIND_LABELS } from '../types';
 import { PageHeader, StatCard, Skeleton, EmptyState, Pill } from '../components/ui';
 import { fmtDate, todayISO } from '../lib/date';
 import PaymentsTabs from '../components/PaymentsTabs';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * The pay planner.
@@ -42,6 +43,7 @@ export function usePayPlan() {
     } finally { setLoading(false); }
   }
   useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [days, utilities]);
+  useDataRefresh(() => { void load(); });
 
   const acct = (id: string) => plan?.accounts.find(a => a.id === id);
   const acctLabel = (id: string) => {

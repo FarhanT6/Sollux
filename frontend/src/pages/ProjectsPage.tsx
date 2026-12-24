@@ -12,6 +12,7 @@ import { fmtMoney, fmtCurrency } from '../lib/money';
 import { fileToPayload } from '../lib/files';
 import { describeApiError } from '../lib/apiError';
 import BackLink from '../components/ui/BackLink';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Builds funded from here that are not rental properties — a 10-story
@@ -78,6 +79,7 @@ function ProjectList() {
   const [creating, setCreating] = useState(false);
   const nav = useNavigate();
   useEffect(() => { void getProjects().then(setProjects); }, []);
+  useDataRefresh(() => { void getProjects().then(setProjects).catch(() => {}); });
   return (
     <div>
       <PageHeader title="Projects" subtitle="Developments you fund outside the rental portfolio, and the money sent to them"
@@ -133,6 +135,7 @@ function ProjectDetail({ id }: { id: string }) {
   const [loadError, setLoadError] = useState<unknown>(null);
   async function load() { setLoadError(null); try { setP(await getProject(id)); } catch (e) { setLoadError(e); } }
   useEffect(() => { void load(); void getBankAccounts().then((b: any[]) => setBanks(b)).catch(() => {}); }, [id]);
+  useDataRefresh(() => { void load(); });
   if (!p && loadError) return <LoadFailed what="this project" error={loadError} onRetry={() => void load()} back={{ to: '/projects', label: 'Back to projects' }} />;
   if (!p) return <div className="p-6 text-sm text-gray-500">Loading…</div>;
   const cur = p.localCurrency;

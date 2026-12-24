@@ -6,6 +6,7 @@ import { PageHeader, EmptyState } from '../components/ui';
 import { usePhone, Screen } from '../ios';
 import { fmtMoney } from '../lib/money';
 import { describeApiError } from '../lib/apiError';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Price changes (Money → Price changes, services/priceChanges.ts): what each thing costs — and what each unit
@@ -73,6 +74,7 @@ export default function PriceChangesPage() {
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [propertyId]);
+  useDataRefresh(() => { getPriceChanges(propertyId || undefined).then(r => setSeries(r.series)).catch(() => {}); });
 
   const groups = useMemo(() => KINDS
     .filter(k => kind === 'all' || k.key === kind)

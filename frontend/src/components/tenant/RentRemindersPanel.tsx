@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getMessageDrafts, draftRemindersNow, markDraft, type MessageDraftT } from '../../api/client';
 import { fmtMoney } from '../../lib/money';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 const KEY = 'sollux:rent-reminders-open';
 const remembered = () => { try { return localStorage.getItem(KEY) === '1'; } catch { return false; } };
@@ -29,6 +30,7 @@ export default function RentRemindersPanel({ onChanged }: { onChanged?: () => vo
 
   const load = () => getMessageDrafts().then(setDrafts).catch(() => setDrafts([]));
   useEffect(() => { load(); }, []);
+  useDataRefresh(() => { void load(); });
 
   async function draftNow() {
     setBusy(true); setNote(null);

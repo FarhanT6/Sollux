@@ -8,6 +8,7 @@ import { MORTGAGE_PERSONAL_TYPES, onLoansTab, isPropertyLoan } from '../lib/loan
 import { format } from 'date-fns';
 import { effectiveBalance } from '../lib/loanSelection';
 import PaymentDetailsImport from '../components/loans/PaymentDetailsImport';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const money = (n: number | string | undefined) => n == null ? '—' : Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 // To the cent, for a figure that is checked against the rows it adds up.
@@ -152,6 +153,7 @@ export default function LoansPage({ embedded }: { embedded?: boolean } = {}) {
   const [month, setMonth] = useState<Map<string, LoanTrackerRow>>(new Map());
   const loadMonth = () => getLoanTrackerMonth(thisMonthISO(), todayISO()).then(t => setMonth(new Map(t.rows.map(r => [r.loanId, r])))).catch(() => {});
   useEffect(() => { void loadMonth(); }, []);
+  useDataRefresh(() => { void loadMonth(); });
   // Every mortgage month without a payment on record, through this month, logged at its scheduled
   // payment (Catch up, mortgages only, no bills). Undone from Bills -> Catch up -> Undo last catch-up.
   const [catching, setCatching] = useState<string | null>(null);
@@ -192,6 +194,7 @@ export default function LoansPage({ embedded }: { embedded?: boolean } = {}) {
   const [loadError, setLoadError] = useState<unknown>(null);
   const loadAll = () => { setLoadError(null); setLoading(true); Promise.all([loadLoans(), getProperties().then(setProperties)]).catch(setLoadError).finally(() => setLoading(false)); };
   useEffect(loadAll, []);
+  useDataRefresh(() => { void loadLoans().catch(() => {}); });
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();

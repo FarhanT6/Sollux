@@ -6,6 +6,7 @@ import type { RentNotice } from '../types';
 import { fmtDate } from '../lib/date';
 import { fmtMoney } from '../lib/money';
 import { openFetched, shareFile } from '../lib/native';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * A 3-day notice as served, in the owner's own form: the PDF shown as it prints, to download, print or
@@ -32,6 +33,7 @@ export default function NoticeDetailPage() {
       urlRef.current = url; setPdfUrl(url);
     }).catch(() => setPdfUrl(null));
   }, [id, attempt]);
+  useDataRefresh(() => { if (id) getNotice(id).then(setNotice).catch(() => {}); });
   useEffect(() => () => { if (urlRef.current) URL.revokeObjectURL(urlRef.current); }, []);
 
   async function download(format: 'pdf' | 'docx') {

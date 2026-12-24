@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { getPortalPayments, type PortalPayment } from '../../api/client';
 import { fmtMoney } from '../../lib/money';
 import { fmtDate } from '../../lib/date';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 const METHOD: Record<string, string> = { ACH: 'Bank transfer', CARD: 'Card', CHECK: 'Check', CASH: 'Cash', ZELLE: 'Zelle', MONEY_ORDER: 'Money order', VENMO: 'Venmo', SECTION_8: 'Housing authority' };
 
@@ -9,6 +10,7 @@ const METHOD: Record<string, string> = { ACH: 'Bank transfer', CARD: 'Card', CHE
 export default function PortalPaymentsPage() {
   const [rows, setRows] = useState<PortalPayment[] | null>(null);
   useEffect(() => { void getPortalPayments().then(setRows).catch(() => setRows([])); }, []);
+  useDataRefresh(() => { void getPortalPayments().then(setRows).catch(() => {}); });
   return (
     <div className="space-y-3">
       <h1 className="text-xl font-semibold text-white">Payments</h1>

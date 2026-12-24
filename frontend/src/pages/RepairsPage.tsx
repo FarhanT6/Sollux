@@ -8,6 +8,7 @@ import { shrinkPhoto } from '../lib/photos';
 import { fmtMoment } from '../lib/date';
 import { fmtMoney } from '../lib/money';
 import { toast } from '../lib/toast';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const Pill = ({ label, color }: { label: string; color: string }) => (
   <span className="text-[11px] px-2 py-0.5 rounded-full whitespace-nowrap" style={{ color, background: `${color}1f` }}>{label}</span>
@@ -23,6 +24,7 @@ export default function RepairsPage() {
   const [adding, setAdding] = useState(false);
   const load = () => getRepairs(filter).then(setRows).catch(() => setRows([]));
   useEffect(() => { setRows(null); void load(); }, [filter]);
+  useDataRefresh(() => { void load(); });
 
   return (
     <div>
@@ -124,6 +126,7 @@ export function RepairDetailPage() {
     setWhen(x.scheduledFor ? new Date(new Date(x.scheduledFor).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '');
   }).catch(setLoadError);
   useEffect(() => { void load(); }, [id]);
+  useDataRefresh(() => { void load(); });
   if (!r && loadError) return <LoadFailed what="this repair" error={loadError} onRetry={() => { setLoadError(null); void load(); }} back={{ to: '/repairs', label: 'Back to repairs' }} />;
   if (!r) return <div className="p-6 text-sm text-gray-500">Loading…</div>;
 

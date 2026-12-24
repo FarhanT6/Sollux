@@ -19,6 +19,7 @@ import { computeMonthlySpend } from '../lib/monthlySpend';
 import AddressInput from '../components/AddressInput';
 import { openFetched } from '../lib/native';
 import Overlay from '../components/ui/Overlay';
+import { useDataRefresh } from '../lib/dataChanged';
 
 type Tab = 'sheet' | 'utilities' | 'payments' | 'insights' | 'documents';
 
@@ -87,6 +88,14 @@ export default function PropertyDetailPage({ embedded }: { embedded?: boolean } 
       }
     }).finally(() => setLoading(false));
   }, [id]);
+  // After any change (a payment logged, a bill edited): in place, each part on its own.
+  useDataRefresh(() => {
+    if (!id) return;
+    getProperty(id).then(setProperty).catch(() => {});
+    getStatements({ propertyId: id }).then(setStatements).catch(() => {});
+    getPayments({ propertyId: id }).then(setPayments).catch(() => {});
+    getInsights({ propertyId: id }).then(ins => setInsights(ins.filter(i => !i.isDismissed))).catch(() => {});
+  });
 
   const [costOptions, setCostOptions] = useState({ includePenalties: false, includePaymentPlan: false });
   useEffect(() => {

@@ -8,6 +8,7 @@ import { CategoryGlyph } from '../ios';
 import { format } from 'date-fns';
 import { PageHeader } from '../components/ui';
 import { fmtDate, todayISO } from '../lib/date';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const money = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
 
@@ -31,6 +32,7 @@ export default function PersonalExpensesPage({ embedded, member, newFor }: { emb
   const load = () => getExpenses({ isPersonal: true, member }).then(setExpenses);
 
   useEffect(() => { setLoading(true); load().finally(() => setLoading(false)); }, [member]);
+  useDataRefresh(() => { void load().catch(() => {}); });
 
   const byCategory = useMemo(() => {
     const map = new Map<ExpenseCategory, Expense[]>();

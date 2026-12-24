@@ -3,6 +3,7 @@ import { getRentCollection, connectRentPayouts, openPayoutsDashboard, getInviteA
 import { fmtMoney } from '../lib/money';
 import { openUrl } from '../lib/native';
 import { toast } from '../lib/toast';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Online rent: connect the Stripe account rent is paid out to, what each
@@ -31,6 +32,7 @@ export default function RentCollectionPanel() {
     void getRentCollection().then(setS).catch(() => {});
     if (new URLSearchParams(window.location.search).get('connected')) toast('Back from Stripe — if anything is still needed, Stripe will say so here.');
   }, []);
+  useDataRefresh(() => { void getRentCollection().then(setS).catch(() => {}); });
   if (!s) return <p className="text-sm text-gray-500">Loading…</p>;
 
   async function go(fn: () => Promise<{ url: string }>) {

@@ -5,6 +5,7 @@ import {
 } from '../../api/client';
 import { Skeleton, EmptyState } from '../ui';
 import { fmtDate } from '../../lib/date';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 /**
  * Where the money on this account actually goes.
@@ -73,6 +74,13 @@ export default function ChargeAnalyticsPanel({ accountId }: { accountId: string 
       })
       .finally(() => setLoading(false));
   }, [accountId]);
+  // Quietly, without the skeleton: a bill read again or edited changes the charges.
+  useDataRefresh(() => {
+    void Promise.allSettled([getChargeAnalytics(accountId), getAgingReconciliation(accountId)]).then(([c, a]) => {
+      if (c.status === 'fulfilled') setData(c.value);
+      if (a.status === 'fulfilled') setAging(a.value);
+    });
+  });
 
   if (loading) return <Skeleton />;
 

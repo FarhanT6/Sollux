@@ -6,6 +6,7 @@ import type { RentNotice, Lease } from '../types';
 import { fmtDate } from '../lib/date';
 import { fmtMoney } from '../lib/money';
 import NoticeComposer from '../components/tenant/NoticeComposer';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * 3-day notices to pay rent or quit: the ones served, and a new one written in the owner's own form
@@ -19,14 +20,15 @@ export default function NoticesPage({ embedded }: { embedded?: boolean } = {}) {
   const [loading, setLoading] = useState(true);
   const [composing, setComposing] = useState(!!startLease);
   const [loadError, setLoadError] = useState<unknown>(null);
-  const load = () => {
-    setLoadError(null); setLoading(true);
+  const load = (quiet = false) => {
+    setLoadError(null); if (!quiet) setLoading(true);
     Promise.all([getNotices(), getLeases({ status: 'ACTIVE' })]).then(([n, l]) => {
       setNotices(n);
       setActiveLeases(l);
     }).catch(setLoadError).finally(() => setLoading(false));
   };
   useEffect(load, []);
+  useDataRefresh(() => load(true));
   const close = () => {
     setComposing(false);
     if (params.has('lease')) { params.delete('lease'); setParams(params, { replace: true }); }
