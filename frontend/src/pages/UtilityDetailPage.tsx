@@ -47,6 +47,8 @@ import { scrollIntoRoot } from '../lib/scrollIntoRoot';
 import { useDataRefresh } from '../lib/dataChanged';
 import { useSyncRun, syncRunLine } from '../lib/useSyncRun';
 import FinancedOnBill from '../components/utility/FinancedOnBill';
+import PromisedCredits from '../components/utility/PromisedCredits';
+import type { PromisedCreditT } from '../api/client';
 import TodoList from '../components/todos/TodoList';
 import Overlay from '../components/ui/Overlay';
 
@@ -1343,7 +1345,11 @@ export default function UtilityDetailPage() {
   // A cancelled arrangement whose installments were on the bills: what it still deferred is owed beside them until the
   // provider's next bill adds it to the past due (lib/planDownPayment.ts cancelledDeferred).
   const deferredBack = cancelledDeferred(plan, statements);
-  const owedNow = Number(((runningTotal ?? ((isLatestPaid ? 0 : (latestTotalDue ?? latestAmt ?? 0)) + olderOpen)) + deferredBack).toFixed(2));
+  // Credits the provider promised and has not billed yet (services/promisedCredits.ts): not owed, so not in Owed now.
+  const credits: PromisedCreditT[] = ((account as any)?.promisedCredits ?? []).map((c: any) => ({ ...c, amount: Number(c.amount) }));
+  const creditedNow = Number(credits.filter(c => c.status === 'PENDING').reduce((t, c) => t + c.amount, 0).toFixed(2));
+  const owedBeforeCredits = Number(((runningTotal ?? ((isLatestPaid ? 0 : (latestTotalDue ?? latestAmt ?? 0)) + olderOpen)) + deferredBack).toFixed(2));
+  const owedNow = creditedNow > 0 ? Math.max(0, Number((owedBeforeCredits - creditedNow).toFixed(2))) : owedBeforeCredits;
 
   // Every hook above the early returns: one below them crashed the page once the account loaded.
   const [recheck, setRecheck] = useState<{ running: boolean; result: AccountRecheckResult | null; error?: string } | null>(null);
@@ -1353,6 +1359,8 @@ export default function UtilityDetailPage() {
   // Settling whether the provider cancelled the arrangement (the balance box's It was cancelled / It's still on).
   const [planBusy, setPlanBusy] = useState(false);
   const [autopayOpen, setAutopayOpen] = useState(false);
+  // The Credits promised form (components/utility/PromisedCredits.tsx), opened from More too.
+  const [creditsOpen, setCreditsOpen] = useState(false);
   if (loading) return <div className="p-6 space-y-4"><Skeleton className="h-24" /><Skeleton className="h-64" /></div>;
   if (!account) return <LoadFailed what="this account" error={loadError ?? { response: { status: 404 } }} onRetry={loadAccount} back={{ to: '/bills', label: 'Back to bills' }} />;
 
@@ -1628,6 +1636,26 @@ export default function UtilityDetailPage() {
                   })()}
                 </span>
               );
+  // A credit the provider promised, taken off above until the bill shows it (components/utility/PromisedCredits.tsx).
+  const pendingCredits = credits.filter(c => c.status === 'PENDING');
+  const balanceLine = creditedNow > 0 ? (
+    <>
+      {balanceSub}
+      <span className="block text-emerald-400 mt-1">
+        Less {fmtMoney(creditedNow)} credit {account?.providerName ?? 'the provider'} promised ({pendingCredits.map(c => c.reason).join(', ')}) — left out until the bill shows it
+        {owedBeforeCredits - creditedNow < -0.005 && <span className="block">{fmtMoney(creditedNow - owedBeforeCredits)} of it will be a credit on the account</span>}
+      </span>
+    </>
+  ) : balanceSub;
+  const creditsCard = (className: string) => (
+    <PromisedCredits accountId={account!.id} providerName={account!.providerName} credits={credits}
+      bills={(statements as any[]).filter(st => !st.isScheduled).map(st => ({ id: st.id, statementDate: st.statementDate, billMonth: st.billMonth, billNth: st.billNth }))}
+      nextBillOn={(account as any)?.nextFetch?.on ?? null}
+      cycleDays={(account as any)?.nextFetch?.cycleDays ?? null}
+      open={creditsOpen} onOpenChange={setCreditsOpen}
+      onChange={list => { setAccount((prev: any) => prev ? { ...prev, promisedCredits: list } : prev); }}
+      className={className} />
+  );
 
   async function setCadence(billingCadence: string) {
     try {
@@ -1745,7 +1773,7 @@ export default function UtilityDetailPage() {
       statements={statements} payments={payments}
       latestId={latestStmt?.id ?? null}
       balance={owedNow}
-      isLatestPaid={isLatestPaid && owedNow <= 0.01} balanceSub={balanceSub}
+      isLatestPaid={isLatestPaid && owedNow <= 0.01} balanceSub={balanceLine}
       momPct={momPct} ytdOperating={ytdTotal} totalPaid={totalPaid} totalFees={totalFees}
       feesData={feesData as any}
       statusOf={(s, idx) => statementStatus(s, payments, statements[idx - 1], s.id === latestStmt?.id, resolvedByFuture, paidMap)}
@@ -1760,6 +1788,7 @@ export default function UtilityDetailPage() {
       openPortalLogin={() => setPortalLogin(true)}
       openAutopay={() => setAutopayOpen(true)}
       openActivityCheck={() => setActivityCheck(true)}
+      openCreditPromised={() => setCreditsOpen(true)}
       lookupPage={lookupPage} lookupLabel={lookupLabel} lookupValue={lookupValue} saveLookupName={saveLookupName}
       payment={{
         open: showPayForm || !!editPaymentId, editing: !!editPaymentId, saving: savingPayment, canSave: !!payForm.amount,
@@ -1783,7 +1812,7 @@ export default function UtilityDetailPage() {
       addPlan={() => setShowPlanModal(true)} addLoan={() => setShowLoanModal(true)} hasPlan={!!plan} hasLoan={!!loan}
       financed={<FinancedOnBill accountId={account.id} providerName={account.providerName} compact always={account.category === 'PHONE' || showFinanced} className="mb-3" />}
       addFinanced={() => setShowFinanced(true)}
-      todos={<div className="mb-3"><TodoList accountId={account.id} propertyId={propertyId!} compact title="To do" collapseKey="sollux:account-todos-collapsed" /></div>}
+      todos={<div className="mb-3">{creditsCard('mb-3')}<TodoList accountId={account.id} propertyId={propertyId!} compact title="To do" collapseKey="sollux:account-todos-collapsed" /></div>}
       charges={<ChargeAnalyticsPanel accountId={account.id} />}
       modals={modals}
     />
@@ -1914,6 +1943,7 @@ export default function UtilityDetailPage() {
             { label: `${website ? 'Edit' : 'Save'} website link`, onClick: () => void saveWebsite(), title: 'Set the website for this account' },
             { label: account.autopay ? 'Autopay…' : 'Turn on autopay…', onClick: () => setAutopayOpen(true), title: 'The provider takes each bill on its own: Sollux records it paid on that day' },
             { label: 'Check figures against the PDFs', onClick: () => void runRecheck(), title: 'Free: reads the saved PDFs again with the readers that check their own arithmetic, and shows what it changed' },
+            { label: 'Credit promised…', onClick: () => setCreditsOpen(true), title: `A charge ${account.providerName} agreed to take off: left out of Owed now, then checked on the bill it should be on` },
             { label: `Check against ${account.providerName}'s account activity…`, onClick: () => setActivityCheck(true), title: "Upload the provider's account activity page: Sollux checks each payment went on the charge it was for, and words a message to send them if not" },
             ...(account.category === 'INSURANCE' ? [{ label: `Line up with ${account.providerName}'s records`, onClick: () => setInsurerRecords(true), title: "Upload the insurer's installments and payments pages; every bill and payment is set to match them, after you see the changes" }] : []),
             { label: 'Re-read statements (AI)', onClick: () => void rereadStatements(), title: "Read this account's saved statement PDFs again with the latest reader" },
@@ -1960,7 +1990,7 @@ export default function UtilityDetailPage() {
             <p className="text-[13px] text-gray-500 mb-1">Owed now</p>
             {/* A running-balance account: what the bills still owe, as the provider counts it. */}
             <p className="text-[32px] leading-none font-semibold tracking-tight tabular-nums text-white">{fmtMoney(owedNow)}</p>
-            {balanceSub && <p className="text-xs text-gray-500 mt-2">{balanceSub}</p>}
+            {balanceLine && <p className="text-xs text-gray-500 mt-2">{balanceLine}</p>}
           </div>
           <button onClick={() => { setTab('payments'); setEditPaymentId(null); resetPayForm(); setShowPayForm(true); }} className="btn btn-primary text-sm">Log payment</button>
           <dl className="ml-auto grid grid-cols-[auto_auto] gap-x-4 gap-y-1 text-xs">
@@ -1980,6 +2010,8 @@ export default function UtilityDetailPage() {
             <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} onLogDown={logDownPayment} />
           </div>
         )}
+        {/* Credits the provider promised, waiting for the bill that should show them. */}
+        {creditsCard('')}
         {/* This account's to-dos (components/todos/TodoList.tsx): every property's are on Home → To do. */}
         <TodoList accountId={account.id} propertyId={propertyId!} compact title="To do for this account" collapseKey="sollux:account-todos-collapsed" />
       </div>

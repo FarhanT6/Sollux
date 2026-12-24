@@ -81,6 +81,7 @@ model User {
   pendingOutflows         PendingOutflow[]
   propertyTaxPayments     PropertyTaxPayment[]
   financedItems           FinancedItem[]
+  promisedCredits         PromisedCredit[]
 
   @@map("users")
 }
@@ -327,6 +328,7 @@ model UtilityAccount {
   loan                 Loan?
   /// Things financed through this account and paid on its bills (a phone on an installment plan).
   financedItems        FinancedItem[]
+  promisedCredits      PromisedCredit[]
   insurancePolicy      InsurancePolicy?
   outgoingTransactions OutgoingTransaction[]
   fetchOutcomes        FetchOutcome[]
@@ -1953,6 +1955,41 @@ model TaxDefault {
 /// equipment installment plan (T-Mobile's EIPs), equipment on a utility bill. The bill already holds the
 /// monthly payment, so costs never count it again; this says what is left, how many payments, and when it is
 /// paid off. `paymentsMade` and `remaining` were true on `asOf`; each month since is one more payment.
+/// A credit the provider promised on an account (a charge waived — a hauler's contamination charge, a late fee
+/// taken off) that shows on a later bill (lib/promisedCredits.ts, services/promisedCredits.ts). While PENDING it
+/// comes off what is owed; the first bill printed after it has had time to post decides it: APPLIED (a credit line
+/// of the amount, or a carried balance that much lower than the bill before less the payments since) or MISSING
+/// (an alert and a to-do with the words to send). CANCELLED: the owner took it back.
+model PromisedCredit {
+  id                 String         @id @default(cuid())
+  userId             String
+  user               User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  utilityAccountId   String
+  utilityAccount     UtilityAccount @relation(fields: [utilityAccountId], references: [id], onDelete: Cascade)
+  amount             Decimal        @db.Decimal(10, 2)
+  /// What was waived, in the owner's words ("Contamination charge").
+  reason             String
+  /// The bill whose charge it takes off, when the owner picked one.
+  forStatementId     String?
+  /// The day the provider agreed to it.
+  promisedOn         DateTime
+  /// The bill it should be on: the first bill dated on or after this day decides it.
+  expectedBy         DateTime?
+  /// A ticket or confirmation number, the person who agreed to it.
+  reference          String?
+  notes              String?
+  status             String         @default("PENDING")
+  /// The bill that showed it (APPLIED) or did not (MISSING), and how Sollux decided.
+  checkedStatementId String?
+  checkedAt          DateTime?
+  checkNote          String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  @@index([utilityAccountId, status])
+  @@map("promised_credits")
+}
+
 model FinancedItem {
   id               String         @id @default(cuid())
   userId           String

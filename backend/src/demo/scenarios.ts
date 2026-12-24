@@ -1030,6 +1030,30 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'An installment on one bill was missed and a disconnection notice came after it. The account\'s balance asks whether the provider cancelled the arrangement, with what showed it (It was cancelled / It\'s still on), and there is an alert and a to-do. Marked cancelled — or on its own when a notice says so — the balance reads "Payment arrangement cancelled by … — the $450.00 it deferred is past due again", Owed now and the pay planner ask for all of it, the shut-off notice is no longer read as answered by the plan, and Reinstated? puts it back. The SDG&E Apartments account at the storefront shows one already cancelled.',
       `${P.orchard.nickname} → Harbor Light & Power; Home → To do`);
   }
+  // ── 29f-4. Credits a hauler promised: one on the bill since, one waiting for the next ────────────────
+  // The owner called about a contamination charge and an overage charge: both were waived, to show on later bills.
+  // The first is on the bill filed since (an "Account adjustment" line); the second is still waiting, so it is left
+  // out of Owed now, and the account's to-do follows it until the bill around its day is filed.
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.orchard.id, providerName: 'Ridgeline Disposal', providerSlug: 'gmail-fallback', category: 'TRASH', accountNumber: '765-432-1', billingCadence: 'MONTHLY' } });
+    c.bump('utilityAccounts');
+    const at = (n: number) => addDays(TODAY, -n);
+    const bill = async (n: number, amountDue: number, pastDueCarried: number, chargeBreakdown: Record<string, number>) => {
+      c.bump('statements');
+      return db.statement.create({ data: { utilityAccountId: a.id, statementDate: at(n), dueDate: at(n - 20), amountDue, pastDueCarried, sourceType: 'MANUAL', rawDataJson: { demo: true, chargeBreakdown } } });
+    };
+    await bill(64, 196.4, 0, { 'Trash service': 98.5, 'Contamination charge': 60, 'Overage charge': 37.9 });
+    await db.payment.create({ data: { utilityAccountId: a.id, amount: 98.5, paymentDate: at(50), paymentMethod: 'CARD', status: 'PAID', bankAccountId: B.operating.id, notes: 'The service only — the extra charges disputed' } });
+    c.bump('payments');
+    const { addCredit } = await import('../services/promisedCredits');
+    await addCredit(userId, a.id, { amount: 60, reason: 'Contamination charge', promisedOn: at(45), expectedBy: at(36), reference: 'Ticket 20260001' });
+    await bill(34, 38.5, 97.9, { 'Trash service': 98.5, 'Account adjustment': -60 });
+    await import('../services/promisedCredits').then(m => m.checkPromisedCredits(a.id));
+    await addCredit(userId, a.id, { amount: 37.9, reason: 'Overage charge', promisedOn: at(10), expectedBy: addDays(TODAY, 20), reference: 'Ticket 20260002' });
+    scn('promised-credit', 'Charges a provider agreed to waive, checked on the next bill',
+      'The owner called the hauler about a contamination charge and an overage charge; both were waived, to show on later bills. Logged on the account as credits promised (More… → Credit promised…: the amount, what was waived, the day it was agreed, a ticket number, the bill it should be on), each comes off Owed now and what to pay while it waits, and a to-do follows it. When the bill it should be on is filed, Sollux reads it: the contamination credit was on the bill since ("Account adjustment" −$60.00), so it is marked as credited and its to-do closed; had it not been, there would be an alert and a to-do with the words to send them. The overage credit is still waiting for next month\'s bill.',
+      `${P.orchard.nickname} → Ridgeline Disposal (Credits promised, under the balance)`);
+  }
   scn('back-rent-in-all', 'Back rent from what the tenant owes in all today',
     'Set back rent… takes the figure an owner keeps — what is owed right now, this month included — and counts this month\'s rent still owed on its own, so back rent is the rest and the rent row adds up to that figure. From a notice or an older figure, its date follows the month it covers (a balance kept at the end of June is dated July 1, so the payments since come off); dated months later, the dialog says the payments in between are taken as already in it and offers the right date.',
     'Rent & tenants → a late tenant\'s ▾ → Set back rent…');
