@@ -9,6 +9,7 @@ import { PageHeader } from '../components/ui';
 import { fmtDate } from '../lib/date';
 import { fmtMoney } from '../lib/money';
 import { describeApiError } from '../lib/apiError';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Insurance across the portfolio: what each property is covered for and
@@ -59,6 +60,7 @@ export default function InsurancePage() {
     } catch (e) { setLoadError(describeApiError(e, 'Could not load insurance.')); }
   }
   useEffect(() => { void load(); }, []);
+  useDataRefresh(() => { void load(); });
 
   const policiesOf = (propertyId: string) => review?.properties.find(p => p.propertyId === propertyId)?.policies ?? [];
   const setF = (p: Partial<ClaimForm>) => setForm(f => (f ? { ...f, ...p } : f));

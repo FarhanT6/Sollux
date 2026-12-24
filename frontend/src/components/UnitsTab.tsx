@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { getUnits, createUnit, updateUnit, deleteUnit } from '../api/client';
 import type { Unit, Lease } from '../types';
 import { fmtDate } from '../lib/date';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const money = (n?: number | string | null) =>
   n == null ? '—' : Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -49,6 +50,7 @@ export default function UnitsTab({ propertyId }: { propertyId: string }) {
   }
 
   useEffect(() => { setLoading(true); load().finally(() => setLoading(false)); }, [propertyId]);
+  useDataRefresh(() => { void load(); });
 
   const stats = useMemo(() => {
     const occupied = units.filter(u => (u.leases ?? []).some(isCurrent)).length;

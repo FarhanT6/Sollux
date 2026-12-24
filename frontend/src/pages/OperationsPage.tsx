@@ -5,6 +5,7 @@ import {
   type ClickUpStatus, type ClickUpTaskGroup, type ClickUpTask,
 } from '../api/client';
 import { PageHeader, EmptyState, Skeleton } from '../components/ui';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Property operations, read from ClickUp.
@@ -60,6 +61,7 @@ export default function OperationsPage() {
     }
   }
   useEffect(() => { load(); }, [filter === 'all']);   // eslint-disable-line react-hooks/exhaustive-deps
+  useDataRefresh(() => { void load(); });
 
   const visible = useMemo(() => groups
     .filter(g => propertyFilter === 'all' || g.propertyId === propertyFilter)

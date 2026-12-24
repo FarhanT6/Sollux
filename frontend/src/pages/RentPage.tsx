@@ -231,6 +231,14 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
       getRentPayments({ leaseId }).then(p => setHistory(h => ({ ...h, [leaseId]: p }))).catch(() => setHistory(h => ({ ...h, [leaseId]: [] })));
     }
   }
+  // A payment logged, edited or moved anywhere: the open history reloads in place (it kept the list it
+  // first fetched, so a payment logged from Log payment showed only after a page reload), and the
+  // others are dropped to be fetched again when opened.
+  useDataRefresh(() => {
+    const open = openLease;
+    setHistory(h => (open && h[open] ? { [open]: h[open] } : {}));
+    if (open) getRentPayments({ leaseId: open }).then(p => setHistory(h => ({ ...h, [open]: p }))).catch(() => {});
+  });
 
   const properties = useMemo(() => {
     const seen = new Map<string, string>();

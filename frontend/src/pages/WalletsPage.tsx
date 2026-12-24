@@ -12,6 +12,7 @@ import { moneyPicture, BANKING_PAGE } from '../lib/moneyPicture';
 import LeasePicker from '../components/ui/LeasePicker';
 import WalletFreshStart from '../components/income/WalletFreshStart';
 import { walletPeriod, periodChoices, type WalletPeriod, type PeriodView } from '../lib/walletPeriods';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Cash, checks & apps: what's sitting in cash, checks not yet deposited, Venmo,
@@ -51,6 +52,10 @@ export default function WalletsPage() {
     void getBankAccounts().then(b => { setAllAccounts(b); setBanks(b.filter(x => x.accountType !== 'CREDIT_CARD')); }).catch(() => {});
     void getProperties().then(setProperties).catch(() => {});
   }, []);
+  useDataRefresh(() => {
+    void getWallets().then(setData).catch(() => {});
+    void getBankAccounts().then(b => { setAllAccounts(b); setBanks(b.filter(x => x.accountType !== 'CREDIT_CARD')); }).catch(() => {});
+  });
   if (!data) return err ? <p className="text-sm text-red-400">{err}</p> : <p className="text-sm text-gray-500">Loading…</p>;
   const choices = periodChoices(data.wallets);
   const views = new Map(data.wallets.map(w => [w.id, walletPeriod(w, period)]));

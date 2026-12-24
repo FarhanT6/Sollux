@@ -15,6 +15,7 @@ import { PageHeader, LoadFailed } from '../components/ui';
 import { fmtDate, todayISO } from '../lib/date';
 import { openFetched } from '../lib/native';
 import EvictionPanel from '../components/tenant/EvictionPanel';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const money = (n?: number | string | null) =>
   n == null || n === '' ? '—'
@@ -79,6 +80,7 @@ export default function LegalPage({ embedded, propertyId }: { embedded?: boolean
     setMatters(m);
     setSummary(s);
   }
+  useDataRefresh(() => { void load().catch(() => {}); });
 
   const [loadError, setLoadError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);

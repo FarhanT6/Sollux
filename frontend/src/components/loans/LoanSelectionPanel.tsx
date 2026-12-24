@@ -8,6 +8,7 @@ import { describeApiError } from '../../lib/apiError';
 import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, methodsShort } from '../../lib/loanPayment';
 import { selectionFacts, USUAL_LATE_FEE } from '../../lib/loanSelection';
 import Overlay from '../ui/Overlay';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 const CHECK_METHODS = ['CHECK', 'CHECK_DROPPED'];
 const tile = { background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)' };
@@ -41,6 +42,7 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
   // Cash and the payment apps: a lender paid in cash or by app is paid from there, not from a bank account.
   const [wallets, setWallets] = useState<WalletT[]>([]);
   useEffect(() => { getWallets().then(w => setWallets(w.wallets)).catch(() => setWallets([])); }, []);
+  useDataRefresh(() => { getLoans().then(setLoans).catch(() => {}); getWallets().then(w => setWallets(w.wallets)).catch(() => {}); });
   const payerWallets = wallets.filter(w => w.kind !== 'CHECK');
   const checksOnHand = wallets.find(w => w.kind === 'CHECK');
   const walletOf = (choice: string | undefined) => (choice?.startsWith('wallet:') ? wallets.find(w => w.id === choice.slice(7)) ?? null : null);

@@ -7,6 +7,7 @@ import type { OutgoingTransaction } from '../../types';
 import { fmtMoney } from '../../lib/money';
 import { fmtDate } from '../../lib/date';
 import { describeApiError } from '../../lib/apiError';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 type Candidate = { loanId: string; lender: string; property?: string | null; expected: number; likely: boolean };
 const candLabel = (c: Candidate) => [c.lender, c.property, c.expected ? `${fmtMoney(c.expected)}/mo` : null].filter(Boolean).join(' · ');
@@ -52,6 +53,7 @@ export default function LoanPaymentReview() {
     }
   }, []);
   useEffect(() => { load(); }, [load]);
+  useDataRefresh(() => { void load(); });
 
   if (waiting === null) return null;
   const emailCount = logged.filter(t => t.source === 'email' || /^(Zelle|Venmo|Cash App|PayPal|Apple Cash) to /.test(t.name)).length;

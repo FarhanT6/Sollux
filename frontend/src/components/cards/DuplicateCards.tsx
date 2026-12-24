@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getCardDuplicates, mergeCardGroup, type CardDuplicateGroup } from '../../api/client';
 import { describeApiError } from '../../lib/apiError';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 /**
  * "These cards look like one account": cards filed more than once (a statement
@@ -13,6 +14,7 @@ export default function DuplicateCards({ cardIds, onMerged }: { /** The cards on
   const [err, setErr] = useState('');
   const key = cardIds.join(',');
   useEffect(() => { void getCardDuplicates().then(setGroups).catch(() => {}); }, [key]);
+  useDataRefresh(() => { void getCardDuplicates().then(setGroups).catch(() => {}); });
   const shown = groups.filter(g => g.cardIds.some(id => cardIds.includes(id)));
   if (!shown.length) return null;
   return (

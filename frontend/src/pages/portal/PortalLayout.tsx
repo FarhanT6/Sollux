@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useClerk } from '@clerk/clerk-react';
 import Logo from '../../components/brand/Logo';
 import { getPortalMe, type PortalMe } from '../../api/client';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 /**
  * The tenant portal's frame: the tenant's own pages (home, repairs,
@@ -21,6 +22,7 @@ export default function PortalLayout() {
     setProblem(e?.response?.data?.error ?? "Your portal didn't load. Try again in a moment.");
   }), []);
   useEffect(() => { void reload(); }, [reload]);
+  useDataRefresh(() => { void reload(); });
 
   const tab = (to: string, label: string) => (
     <NavLink to={to} end className={({ isActive }) => `flex-1 text-center py-2.5 text-sm ${isActive ? 'text-amber-400 font-medium' : 'text-gray-400'}`}>{label}</NavLink>

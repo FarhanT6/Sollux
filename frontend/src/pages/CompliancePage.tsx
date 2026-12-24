@@ -11,6 +11,7 @@ import { fmtDate, todayISO } from '../lib/date';
 import { fmtMoney } from '../lib/money';
 import { filesToPayload } from '../lib/files';
 import { describeApiError } from '../lib/apiError';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Citations, orders to comply, permits and inspections across every
@@ -74,6 +75,7 @@ export default function CompliancePage({ propertyId: fixedPropertyId }: { proper
     } finally { setLoading(false); }
   }
   useEffect(() => { void load(); }, [fixedPropertyId]);
+  useDataRefresh(() => { void load(); });
 
   const shown = useMemo(() => items
     .filter(i => (filter === 'open' ? OPEN.includes(i.status) : true))

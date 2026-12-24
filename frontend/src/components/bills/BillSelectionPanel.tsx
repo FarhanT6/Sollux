@@ -9,6 +9,7 @@ import { describeApiError } from '../../lib/apiError';
 import { payeesOf, pickFacts, spreadOver, type Payee, type PickedItem } from '../../lib/billSelection';
 import { PayFromOptions, YourMoney, Stat } from '../loans/LoanSelectionPanel';
 import Overlay from '../ui/Overlay';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 const tile = { background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)' };
 const acctName = (a: { name: string; last4: string | null }) => `${a.name}${a.last4 && !a.name.includes(a.last4) ? ` ··${a.last4}` : ''}`;
@@ -49,6 +50,7 @@ export default function BillSelectionPanel({ items, onClose, onLogged, onRemove 
   // Cash and the payment apps: a bill paid in cash or by app is paid from there, not from a bank account.
   const [wallets, setWallets] = useState<WalletT[]>([]);
   useEffect(() => { getWallets().then(w => setWallets(w.wallets)).catch(() => setWallets([])); }, []);
+  useDataRefresh(() => { getWallets().then(w => setWallets(w.wallets)).catch(() => {}); });
   const payerWallets = wallets.filter(w => w.kind !== 'CHECK');
   const checksOnHand = wallets.find(w => w.kind === 'CHECK');
   const walletOf = (choice: string | undefined) => (choice?.startsWith('wallet:') ? wallets.find(w => w.id === choice.slice(7)) ?? null : null);

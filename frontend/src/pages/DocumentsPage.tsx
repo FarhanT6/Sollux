@@ -5,6 +5,7 @@ import { PageHeader, EmptyState, Skeleton } from '../components/ui';
 import { format } from 'date-fns';
 import { fmtDate } from '../lib/date';
 import { openFetched } from '../lib/native';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const inputClass = 'rounded-lg px-3 py-1.5 text-sm text-gray-300 placeholder-gray-600 focus:outline-none focus:ring-1 focus:ring-amber-500/50 bg-white/6 border border-white/8';
 
@@ -17,6 +18,7 @@ export default function DocumentsPage({ embedded }: { embedded?: boolean } = {})
   useEffect(() => {
     getStatements({}).then(data => setStatements(data)).finally(() => setLoading(false));
   }, []);
+  useDataRefresh(() => { getStatements({}).then(data => setStatements(data)).catch(() => {}); });
 
   const properties = useMemo(() => {
     const seen = new Set<string>();

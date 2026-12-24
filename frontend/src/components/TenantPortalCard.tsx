@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { getPortalInvite, sendPortalInvite, revokePortalInvite, type PortalInvite } from '../api/client';
 import { fmtMoment } from '../lib/date';
 import { toast } from '../lib/toast';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * The tenant's portal access, on their page: invite them (a one-time link,
@@ -14,6 +15,7 @@ export default function TenantPortalCard({ tenantId, email }: { tenantId: string
   const [busy, setBusy] = useState(false);
   const load = () => getPortalInvite(tenantId).then(i => { setInv(i); setLink(i.link ?? null); }).catch(() => {});
   useEffect(() => { void load(); }, [tenantId]);
+  useDataRefresh(() => { void load(); });
 
   async function invite() {
     setBusy(true);

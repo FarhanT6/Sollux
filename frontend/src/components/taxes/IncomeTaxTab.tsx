@@ -10,6 +10,7 @@ import { fmtMoney } from '../../lib/money';
 import { filesToPayload } from '../../lib/files';
 import { describeApiError } from '../../lib/apiError';
 import AddressInput from '../AddressInput';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 /**
  * Federal and state income tax for one year: what the year should have
@@ -177,6 +178,7 @@ export default function IncomeTaxTab() {
     setDocs(d.documents.filter(x => x.formType !== 'W-9')); setPayments(d.payments); setYears(d.years); setCheck(c);
   }
   useEffect(() => { void load(); }, [year]);
+  useDataRefresh(() => { void load(); });
   useEffect(() => { void getProperties().then(setProperties); void getLoans({}).then((l: any) => setLoans(l)).catch(() => {}); }, []);
 
   const yearOptions = useMemo(() => [...new Set([lastYear + 1, lastYear, lastYear - 1, lastYear - 2, ...years])].sort((a, b) => b - a), [years, lastYear]);

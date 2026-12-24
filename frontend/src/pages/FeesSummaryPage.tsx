@@ -5,6 +5,7 @@ import type { StatementSummaryRow, Property } from '../types';
 import { PageHeader, Modal, LoadFailed } from '../components/ui';
 import CarriedFeesPanel from '../components/fees/CarriedFeesPanel';
 import { fmtDate, todayISO } from '../lib/date';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const money = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
 const dateStr = (d: string | null) => d ? fmtDate(d, 'MMM d, yyyy') : '—';
@@ -92,6 +93,7 @@ export default function FeesSummaryPage({ embedded }: { embedded?: boolean } = {
   const [loadError, setLoadError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => { getProperties().then(setProperties).catch(() => {}); }, []);
+  useDataRefresh(() => { getStatementsSummary(propertyId ? { propertyId } : undefined).then(setRows).catch(() => {}); });
   useEffect(() => {
     setLoading(true); setLoadError(null);
     getStatementsSummary(propertyId ? { propertyId } : undefined).then(setRows).catch(setLoadError).finally(() => setLoading(false));

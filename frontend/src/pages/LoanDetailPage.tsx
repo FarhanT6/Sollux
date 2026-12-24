@@ -28,6 +28,7 @@ import LoanComponentsPanel from '../components/LoanComponentsPanel';
 import HowPaidPanel from '../components/loans/HowPaidPanel';
 import Overlay from '../components/ui/Overlay';
 import { RefinanceDialog, RefinanceHistory, CollateralCard } from '../components/loans/Refinance';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const money = (n: number | null | undefined) =>
   n == null ? '—' : n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -734,6 +735,7 @@ export default function LoanDetailPage() {
       .catch(setLoadError)
       .finally(() => setLoading(false));
   }, [id, attempt]);
+  useDataRefresh(() => { void reload().catch(() => {}); });
 
   // Paid off (a refinance, paid in full): nothing is owed, whatever the schedule would project.
   const isPaidOff = !!loan?.paidOffAt && !loan?.isActive;
