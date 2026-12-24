@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import DepositRead from '../components/income/DepositRead';
 import LogRentPaymentModal from '../components/tenant/LogRentPaymentModal';
-import { getWallets, getLeases, addWalletMovement, updateWalletMovement, noteWalletRent, deleteWalletMovement, getBankAccounts, getProperties, depositChecks, undoCheckDeposit, type WalletsT, type WalletT, type WalletEntryT, type WalletMovementType, type WalletKind } from '../api/client';
+import { getWallets, getLeases, addWalletMovement, updateWalletMovement, noteWalletRent, deleteWalletMovement, updateRentPayment, getBankAccounts, getProperties, depositChecks, undoCheckDeposit, type WalletsT, type WalletT, type WalletEntryT, type WalletMovementType, type WalletKind } from '../api/client';
 import type { BankAccount, Lease, Property, RentPaymentMethod } from '../types';
 import { fmtMoney } from '../lib/money';
 import { fmtDate, todayISO } from '../lib/date';
@@ -188,6 +188,87 @@ function EntryNote({ e, onChange }: { e: WalletEntryT; onChange: (d: WalletsT) =
   );
 }
 
+/** Which entries can be edited here, and what of each: a movement (its date, amount, wording, bank account, note) or rent received (the payment's date and amount). */
+function editableOf(e: WalletEntryT): 'movement' | 'rent' | null {
+  if (e.movementId) return 'movement';
+  if (e.kind === 'RENT' && e.rentPaymentId) return 'rent';
+  return null;
+}
+
+/**
+ * Change an entry after it was recorded: the date, the amount, what it was for, the bank account it went to or
+ * came from, its note. Rent received is the tenant's rent payment, changed there (back rent follows it); a move
+ * between wallets changes both sides together. A check already deposited keeps its amount: its deposit slip,
+ * pending at the bank, carries it — undo the deposit first.
+ */
+function EntryEdit({ e, w, banks, onChange, onDone }: { e: WalletEntryT; w: WalletT; banks: BankAccount[]; onChange: (d: WalletsT) => void; onDone: () => void }) {
+  const what = editableOf(e);
+  const isMove = what === 'movement';
+  const describes = e.kind === 'SPENT' || e.kind === 'OTHER_IN' || e.kind === 'ADJUSTMENT';
+  const bankable = (e.kind === 'TO_BANK' || e.kind === 'FROM_BANK') && e.source !== 'check-deposit';
+  const amountLocked = e.source === 'check-deposit' ? "A check's deposit is the check's own amount — undo the deposit to change it."
+    : (e.kind === 'OTHER_IN' || e.kind === 'RENT') && w.kind === 'CHECK' && e.deposited ? 'Deposited already — undo the deposit, change the amount, then deposit it again.' : null;
+  const [date, setDate] = useState(e.date.slice(0, 10));
+  // A correction keeps its sign; everything else is typed as a plain amount and keeps its direction.
+  const [amount, setAmount] = useState(String(e.kind === 'ADJUSTMENT' ? e.amount : Math.abs(e.amount)));
+  const [text, setText] = useState(describes ? e.description ?? '' : (e.note ?? ''));
+  const [bank, setBank] = useState(e.bankAccountId ?? '');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const input = 'input-dark text-xs w-full';
+  const label = 'block text-[11px] text-gray-500 mb-0.5';
+
+  async function save() {
+    const n = Number(amount);
+    if (!amountLocked && (!Number.isFinite(n) || n === 0 || (e.kind !== 'ADJUSTMENT' && n < 0))) { setErr('Enter the amount.'); return; }
+    if (!date) { setErr('Enter the date.'); return; }
+    setBusy(true); setErr('');
+    try {
+      const sameAmount = Math.abs((e.kind === 'ADJUSTMENT' ? n : Math.abs(n)) - (e.kind === 'ADJUSTMENT' ? e.amount : Math.abs(e.amount))) < 0.005;
+      if (isMove) {
+        const patch: Parameters<typeof updateWalletMovement>[1] = {};
+        if (date !== e.date.slice(0, 10)) patch.date = date;
+        if (!amountLocked && !sameAmount) patch.amount = n;
+        if (describes && text.trim() !== (e.description ?? '')) patch.description = text.trim() || null;
+        if (!describes && text.trim() !== (e.note ?? '')) patch.note = text.trim() || null;
+        if (bankable && bank !== (e.bankAccountId ?? '')) patch.bankAccountId = bank || null;
+        if (Object.keys(patch).length) onChange(await updateWalletMovement(e.movementId!, patch));
+      } else {
+        const patch: { paidDate?: string; amount?: number } = {};
+        if (date !== e.date.slice(0, 10)) patch.paidDate = date;
+        if (!amountLocked && !sameAmount) patch.amount = Math.abs(n);
+        if (Object.keys(patch).length) { await updateRentPayment(e.rentPaymentId!, patch); onChange(await getWallets()); }
+      }
+      onDone();
+    } catch (x) { setErr(describeApiError(x, 'Not saved.')); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <div className="rounded-lg p-3 space-y-2" style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)' }}>
+      <div className="grid grid-cols-2 md:grid-cols-6 gap-2 items-end">
+        <div><span className={label}>Date</span><input type="date" className={input} value={date} onChange={ev => setDate(ev.target.value)} /></div>
+        <div><span className={label}>{e.kind === 'ADJUSTMENT' ? 'Amount (+ or −)' : 'Amount'}</span>
+          <input type="number" step="0.01" className={input} value={amount} disabled={!!amountLocked} onChange={ev => setAmount(ev.target.value)} title={amountLocked ?? undefined} /></div>
+        {isMove && <div className="col-span-2"><span className={label}>{e.kind === 'OTHER_IN' ? 'From / for' : 'What for'}</span>
+          <input className={input} value={text} maxLength={describes ? 300 : 480} onChange={ev => setText(ev.target.value)} placeholder={describes ? '' : 'Optional'} /></div>}
+        {bankable && <div className="col-span-2"><span className={label}>Bank account</span>
+          <select className={input} value={bank} onChange={ev => setBank(ev.target.value)}>
+            <option value="">— Not recorded —</option>{banks.map(b => <option key={b.id} value={b.id}>{bankAccountLabel(b)}</option>)}
+          </select></div>}
+      </div>
+      {amountLocked && <p className="text-[11px] text-gray-500">{amountLocked}</p>}
+      {what === 'rent' && <p className="text-[11px] text-gray-500">This is the tenant&apos;s rent payment: changing it here changes it on their payment history too, and their back rent follows.</p>}
+      {isMove && (e.kind === 'TO_WALLET' || e.kind === 'FROM_WALLET') && <p className="text-[11px] text-gray-500">A move between wallets: the other side changes with it.</p>}
+      <div className="flex items-center gap-3">
+        <button onClick={() => void save()} disabled={busy} className="btn btn-primary text-xs">{busy ? 'Saving…' : 'Save'}</button>
+        <button onClick={onDone} disabled={busy} className="text-xs text-gray-500 hover:text-white">Cancel</button>
+        {err && <span className="text-xs text-red-400">{err}</span>}
+      </div>
+    </div>
+  );
+}
+
 /** What an entry was for: its category (and the property, for spending), changed in place. */
 function CategoryTag({ e, cats, properties, onChange }: { e: WalletEntryT; cats: Cats; properties: Property[]; onChange: (d: WalletsT) => void }) {
   const [editing, setEditing] = useState(false);
@@ -295,6 +376,8 @@ function WalletDetail({ w, view, period, all, banks, properties, cats, onChange,
   const [leases, setLeases] = useState<Lease[] | null>(null);
   const [leaseId, setLeaseId] = useState('');
   const [logging, setLogging] = useState<Lease | null>(null);
+  // The entry being changed (its row opens its fields under it).
+  const [editing, setEditing] = useState<string | null>(null);
   useEffect(() => {
     if (form.type !== 'RENT' || leases) return;
     getLeases({ status: 'ACTIVE', view: 'rent' })
@@ -407,9 +490,11 @@ function WalletDetail({ w, view, period, all, banks, properties, cats, onChange,
                 <EntryNote key={`${e.id}:${e.note ?? ''}`} e={e} onChange={onChange} /></td>
               <td className={`text-right tabular-nums ${e.amount < 0 ? 'text-red-300' : 'text-emerald-400'}`}>{e.amount < 0 ? '−' : '+'}{fmtMoney(Math.abs(e.amount))}</td>
               <td className="text-right tabular-nums text-gray-400 hidden sm:table-cell">{e.balanceAfter == null ? '' : fmtMoney(e.balanceAfter)}</td>
-              <td className="text-right">{e.movementId && <button onClick={async () => { if (confirm('Remove this entry?')) onChange(await deleteWalletMovement(e.movementId!)); }} className="text-xs text-gray-600 hover:text-red-400">✕</button>}
+              <td className="text-right whitespace-nowrap">{editableOf(e) && <button onClick={() => setEditing(editing === e.id ? null : e.id)} className={`text-xs mr-2 ${editing === e.id ? 'text-amber-400' : 'text-gray-500 hover:text-amber-400'}`} title="Change the date, amount or what it was for">Edit</button>}
+                {e.movementId && <button onClick={async () => { if (confirm('Remove this entry?')) onChange(await deleteWalletMovement(e.movementId!)); }} className="text-xs text-gray-600 hover:text-red-400" title="Remove">✕</button>}
                 {e.kind === 'CHECK_DEPOSIT' && e.rentPaymentId && <button onClick={async () => { if (confirm('Not deposited after all? The check goes back on hand.')) onChange(await undoCheckDeposit(e.rentPaymentId!)); }} className="text-xs text-gray-600 hover:text-amber-400" title="Undo the deposit">Undo</button>}</td>
             </tr>
+            {editing === e.id && <tr><td colSpan={6} className="pl-0 pb-3"><EntryEdit key={`${e.id}:${e.amount}:${e.date}`} e={e} w={w} banks={banks} onChange={onChange} onDone={() => setEditing(null)} /></td></tr>}
             </Fragment>
           ))}
           {!view.entries.length && <tr><td colSpan={6} className="pl-0 text-sm text-gray-500">{period.kind === 'running' ? `Nothing since ${fmtDate(w.startedAt, 'MMM d, yyyy')}.` : `Nothing in ${view.label}.`}</td></tr>}

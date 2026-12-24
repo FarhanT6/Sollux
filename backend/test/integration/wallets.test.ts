@@ -191,3 +191,53 @@ test('a note of what an entry was for: on a movement, edited and cleared; on ren
   assert.equal((await send('PATCH', `/wallets/rent/${theirs.id}/note`, { note: 'mine now' })).status, 404);
   assert.equal((await db.rentPayment.findUnique({ where: { id: theirs.id } }))!.notes, 'theirs');
 });
+
+test('an entry is edited after it was recorded: amount, date, bank account; a move changes both sides; a deposited check keeps its amount', { skip }, async () => {
+  const { db } = api;
+  const today = new Date().toISOString().slice(0, 10);
+  let r = await (await send('GET', '/wallets')).json() as any;
+  const w = (kind: string) => r.wallets.find((x: any) => x.kind === kind);
+  const cashId = w('CASH').id, venmoId = w('VENMO').id, checksId = w('CHECK').id;
+  // Spending typed wrong: the amount and date change, it stays money out, and the property expense follows.
+  const prop = await db.property.findFirst({ where: { userId: ids.user } });
+  r = await (await send('POST', `/wallets/${cashId}/movements`, { date: today, amount: 50, type: 'SPENT', category: 'HANDYMAN', propertyId: prop!.id, description: 'Paid Sample Handyman' })).json();
+  let spent = w('CASH').entries.find((e: any) => e.kind === 'SPENT' && e.amount === -50);
+  const before = w('CASH').balance;
+  r = await (await send('PATCH', `/wallets/movements/${spent.movementId}`, { amount: 500, date: '2026-12-02', description: 'Paid Sample Handyman — fence' })).json();
+  spent = w('CASH').entries.find((e: any) => e.movementId === spent.movementId);
+  assert.deepEqual([spent.amount, spent.date.slice(0, 10), spent.description], [-500, '2026-12-02', 'Paid Sample Handyman — fence']);
+  assert.equal(w('CASH').balance, Math.round((before - 450) * 100) / 100);
+  const exp = await db.expense.findUnique({ where: { id: (await db.walletMovement.findUnique({ where: { id: spent.movementId } }))!.expenseId! } });
+  assert.equal(Number(exp!.amount), 500);
+  // A move from cash to Venmo: both sides take the new amount and date.
+  r = await (await send('POST', `/wallets/${cashId}/movements`, { date: today, amount: 100, type: 'TO_WALLET', toWalletId: venmoId })).json();
+  const out = w('CASH').entries.find((e: any) => e.kind === 'TO_WALLET' && e.amount === -100);
+  r = await (await send('PATCH', `/wallets/movements/${out.movementId}`, { amount: 120, date: '2026-12-03' })).json();
+  const mOut = await db.walletMovement.findUnique({ where: { id: out.movementId } });
+  const mIn = await db.walletMovement.findUnique({ where: { id: mOut!.pairId! } });
+  assert.deepEqual([Number(mOut!.amount), Number(mIn!.amount), mIn!.date.toISOString().slice(0, 10)], [-120, 120, '2026-12-03']);
+  // A correction keeps the sign typed.
+  r = await (await send('POST', `/wallets/${cashId}/movements`, { date: today, amount: 20, type: 'ADJUSTMENT', description: 'Counted the drawer' })).json();
+  const adj = w('CASH').entries.find((e: any) => e.kind === 'ADJUSTMENT' && e.amount === 20);
+  await send('PATCH', `/wallets/movements/${adj.movementId}`, { amount: -15 });
+  assert.equal(Number((await db.walletMovement.findUnique({ where: { id: adj.movementId } }))!.amount), -15);
+  // A deposit into the wrong account: the account changes.
+  const savings = await db.bankAccount.create({ data: { userId: ids.user, name: 'Savings', bank: 'Chase', last4: '7788', accountType: 'SAVINGS' } as any });
+  r = await (await send('POST', `/wallets/${cashId}/movements`, { date: today, amount: 300, type: 'TO_BANK', bankAccountId: ids.bank })).json();
+  const dep = w('CASH').entries.find((e: any) => e.kind === 'TO_BANK' && e.amount === -300);
+  await send('PATCH', `/wallets/movements/${dep.movementId}`, { bankAccountId: savings.id });
+  assert.equal((await db.walletMovement.findUnique({ where: { id: dep.movementId } }))!.bankAccountId, savings.id);
+  // Another owner's bank account is not found.
+  const other = await db.user.create({ data: { clerkUserId: 'user_other_edit', email: 'other-edit@example.com', fullName: 'Sample Other' } });
+  const theirs = await db.bankAccount.create({ data: { userId: other.id, name: 'Theirs', bank: 'Chase', last4: '0001', accountType: 'CHECKING' } as any });
+  assert.equal((await send('PATCH', `/wallets/movements/${dep.movementId}`, { bankAccountId: theirs.id })).status, 404);
+  // A check recorded by hand and deposited: its amount is held on the deposit slip, so it is refused until undone.
+  r = await (await send('POST', `/wallets/${checksId}/movements`, { date: today, amount: 75, type: 'OTHER_IN', description: 'Check from Sample Customer' })).json();
+  const chk = w('CHECK').entries.find((e: any) => e.kind === 'OTHER_IN' && e.amount === 75);
+  await send('POST', '/wallets/checks/deposit', { movementIds: [chk.movementId], bankAccountId: ids.bank, date: today });
+  const res = await send('PATCH', `/wallets/movements/${chk.movementId}`, { amount: 80 });
+  assert.equal(res.status, 400);
+  assert.match(((await res.json()) as any).error, /deposited already/);
+  // Its date can still be put right.
+  assert.equal((await send('PATCH', `/wallets/movements/${chk.movementId}`, { date: '2026-12-04' })).status, 200);
+});

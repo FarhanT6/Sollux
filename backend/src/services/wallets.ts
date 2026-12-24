@@ -223,23 +223,43 @@ async function syncLinked(userId: string, id: string) {
 }
 
 /** An entry corrected: what it was for, the property, the wording, the date or amount (its direction stays). */
-export async function updateMovement(userId: string, id: string, patch: { category?: string | null; propertyId?: string | null; description?: string | null; note?: string | null; date?: Date; amount?: number }) {
+export async function updateMovement(userId: string, id: string, patch: { category?: string | null; propertyId?: string | null; description?: string | null; note?: string | null; date?: Date; amount?: number; bankAccountId?: string | null }) {
   const m = await db.walletMovement.findFirst({ where: { id, wallet: { userId } } });
   if (!m) throw Object.assign(new Error('Not found'), { status: 404 });
   if (patch.category !== undefined && !fits(m.type, patch.category)) throw Object.assign(new Error('That category is not for this kind of entry'), { status: 400 });
   if (patch.propertyId && !(await db.property.findFirst({ where: { id: patch.propertyId, userId }, select: { id: true } }))) throw Object.assign(new Error('Property not found'), { status: 404 });
+  if (patch.bankAccountId && !(await db.bankAccount.findFirst({ where: { id: patch.bankAccountId, userId }, select: { id: true } }))) throw Object.assign(new Error('Bank account not found'), { status: 404 });
+  // Out-going kinds stay out and money in stays in, whatever sign was typed; a correction keeps the sign typed.
   const sign = Number(m.amount) < 0 ? -1 : 1;
-  await db.walletMovement.update({
-    where: { id: m.id },
-    data: {
-      ...(patch.category !== undefined ? { category: patch.category } : {}),
-      ...(patch.propertyId !== undefined && m.type === 'SPENT' ? { propertyId: patch.propertyId } : {}),
-      ...(patch.description !== undefined ? { description: patch.description } : {}),
-      ...(patch.note !== undefined ? { note: patch.note?.trim() || null } : {}),
-      ...(patch.date ? { date: patch.date } : {}),
-      // A paired move between wallets keeps both sides equal: its amount is not edited here.
-      ...(patch.amount != null && !m.pairId && m.type !== 'ADJUSTMENT' ? { amount: sign * Math.abs(patch.amount) } : {}),
-    },
+  const amount = patch.amount == null ? undefined : m.type === 'ADJUSTMENT' ? patch.amount : sign * Math.abs(patch.amount);
+  if (amount !== undefined && Math.abs(amount - Number(m.amount)) > 0.004) {
+    // A check's deposit is the check's own amount, held on the bank's pending deposit slip with it.
+    if (m.source === 'check-deposit') throw Object.assign(new Error("This is a check's deposit: its amount is the check's. Undo the deposit to change it."), { status: 400 });
+    if (m.type === 'OTHER_IN' && (await db.walletMovement.findFirst({ where: { walletId: m.walletId, source: 'check-deposit', sourceRef: m.id }, select: { id: true } }))) {
+      throw Object.assign(new Error('This check is deposited already: undo its deposit, change the amount, then deposit it again.'), { status: 400 });
+    }
+  }
+  const bankable = (m.type === 'TO_BANK' || m.type === 'FROM_BANK') && m.source !== 'check-deposit';
+  await db.$transaction(async tx => {
+    await tx.walletMovement.update({
+      where: { id: m.id },
+      data: {
+        ...(patch.category !== undefined ? { category: patch.category } : {}),
+        ...(patch.propertyId !== undefined && m.type === 'SPENT' ? { propertyId: patch.propertyId } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.note !== undefined ? { note: patch.note?.trim() || null } : {}),
+        ...(patch.date ? { date: patch.date } : {}),
+        ...(patch.bankAccountId !== undefined && bankable ? { bankAccountId: patch.bankAccountId } : {}),
+        ...(amount !== undefined ? { amount } : {}),
+      },
+    });
+    // A move between wallets is two entries, one out and one in: both take the new amount and date.
+    if (m.pairId && (amount !== undefined || patch.date)) {
+      await tx.walletMovement.updateMany({
+        where: { id: m.pairId, wallet: { userId } },
+        data: { ...(amount !== undefined ? { amount: -amount } : {}), ...(patch.date ? { date: patch.date } : {}) },
+      });
+    }
   });
   await syncLinked(userId, m.id);
 }
