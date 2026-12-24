@@ -10,7 +10,11 @@
     background: #1e1e1e;
     color: #f0f0f0;
     margin: 0;
+    /* The screen as it is now, not 100vh: on an iPhone 100vh is the screen with Safari's bars hidden, so the
+       page itself was taller than what shows, could be dragged, and took the swipe from the page's own
+       scroll area (AppLayout then put it back, so it read as the page not scrolling). */
     min-height: 100vh;
+    min-height: 100dvh;
     /* Inside the iOS shell the page must never rubber-band as a whole; the
        main pane scrolls instead. Tap highlights read as glitches on a dark UI. */
     overscroll-behavior: none;
