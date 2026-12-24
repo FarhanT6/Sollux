@@ -154,8 +154,8 @@ export default function PnlStatementPage() {
   };
   const setCount = (section: string, how: PnlCountHow) => {
     if (!s) return;
-    const count = { ...s.picks.count };
-    if (how === 'actual') delete count[section]; else count[section] = how;
+    // Kept as said, Records too: property tax and insurance count by the months they cover unless told otherwise.
+    const count = { ...s.picks.count, [section]: how };
     pick({ ...s.picks, count });
   };
 
@@ -200,6 +200,7 @@ export default function PnlStatementPage() {
       case 'month': return sec.key === 'RENT' && !l.cycle ? `${monthLabel(cm)} rent roll × ${n}` : l.cycle ? `${monthLabel(cm)}’s share of a bill every ${l.cycle} months × ${n}` : `${monthLabel(cm)} × ${n}`;
       case 'average': return `average month × ${n}`;
       case 'spread': return 'spread evenly';
+      case 'covered': return l.missing ? 'estimated — nothing on file covers these months' : 'by the months it covers';
       case 'set': return `set by hand · ${fmtMoney(l.set!.amount)}${l.set!.per === 'month' ? ' a month' : ' in all'}`;
       case 'added': return `your line · ${fmtMoney(l.set!.amount)}${l.set!.per === 'month' ? ' a month' : ' in all'}`;
       case 'adjust': return 'adjustment';
@@ -469,6 +470,7 @@ export default function PnlStatementPage() {
                       <button onClick={() => setCount(sec.key, 'actual')} className={seg(sec.how === 'actual')}>Records</button>
                       <button onClick={() => setCount(sec.key, 'month')} className={seg(sec.how === 'month')}>{monthLabel(cm)} × {n}</button>
                       <button onClick={() => setCount(sec.key, 'average')} className={seg(sec.how === 'average')}>Average × {n}</button>
+                      {s.coverable.includes(sec.key) && <button onClick={() => setCount(sec.key, 'covered')} className={seg(sec.how === 'covered')} title={sec.key === 'PROPERTY_TAX' ? 'Each tax year’s tax over the months it covers (July to June in California)' : 'Each policy’s premium over the days of its term'}>Months it covers</button>}
                     </div>
                     <span className="text-xs text-gray-500 tabular-nums">{fmtMoney(sec.total)}</span>
                   </div>
@@ -494,6 +496,41 @@ export default function PnlStatementPage() {
               )}
             </div>
           </div>
+
+          {s.gaps.length > 0 && (
+            <div className="card mt-4 p-4 text-sm space-y-3" style={{ borderColor: 'rgba(245,166,35,0.35)' }}>
+              <p className="text-amber-300 font-medium">{s.gaps.length === 1 ? 'One stretch has' : `${s.gaps.length} stretches have`} nothing on file to count from</p>
+              {s.gaps.map(g => {
+                const tax = g.section === 'PROPERTY_TAX';
+                return (
+                  <div key={g.key} className="border-t border-white/5 pt-3 first:border-0 first:pt-0">
+                    <p className="text-gray-200">
+                      {tax ? `${g.label} isn’t on file` : `No policy on file: ${g.label.charAt(0).toLowerCase()}${g.label.slice(1)}`}
+                      {g.estimate != null
+                        ? <> — {tax ? g.period : 'those days'} {g.estimate ? <>are estimated at <span className="text-white">{fmtMoney(g.estimate)}</span></> : 'count nothing'} from {g.estimatedFrom}{tax ? ' (the nearest tax year)' : ''}.</>
+                        : '.'}
+                    </p>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 mt-1.5 text-xs">
+                      {tax ? (
+                        <Link to={`/portfolio/${s.property.id}?tab=Tax`} className="text-amber-400 hover:text-amber-300">Look it up or add its bill (Tax tab)</Link>
+                      ) : (
+                        <>
+                          <Link to={`/portfolio/${s.property.id}?tab=Insurance`} className="text-amber-400 hover:text-amber-300">Add the policy and its premium (Insurance tab)</Link>
+                          <Link to="/import" className="text-amber-400 hover:text-amber-300">Upload its declarations page or a bill</Link>
+                        </>
+                      )}
+                      <button onClick={() => setEditing(g.key)} className="text-amber-400 hover:text-amber-300">Enter a figure by hand</button>
+                      {g.estimate != null && g.estimate > 0 && (
+                        <button onClick={() => void pick({ ...s.picks, set: { ...s.picks.set, [g.key]: { amount: g.estimate!, per: 'total' } } })} className="text-gray-300 hover:text-white">Use the estimate</button>
+                      )}
+                      <button onClick={() => toggleLine(g.key)} className="text-gray-500 hover:text-white">{tax ? 'Leave these months out' : 'There was no insurance then — leave it out'}</button>
+                    </div>
+                  </div>
+                );
+              })}
+              <p className="text-xs text-gray-500">The statement counts the estimate until you add the record, enter a figure or leave it out. The PDF and CSV say that months nothing on file covers were estimated.</p>
+            </div>
+          )}
 
           <div className="card mt-4 overflow-x-auto">
             <table className="w-full text-sm">

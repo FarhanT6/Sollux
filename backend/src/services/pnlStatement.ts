@@ -29,6 +29,8 @@ import {
   type Basis, type PnlCharge, type PnlLine, type PnlPicks, type PnlRaw, type PnlSection, type FileSection,
 } from '../lib/pnlStatement';
 import { printable, wrap } from './rentLedger';
+import { taxCoverage, insuranceCoverage, taxYearMonths, type PolicyTermIn } from '../lib/pnlCoverage';
+import { assessmentCap, annualFromPolicy } from '../lib/propertyOutlook';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const num = (v: unknown) => (v == null ? 0 : Number(v));
@@ -316,13 +318,84 @@ export async function pnlRaw(userId: string, propertyId: string, from: string, t
     if (nonZero(line)) section(type, 'expense').lines.push(line);
   }
 
+  // ── Property tax and insurance by the months each tax year and policy covers (lib/pnlCoverage.ts) ──
+  const cover = await coverage(propertyId, months, start);
   const order = [...INCOME_ORDER, ...EXPENSE_ORDER];
+  const covered: Record<string, PnlLine[]> = {};
+  if (cover.tax) covered.PROPERTY_TAX = [...cover.tax.lines, ...(sections.get('PROPERTY_TAX')?.lines ?? []).filter(l => !/^(tax|taxpay|taxdefault):/.test(l.key))];
+  if (cover.insurance) covered.INSURANCE = [...cover.insurance.lines, ...(sections.get('INSURANCE')?.lines ?? []).filter(l => !cover.insurance!.stands.has(l.key))];
+  for (const k of Object.keys(covered)) if (!sections.has(k)) section(k, 'expense');
   const raw: PnlRaw = {
     months,
-    sections: order.map(k => sections.get(k)).filter((s): s is PnlSection => !!s && (s.lines.length > 0 || s.key === 'RENT')),
+    sections: order.map(k => sections.get(k)).filter((s): s is PnlSection => !!s && (s.lines.length > 0 || s.key === 'RENT' || !!covered[s.key])),
     units: await db.unit.count({ where: { propertyId } }),
+    covered, gaps: [...(cover.tax?.gaps ?? []), ...(cover.insurance?.gaps ?? [])],
+    // On the billed basis a year's tax and a policy's premium belong to the months they cover.
+    ...(basis === 'billed' ? { defaultCount: Object.fromEntries(Object.keys(covered).map(k => [k, 'covered' as const])) } : {}),
   };
   return { property: { id: property.id, name: property.nickname || property.address, address: [property.address, property.city, property.state].filter(Boolean).join(', ') }, raw };
+}
+
+const DAY = 86_400_000;
+const POLICY_KIND: Record<string, string> = { PROPERTY: 'Property', LIABILITY: 'Liability', FLOOD: 'Flood', EARTHQUAKE: 'Earthquake', UMBRELLA: 'Umbrella', WIND: 'Wind', OTHER: 'Other' };
+const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+const yearOn = (d: Date) => new Date(Date.UTC(d.getUTCFullYear() + 1, d.getUTCMonth(), d.getUTCDate()));
+/** A premium finance agreement's charge, as its loan's notes print it ("finance charge $97.80 over the term"). */
+const financeChargeOf = (notes: string | null | undefined) => { const m = String(notes ?? '').match(/finance charge\s*(?:of\s*)?\$\s?([\d,]+(?:\.\d{1,2})?)/i); return m ? Number(m[1].replace(/,/g, '')) : null; };
+
+/**
+ * The property's tax years and policy terms, counted by the months each covers in the months shown: null for a
+ * section with nothing to count that way (no tax year with a figure; no policy or premium finance loan with a term).
+ * Months before the property was bought are not missing.
+ */
+async function coverage(propertyId: string, months: string[], start: Date) {
+  const prop = await db.property.findUnique({ where: { id: propertyId }, select: { state: true, acquisitionDate: true } });
+  const since = prop?.acquisitionDate && prop.acquisitionDate > start ? isoDay(prop.acquisitionDate) : null;
+  const taxRows = await db.taxAssessment.findMany({ where: { propertyId }, select: { id: true, taxYear: true, annualTaxAmount: true, escrowLoanId: true } });
+  let tax: ReturnType<typeof taxCoverage> | null = null;
+  if (taxRows.some(y => num(y.annualTaxAmount) > 0)) {
+    const fiscal = taxRows.some(y => taxYearMonths(y.taxYear)?.fiscal) || (!taxRows.some(y => taxYearMonths(y.taxYear)) && prop?.state === 'CA');
+    tax = taxCoverage(taxRows.map(y => ({ id: y.id, taxYear: y.taxYear, annual: num(y.annualTaxAmount), escrowed: !!y.escrowLoanId })), months,
+      { fiscal, capPct: assessmentCap(prop?.state ?? '', false).pct, since, link: `/portfolio/${propertyId}?tab=Tax` });
+  }
+  // Policies, and premium finance agreements on the insurance accounts (a policy with no premium on file takes its loan's).
+  const accounts = (await db.utilityAccount.findMany({ where: { propertyId, isPersonal: false }, select: { id: true, category: true, providerName: true, escrowLoanId: true } }))
+    .filter(a => typeOfAccount(a.category, a.providerName) === 'INSURANCE');
+  const policies = await db.insurancePolicy.findMany({
+    where: { propertyId, isPersonal: false },
+    select: { id: true, carrier: true, policyType: true, premiumAmount: true, premiumFrequency: true, termPremium: true, effectiveDate: true, expirationDate: true, utilityAccountId: true, utilityAccount: { select: { escrowLoanId: true } } },
+  });
+  const loans = accounts.length ? await db.loan.findMany({ where: { utilityAccountId: { in: accounts.map(a => a.id) } }, select: { id: true, utilityAccountId: true, originalAmount: true, originationDate: true, notes: true } }) : [];
+  const terms: PolicyTermIn[] = [];
+  const used = new Set<string>();
+  for (const p of policies) {
+    const loan = p.utilityAccountId ? loans.find(l => l.utilityAccountId === p.utilityAccountId) : undefined;
+    const from = p.effectiveDate ?? loan?.originationDate ?? null;
+    if (!from) continue;
+    const to = p.expirationDate && p.expirationDate > from ? p.expirationDate : yearOn(from);
+    const annual = annualFromPolicy(p);
+    let premium = num(p.termPremium) > 0 ? num(p.termPremium) : annual && annual > 0 ? r2(annual * Math.round((to.getTime() - from.getTime()) / DAY) / 365) : 0;
+    if (!(premium > 0) && loan && num(loan.originalAmount) > 0) premium = num(loan.originalAmount);
+    if (!(premium > 0)) continue;
+    if (loan) used.add(loan.id);
+    terms.push({
+      key: p.id, label: p.carrier, from: isoDay(from), to: isoDay(to), premium, financeCharge: loan ? financeChargeOf(loan.notes) : null,
+      escrowed: !!p.utilityAccount?.escrowLoanId, link: `/portfolio/${propertyId}?tab=Insurance`,
+      stands: [`policy:${p.id}`, ...(p.utilityAccountId ? [`account:${p.utilityAccountId}`] : [])],
+      kind: p.policyType, kindLabel: POLICY_KIND[p.policyType] ?? String(p.policyType).toLowerCase(),
+    });
+  }
+  for (const l of loans) {
+    if (used.has(l.id) || !l.originationDate || !(num(l.originalAmount) > 0)) continue;
+    const a = accounts.find(x => x.id === l.utilityAccountId)!;
+    terms.push({
+      key: `loan-${l.id}`, label: a.providerName, from: isoDay(l.originationDate), to: isoDay(yearOn(l.originationDate)), premium: num(l.originalAmount),
+      financeCharge: financeChargeOf(l.notes), escrowed: !!a.escrowLoanId, link: `/properties/${propertyId}/utilities/${a.id}`, stands: [`account:${a.id}`],
+      kind: 'PROPERTY', kindLabel: POLICY_KIND.PROPERTY,
+    });
+  }
+  const insurance = terms.length ? { ...insuranceCoverage(terms, months, { since, link: `/portfolio/${propertyId}?tab=Insurance` }), stands: new Set(terms.flatMap(x => x.stands)) } : null;
+  return { tax, insurance };
 }
 
 /** The statement as the owner left it (or with the picks given, not saved). */
