@@ -370,8 +370,10 @@ function WalletDetail({ w, view, period, all, banks, properties, cats, onChange,
         {form.type !== 'RENT' && <>
           <div><span className={label}>Amount</span><input type="number" step="0.01" className={input} value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} /></div>
           <div><span className={label}>Date</span><input type="date" className={input} value={form.date} onChange={e => setForm({ ...form, date: e.target.value })} /></div>
-          {/* What it was for, in the owner's words: cash for the plumber, the transfer that paid a contractor. */}
-          <div className="col-span-2 md:col-span-3"><span className={label}>Note — what it was for</span><input className={input} value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} maxLength={480} placeholder={form.type === 'FROM_BANK' ? 'e.g. Cash for the plumber at Unit B' : form.type === 'TO_BANK' ? 'e.g. Rent cash from the 15th' : 'Optional'} /></div>
+          {/* One "what for" field: spending, money in and corrections have it above (the entry's description); a move to or
+              from a bank or another wallet keeps it as its note. Both showed on spending — the same question twice. */}
+          {form.type !== 'SPENT' && form.type !== 'OTHER_IN' && form.type !== 'ADJUSTMENT' &&
+            <div className="col-span-2 md:col-span-3"><span className={label}>What for <span className="text-gray-600">(optional)</span></span><input className={input} value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} maxLength={480} placeholder={form.type === 'FROM_BANK' ? 'e.g. Cash for the plumber at Unit B' : form.type === 'TO_BANK' ? 'e.g. Rent cash from the 15th' : 'e.g. Venmo balance to pay the cleaner'} /></div>}
         </>}
         <button className="btn btn-primary text-xs" onClick={() => void add()}>{form.type === 'RENT' ? 'Log rent…' : 'Record'}</button>
       </div>
