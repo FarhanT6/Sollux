@@ -3,7 +3,7 @@ import { repairStoredFile } from '../services/repairUploads';
 import { z } from 'zod';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
-import { arrearsAsOf } from '../lib/arrearsAsOf';
+import { arrearsAsOf, arrearsFromTotal, thisMonthOwed } from '../lib/arrearsAsOf';
 import { pastDueAfterPayments } from '../lib/pastDueLedger';
 import { homeToday } from '../lib/rentDueState';
 import { uploadDocument, getSignedDocumentUrl } from '../services/s3Service';
@@ -392,22 +392,24 @@ router.post('/:id/arrears-as-of', async (req, res, next) => {
   try {
     const body = z.object({
       amount: z.number().min(0),
-      through: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
-      asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      // What he owes in all today, this month included (lib/arrearsAsOf.ts arrearsFromTotal); else a figure as of a date.
+      total: z.boolean().default(false),
+      through: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
+      asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       save: z.boolean().default(false),
-    }).parse(req.body);
+    }).refine(b => b.total || (b.through && b.asOf), { message: 'Give the month the figure covers and its date.' }).parse(req.body);
     const lease = await db.lease.findFirst({
       where: { id: req.params.id, unit: { property: { userId: req.dbUserId! } } },
       include: { rentPayments: true, rentCharges: true },
     });
     if (!lease) return res.status(404).json({ error: 'Lease not found' });
-    const today = new Date().toISOString().slice(0, 10);
-    if (body.through >= today.slice(0, 7)) return res.status(400).json({ error: 'Choose a month that has ended: this month\'s rent is counted on its own, not in back rent.' });
-    const result = arrearsAsOf({
-      lease, amount: body.amount, through: body.through, asOf: body.asOf, today,
-      payments: lease.rentPayments.map(p => ({ id: p.id, amount: Number(p.amount), appliedToArrears: Number(p.appliedToArrears), periodDate: p.periodDate, paidDate: p.paidDate, status: p.status, applyTo: p.applyTo })),
-      charges: lease.rentCharges.map(c => ({ amount: Number(c.amount), periodDate: c.periodDate })),
-    });
+    const today = homeToday();
+    if (!body.total && body.through! >= today.slice(0, 7)) return res.status(400).json({ error: 'Choose a month that has ended: this month\'s rent is counted on its own, not in back rent.' });
+    const payments = lease.rentPayments.map(p => ({ id: p.id, amount: Number(p.amount), appliedToArrears: Number(p.appliedToArrears), periodDate: p.periodDate, paidDate: p.paidDate, status: p.status, applyTo: p.applyTo }));
+    const charges = lease.rentCharges.map(c => ({ amount: Number(c.amount), periodDate: c.periodDate }));
+    const result = body.total
+      ? arrearsFromTotal({ lease, amount: body.amount, today, payments, charges })
+      : { ...arrearsAsOf({ lease, amount: body.amount, through: body.through!, asOf: body.asOf!, today, payments, charges }), thisMonth: thisMonthOwed({ lease, today, payments, charges }).owed };
     if (body.save) {
       await db.lease.update({
         where: { id: lease.id },

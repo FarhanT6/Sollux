@@ -9,6 +9,7 @@
  * same as the month-end roll (workers/rentIncreaseWorker.ts).
  */
 import { monthRentDue, type LeaseRent } from './rentDue';
+import { dueDateOf } from './rentDueState';
 
 export interface AsOfPayment { id: string; amount: number; appliedToArrears: number; periodDate: Date; paidDate: Date; status: string; applyTo?: string | null }
 export interface AsOfCharge { amount: number; periodDate: Date }
@@ -52,4 +53,30 @@ export function arrearsAsOf(input: {
   }
   lines.sort((a, b) => a.date.localeCompare(b.date));
   return { balance: r2(Math.max(0, balance)), lastRolled, lines };
+}
+
+/**
+ * This month's rent still owed today, once it is due (before the due day it is owed by no one yet): what the rent row
+ * shows beside back rent. Back rent never holds it — the month-end roll moves what is left of it in.
+ */
+export function thisMonthOwed(input: { lease: LeaseRent & { rentDueDay?: number | null }; today: string; payments: AsOfPayment[]; charges: AsOfCharge[] }): { month: string; owed: number; due: boolean } {
+  const month = input.today.slice(0, 7);
+  const rent = monthRentDue(input.lease, new Date(`${month}-01T00:00:00.000Z`));
+  const charged = input.charges.filter(c => ym(c.periodDate) === month).reduce((s, c) => s + c.amount, 0);
+  const credited = input.payments.filter(p => p.applyTo !== 'HISTORY' && p.status === 'RECEIVED' && ym(p.periodDate) === month).reduce((s, p) => s + p.amount - p.appliedToArrears, 0);
+  const due = input.today >= dueDateOf(month, input.lease.rentDueDay);
+  return { month, owed: due ? Math.max(0, r2(rent + charged - credited)) : 0, due };
+}
+
+/**
+ * Back rent from what the tenant owes in all today — the figure an owner keeps ("he owes $2,300 right now", this
+ * month included): this month's rent still owed is counted on its own, so back rent is the rest. Carrying an older
+ * figure forward needs the payments since to be on record; this does not.
+ */
+export function arrearsFromTotal(input: { lease: LeaseRent & { rentDueDay?: number | null }; amount: number; today: string; payments: AsOfPayment[]; charges: AsOfCharge[] }): { balance: number; lastRolled: string; lines: AsOfLine[]; thisMonth: number } {
+  const t = thisMonthOwed(input);
+  const lines: AsOfLine[] = t.owed > 0 ? [{ kind: 'month', label: `${t.month} rent still owed — counted on its own, not in back rent`, date: input.today, amount: -t.owed }] : [];
+  const [y, m] = t.month.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 7);
+  return { balance: r2(Math.max(0, input.amount - t.owed)), lastRolled: last, lines, thisMonth: t.owed };
 }
