@@ -770,6 +770,8 @@ export interface TaxDefault {
   payPlan?: { started?: string | null; installment?: number | null; nextDue?: string | null; remaining?: number | null; balance?: number | null } | null;
   certificateNumber?: string | null; certificateHolder?: string | null; certificateRate?: number | string | null; certificateIssued?: string | null;
   redeemedOn?: string | null; notes?: string | null; sourceUrl?: string | null; lookedUpAt?: string | null;
+  /** Later unpaid years this default's redemption also pays (California adds each to the parcel's default). */
+  coversYears?: string[] | null;
   property?: { id: string; address: string; nickname?: string | null; state?: string | null; county?: string | null; type?: string };
   computed?: {
     timeline: TaxTimeline | null;

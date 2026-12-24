@@ -390,6 +390,9 @@ export default function ParcelPanel({ property, taxes, defaults, payments = [], 
                   </p>
                 )}
                 {c?.timeline?.certificateExpires && d.status !== 'REDEEMED' && <p className="text-xs text-gray-500 mt-0.5">Certificate void after {fmtDate(c.timeline.certificateExpires)} without a deed application.</p>}
+                {!!d.coversYears?.length && d.status !== 'REDEEMED' && (
+                  <p className="text-xs text-gray-400 mt-1">Its redemption also pays {d.coversYears.join(', ')} — {d.coversYears.length === 1 ? 'a later year' : 'later years'} left unpaid, each on the county's delinquent roll.</p>
+                )}
                 {d.notes && <p className="text-xs text-gray-500 mt-1">{d.notes}</p>}
               </div>
             );

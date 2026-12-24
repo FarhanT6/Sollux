@@ -39,9 +39,13 @@ export const partKey = (p: Pick<TaxPaymentPart, 'kind' | 'taxAssessmentId' | 'in
 
 /** "2026-2027", "2026-27" and "2026" are one tax year, by the first year they name. */
 export const sameTaxYear = (a: string, b: string) => { const x = a.match(/(19|20)\d{2}/)?.[0]; return x != null && x === b.match(/(19|20)\d{2}/)?.[0]; };
-/** A year that went unpaid is paid by redeeming it (or its plan), no longer by its installments. */
-export const defaultedYear = (t: Pick<TaxAssessment, 'propertyId' | 'taxYear'>, defaults: Pick<TaxDefault, 'propertyId' | 'taxYear'>[]) =>
-  defaults.some(d => d.propertyId === t.propertyId && sameTaxYear(d.taxYear, t.taxYear));
+/**
+ * A year that went unpaid is paid by redeeming it (or its plan), no longer by its installments — the year that
+ * defaulted, and the later years its redemption also pays (`coversYears`: California adds each to the default).
+ */
+export const defaultedYear = (t: Pick<TaxAssessment, 'propertyId' | 'taxYear'>, defaults: Pick<TaxDefault, 'propertyId' | 'taxYear' | 'coversYears' | 'status'>[]) =>
+  defaults.some(d => d.propertyId === t.propertyId && (sameTaxYear(d.taxYear, t.taxYear)
+    || (d.status !== 'REDEEMED' && (d.coversYears ?? []).some(y => sameTaxYear(y, t.taxYear)))));
 
 export function taxPayables(taxes: TaxAssessment[], defaults: TaxDefault[], fmt: { money: (n: number) => string; date: (d: string) => string }): Payable[] {
   const out: Payable[] = [];

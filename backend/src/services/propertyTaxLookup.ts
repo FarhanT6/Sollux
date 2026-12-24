@@ -30,6 +30,7 @@ import { connectorFor, filesUrlFor } from './connector';
 import { meteredCreate, paramsFor, PRIMARY_MODEL } from '../ai/models';
 import { withAiContext, costOf, checkBudget } from '../ai/meter';
 import { startUrlFor, siteNoteFor, cleanReport, sameStreetAddress, sameTaxYear, mergeBillYears, directPagesFor, gatherDirectPages, rangeSearchNote, type LookupReport } from '../lib/taxLookupReport';
+import { parseMptsDetails, parseMptsBill, mptsReport, fiscalLabel } from '../lib/mptsPage';
 import { homeToday } from '../lib/rentDueState';
 import { SANDIEGO_ADDRAPN, inSanDiegoCounty, streetParts, pickFields, whereFor, candidatesFrom, addressLabel, nearbyWhere, nearbyCandidates } from '../lib/sanGisParcels';
 
@@ -88,6 +89,7 @@ const TOOLS: Anthropic.Tool[] = [
               powerToSellDate: { type: 'string', description: 'When the county may sell, or a deed may be applied for, if the page states it.' },
               payPlan: { type: 'object', properties: { started: { type: 'string' }, installment: { type: 'number' }, nextDue: { type: 'string' }, remaining: { type: 'number' }, balance: { type: 'number' } } },
               certificateNumber: { type: 'string' }, certificateHolder: { type: 'string' }, certificateRate: { type: 'number' }, certificateIssued: { type: 'string' }, redeemedOn: { type: 'string' }, notes: { type: 'string' },
+              coversYears: { type: 'array', items: { type: 'string' }, description: 'Later unpaid years this default\'s redemption also pays (California adds each to the parcel\'s default).' },
             },
             required: ['taxYear'],
           },
@@ -442,6 +444,31 @@ export async function readTaxesDirect(p: Prop, say: (t: string) => void, cancell
   };
   const got = await gatherDirectPages(pages, p.apn, get, say, cancelled);
   if (got.error) { run.error = got.error; return run; }
+  // Read in code (lib/mptsPage.ts): every year the county shows — those left unpaid on its delinquent roll too — with
+  // the default and the years it covers, and each year's bill PDF. No AI; the AI reads only a page it cannot.
+  const parsed = got.years.flatMap(y => {
+    const details = parseMptsDetails(y.html);
+    return details ? [{ url: y.page.url, details, bill: y.billText ? parseMptsBill(y.billText) : null, page: y.page }] : [];
+  });
+  const coded = parsed.length === got.years.length ? mptsReport(parsed, p.apn, homeToday(), p.county ?? '') : null;
+  if (coded) {
+    say('saving each year\'s bill');
+    const getPdf = async (url: string): Promise<Buffer | null> => {
+      const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT, Accept: 'application/pdf,*/*' }, redirect: 'follow', signal: AbortSignal.timeout(45_000) }).catch(() => null);
+      if (!res?.ok) return null;
+      const buf = Buffer.from(await res.arrayBuffer().catch(() => new ArrayBuffer(0)));
+      return buf.subarray(0, 5).toString('latin1') === '%PDF-' ? buf : null;
+    };
+    const bills: { taxYear: string; pdf: Buffer }[] = [];
+    for (const y of parsed.slice(0, 8)) {
+      if (await cancelled()) break;
+      const url = y.details.billPdf ?? y.page.billPdf;
+      const pdf = url ? await getPdf(url) : null;
+      if (pdf) bills.push({ taxYear: fiscalLabel(y.details.fy), pdf });
+    }
+    console.log(`[TaxLookup] ${p.id}: read ${parsed.length} year(s) from the county's pages in code · ${bills.length} bill PDF(s)`);
+    return { ok: true, report: coded, steps: 0, costUsd: 0, bills };
+  }
   const read = got.read;
   say('reading the pages');
   const report = TOOLS.find(t => t.name === 'report')!;
@@ -451,6 +478,7 @@ Each page below is the county's own page, with its address. The Tax Details page
 2. the values on the roll: land, improvements, market value, exemptions and which, net taxable value, the base year if shown, the tax rate;
 3. every direct charge and special assessment with its amount;
 4. anything left unpaid: a defaulted year (default number, default date, amount to redeem and the date it is good through, any plan of redemption — status PLAN when a pay plan is in effect, its annual payment and balance — and the power-to-sell date if shown).
+A year whose Roll Category is a delinquent roll (DS — Delinquent Secured) is that year left unpaid: report it as its own year — its charges' total as the annual tax, what is owed now beyond them as penalties, the balance — with status DELINQUENT; the defaulted balance is reported once, on the year that defaulted, and names the later years it covers in coversYears.
 For each year say in readFrom which page it was read from (its Tax Details page, its bill) and give that page's address in pageUrl. Report only what the pages show — never estimate a figure. If no page shows this parcel, report found false and say why.
 What Sollux already has for this parcel (years paid in full there need not be reported again):
 ${onFileLines(await onFileForLookup(p.id))}`;
@@ -934,6 +962,7 @@ export async function saveReport(propertyId: string, r: LookupReport): Promise<{
       payPlanJson: d.payPlan && Object.values(d.payPlan).some(v => v != null) ? (d.payPlan as Prisma.InputJsonValue) : undefined,
       certificateNumber: d.certificateNumber, certificateHolder: d.certificateHolder, certificateRate: d.certificateRate, certificateIssued: at(d.certificateIssued),
       redeemedOn: at(d.redeemedOn), notes: d.notes, sourceUrl: r.sourceUrl, lookedUpAt: now,
+      coversYears: d.coversYears ?? undefined,
     });
     const match = knownDefaults.find(k => sameYear(k.taxYear, d.taxYear));
     if (match) await db.taxDefault.update({ where: { id: match.id }, data: data as any });
