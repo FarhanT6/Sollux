@@ -2335,7 +2335,7 @@ export const updateWallet = (id: string, data: { openingBalance?: number; starte
 /** Start fresh from a day: each wallet given counts from it with the balance it had then; what came before stays as history. */
 export const startWalletsFresh = (date: string, wallets: { walletId: string; openingBalance: number }[]) => api.post<WalletsT>('/wallets/start', { date, wallets }).then(r => r.data);
 /** Correct an entry: what it was for, the property, the wording, date or amount. */
-export const updateWalletMovement = (mid: string, data: { category?: string | null; propertyId?: string | null; description?: string | null; note?: string | null; date?: string; amount?: number }) =>
+export const updateWalletMovement = (mid: string, data: { category?: string | null; propertyId?: string | null; description?: string | null; note?: string | null; date?: string; amount?: number; bankAccountId?: string | null }) =>
   api.patch<WalletsT>(`/wallets/movements/${mid}`, data).then(r => r.data);
 export const addWalletMovement = (id: string, data: { date: string; amount: number; type: WalletMovementType; bankAccountId?: string | null; toWalletId?: string | null; description?: string | null; category?: string | null; propertyId?: string | null; note?: string | null }) =>
   api.post<WalletsT>(`/wallets/${id}/movements`, data).then(r => r.data);

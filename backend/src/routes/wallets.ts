@@ -63,12 +63,13 @@ router.post('/checks/:rentPaymentId/undeposit', async (req, res, next) => {
   try { await undoCheckDeposit(req.dbUserId!, req.params.rentPaymentId); res.json(await walletReport(req.dbUserId!)); } catch (err) { fail(res, next)(err); }
 });
 
-// PATCH /movements/:mid — what an entry was for (category, property), its wording, date or amount.
+// PATCH /movements/:mid — what an entry was for (category, property), its wording, note, date, amount or bank account.
 router.patch('/movements/:mid', async (req, res, next) => {
   try {
     const d = z.object({
       category: z.string().max(40).nullable().optional(), propertyId: z.string().nullable().optional(), description: z.string().max(300).nullable().optional(),
       note: z.string().max(500).nullable().optional(), date: day.optional(), amount: z.number().refine(n => n !== 0).optional(),
+      bankAccountId: z.string().nullable().optional(),
     }).parse(req.body);
     await updateMovement(req.dbUserId!, req.params.mid, d);
     res.json(await walletReport(req.dbUserId!));
