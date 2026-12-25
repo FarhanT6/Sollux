@@ -22,11 +22,11 @@ before(async () => {
   const p = await db.property.create({ data: { userId: me.id, address: '1200 Elm Grove Ln', city: 'Riverside', state: 'CA', zip: '92501', type: 'RESIDENTIAL_SINGLE' } });
   const a = await db.utilityAccount.create({ data: { propertyId: p.id, providerName: 'Sample Hauler', providerSlug: 'gmail-fallback', category: 'TRASH', accountNumber: '123456-654321', billingCadence: 'MONTHLY' } });
   ids.account = a.id;
-  // The December bill asked $568.01; $369.37 and $61.60 were paid; $137.04 was waived.
-  const dec = await db.statement.create({ data: { utilityAccountId: a.id, statementDate: day('2026-12-01'), dueDate: day('2026-12-20'), amountDue: 300, pastDueCarried: 268.01, sourceType: 'MANUAL', rawDataJson: { chargeBreakdown: { 'Trash service': 162.96, 'Contamination charge': 137.04 } } } });
+  // The December bill asked $512.40; $320.00 and $80.00 were paid; $112.40 was waived.
+  const dec = await db.statement.create({ data: { utilityAccountId: a.id, statementDate: day('2026-12-01'), dueDate: day('2026-12-20'), amountDue: 300, pastDueCarried: 212.40, sourceType: 'MANUAL', rawDataJson: { chargeBreakdown: { 'Trash service': 187.60, 'Contamination charge': 112.40 } } } });
   ids.dec = dec.id;
-  await db.payment.create({ data: { utilityAccountId: a.id, statementId: dec.id, amount: 369.37, paymentDate: day('2026-12-06'), paymentMethod: 'CARD', status: 'PAID' } });
-  await db.payment.create({ data: { utilityAccountId: a.id, amount: 61.6, paymentDate: day('2026-12-24'), paymentMethod: 'ACH', status: 'PAID' } });
+  await db.payment.create({ data: { utilityAccountId: a.id, statementId: dec.id, amount: 320.00, paymentDate: day('2026-12-06'), paymentMethod: 'CARD', status: 'PAID' } });
+  await db.payment.create({ data: { utilityAccountId: a.id, amount: 80, paymentDate: day('2026-12-24'), paymentMethod: 'ACH', status: 'PAID' } });
 });
 
 after(async () => {
@@ -40,19 +40,19 @@ after(async () => {
 
 test('logged: a to-do follows it, it comes off what is owed, and another owner cannot reach it', { skip }, async () => {
   const { db } = api;
-  const res = await send('POST', `/utilities/${ids.account}/credits`, { amount: 137.04, reason: 'Contamination charge', promisedOn: '2026-12-24', expectedBy: '2027-01-01', forStatementId: ids.dec, reference: 'TK-1001' });
+  const res = await send('POST', `/utilities/${ids.account}/credits`, { amount: 112.40, reason: 'Contamination charge', promisedOn: '2026-12-24', expectedBy: '2027-01-01', forStatementId: ids.dec, reference: 'TK-1001' });
   assert.equal(res.status, 201);
   const list = await res.json() as any[];
-  assert.deepEqual([list.length, list[0].status, list[0].amount], [1, 'PENDING', 137.04]);
+  assert.deepEqual([list.length, list[0].status, list[0].amount], [1, 'PENDING', 112.40]);
   ids.credit = list[0].id;
   const todo = await db.propertyTask.findFirst({ where: { sourceRef: `promised-credit:${ids.credit}` } });
   assert.equal(todo?.status, 'OPEN');
-  assert.match(todo!.title, /Check Sample Hauler's next bill shows the \$137\.04 credit for Contamination charge/);
-  // What to pay: the $137.04 left of December is the waived charge, not owed.
+  assert.match(todo!.title, /Check Sample Hauler's next bill shows the \$112\.40 credit for Contamination charge/);
+  // What to pay: the $112.40 left of December is the waived charge, not owed.
   const { getPaymentPriorities } = await import('../../src/services/paymentPriority');
   const pr = (await getPaymentPriorities(ids.user)).find((x: any) => x.accountId === ids.account)!;
   assert.equal(pr.balanceToCurrent, 0);
-  assert.ok(pr.reasons.some((r: string) => /137\.04 credit promised \(Contamination charge\)/.test(r)));
+  assert.ok(pr.reasons.some((r: string) => /112\.40 credit promised \(Contamination charge\)/.test(r)));
   // The account page carries it.
   const acct = await (await send('GET', `/utilities/${ids.account}`)).json() as any;
   assert.equal(acct.promisedCredits.length, 1);
@@ -66,16 +66,16 @@ test('logged: a to-do follows it, it comes off what is owed, and another owner c
 
 test('the January bill without it: missing, an alert, and the to-do becomes the request to make', { skip }, async () => {
   const { db } = api;
-  const jan = await db.statement.create({ data: { utilityAccountId: ids.account, statementDate: day('2027-01-01'), dueDate: day('2027-01-20'), amountDue: 162.96, pastDueCarried: 137.04, sourceType: 'MANUAL', rawDataJson: { chargeBreakdown: { 'Trash service': 162.96 } } } });
+  const jan = await db.statement.create({ data: { utilityAccountId: ids.account, statementDate: day('2027-01-01'), dueDate: day('2027-01-20'), amountDue: 187.60, pastDueCarried: 112.40, sourceType: 'MANUAL', rawDataJson: { chargeBreakdown: { 'Trash service': 187.60 } } } });
   const { checkPromisedCredits } = await import('../../src/services/promisedCredits');
   assert.deepEqual(await checkPromisedCredits(ids.account), { applied: 0, missing: 1 });
   const c = await db.promisedCredit.findUnique({ where: { id: ids.credit } });
   assert.equal(c!.status, 'MISSING');
   assert.equal(c!.checkedStatementId, jan.id);
-  assert.match(c!.checkNote!, /does not show the \$137\.04 credit: it lists no credit and carried in \$137\.04/);
+  assert.match(c!.checkNote!, /does not show the \$112\.40 credit: it lists no credit and carried in \$112\.40/);
   const todo = await db.propertyTask.findFirst({ where: { sourceRef: `promised-credit:${ids.credit}` } });
   assert.deepEqual([todo!.status, todo!.priority], ['OPEN', 'HIGH']);
-  assert.match(todo!.title, /Ask Sample Hauler to apply the \$137\.04 credit for Contamination charge — not on the Jan 2027 bill/);
+  assert.match(todo!.title, /Ask Sample Hauler to apply the \$112\.40 credit for Contamination charge — not on the Jan 2027 bill/);
   assert.match(todo!.detail!, /reference TK-1001/);
   assert.equal(await db.aIInsight.count({ where: { dedupeKey: `promised-credit-missing:${ids.credit}`, isDismissed: false } }), 1);
   // Missing, it is no longer taken off: the bill decides what is owed.
@@ -87,7 +87,7 @@ test('the January bill without it: missing, an alert, and the to-do becomes the 
   // Waiting again, the January bill as it stands does not decide it a second time.
   assert.equal((await db.promisedCredit.findUnique({ where: { id: ids.credit } }))!.status, 'PENDING');
   assert.equal((await db.promisedCredit.findUnique({ where: { id: ids.credit } }))!.expectedBy!.toISOString().slice(0, 10), '2027-01-02');
-  await db.statement.update({ where: { id: jan.id }, data: { pastDueCarried: 0, rawDataJson: { chargeBreakdown: { 'Trash service': 162.96 } } } });
+  await db.statement.update({ where: { id: jan.id }, data: { pastDueCarried: 0, rawDataJson: { chargeBreakdown: { 'Trash service': 187.60 } } } });
   assert.deepEqual(await checkPromisedCredits(ids.account), { applied: 1, missing: 0 });
   const done = await db.promisedCredit.findUnique({ where: { id: ids.credit } });
   assert.equal(done!.status, 'APPLIED');
@@ -101,7 +101,7 @@ test('a credit line on the bill; taken back and deleted by the owner', { skip },
   const { db } = api;
   let list = await (await send('POST', `/utilities/${ids.account}/credits`, { amount: 25, reason: 'Late fee', promisedOn: '2027-01-05', expectedBy: '2027-02-01' })).json() as any[];
   const fee = list.find(c => c.reason === 'Late fee');
-  await db.statement.create({ data: { utilityAccountId: ids.account, statementDate: day('2027-02-01'), dueDate: day('2027-02-20'), amountDue: 137.96, pastDueCarried: 0, sourceType: 'MANUAL', rawDataJson: { chargeBreakdown: { 'Trash service': 162.96, 'Courtesy credit': -25 } } } });
+  await db.statement.create({ data: { utilityAccountId: ids.account, statementDate: day('2027-02-01'), dueDate: day('2027-02-20'), amountDue: 162.60, pastDueCarried: 0, sourceType: 'MANUAL', rawDataJson: { chargeBreakdown: { 'Trash service': 187.60, 'Courtesy credit': -25 } } } });
   const { checkPromisedCredits } = await import('../../src/services/promisedCredits');
   await checkPromisedCredits(ids.account);
   const c = await db.promisedCredit.findUnique({ where: { id: fee.id } });

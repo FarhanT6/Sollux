@@ -42,6 +42,8 @@ export interface PropertyFile {
   tab: string | null;
   /** Uploaded on its own, so it can be deleted here. */
   uploaded: boolean;
+  /** An upload not yet read: Read it puts a policy's document on its account (services/documentFiling.ts). */
+  readable?: boolean;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

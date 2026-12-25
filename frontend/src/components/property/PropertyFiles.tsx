@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { getPropertyFiles, openPropertyFile, confirmScannedDocument, deleteDocument, type PropertyFile } from '../../api/client';
+import { getPropertyFiles, openPropertyFile, confirmScannedDocument, deleteDocument, fileDocument, type PropertyFile, type DocumentFiling } from '../../api/client';
 import { DOCUMENT_CATEGORY_LABELS, type DocumentCategory } from '../../types';
 import { fmtDate } from '../../lib/date';
 import { openFetched } from '../../lib/native';
@@ -44,6 +44,9 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
   const [uploadAs, setUploadAs] = useState<DocumentCategory>('INSURANCE');
   const [uploading, setUploading] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  // What reading an upload did: put on an account's policy, no account for it, or a bill left here.
+  const [filed, setFiled] = useState<{ text: string; accountId?: string } | null>(null);
+  const [reading, setReading] = useState<string | null>(null);
   const navigate = useNavigate();
 
   const load = () => getPropertyFiles(propertyId).then(r => { setFiles(r.files); setFailed(false); }).catch(() => setFailed(true));
@@ -75,11 +78,26 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
         reader.onerror = reject;
         reader.readAsDataURL(file);
       });
-      await confirmScannedDocument({ fileData: base64, filename: file.name, propertyId, category: uploadAs, title: file.name, pageCount: 1 });
+      const doc = await confirmScannedDocument({ fileData: base64, filename: file.name, propertyId, category: uploadAs, title: file.name, pageCount: 1 });
       await load();
+      setUploading(false);
+      // An insurance policy's document goes on its account too; anything else stays only here.
+      void read(doc.id, false);
     } catch (err: any) {
       setNote(err?.response?.status === 413 ? 'That file is too large to upload. Try a smaller PDF or compress it.' : describeApiError(err, 'Upload failed. Please try again.'));
     } finally { setUploading(false); }
+  }
+  async function read(id: string, asked: boolean) {
+    setReading(id); setFiled(null); setNote(null);
+    try {
+      const r: DocumentFiling = await fileDocument(id, asked);
+      if (r.outcome === 'policy') setFiled({ text: `Read it: ${r.note}`, accountId: r.accountId });
+      else if (r.outcome === 'no-account') setFiled({ text: `Read it: ${r.note}` });
+      else if (r.outcome === 'bill' && asked) setFiled({ text: 'Read it: it is a bill, so it stays here only. To put a bill on its account, import it from Add.' });
+      else if (asked) setFiled({ text: 'Read it: not an insurance policy, so there is nothing to put on an account. It stays here.' });
+      await load();
+    } catch (e) { if (asked) setNote(describeApiError(e, 'Could not read it.')); }
+    finally { setReading(null); }
   }
 
   const counts = useMemo(() => {
@@ -154,6 +172,12 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
       </div>
       <div className="flex gap-3 flex-shrink-0">
         <button onClick={() => void view(f)} className="text-xs text-amber-400 hover:text-amber-300">View</button>
+        {f.readable && f.kind === 'document' && (
+          <button onClick={() => void read(f.ref.split(':')[1], true)} disabled={!!reading} className="text-xs text-gray-400 hover:text-white disabled:opacity-50"
+            title="Read it: an insurance policy's document goes on its account (term, premium, limits); a bill stays here">
+            {reading === f.ref.split(':')[1] ? 'Reading…' : 'Read it'}
+          </button>
+        )}
         {f.uploaded && <button onClick={() => void remove(f)} className="text-xs text-red-500 hover:text-red-400">Delete</button>}
       </div>
     </div>
@@ -182,6 +206,13 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
         <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search: SDG&E, 2024, lease…" className="input-dark text-xs flex-1 min-w-[10rem]" />
       </div>
       {note && <p className="text-xs text-red-400 mb-3">{note}</p>}
+      {reading && !filed && <p className="text-xs text-gray-400 mb-3">Reading the document…</p>}
+      {filed && (
+        <p className="text-xs text-gray-300 mb-3">
+          {filed.text}
+          {filed.accountId && <> <Link to={`/properties/${propertyId}/utilities/${filed.accountId}`} className="text-amber-400 hover:text-amber-300">Open the account</Link></>}
+        </p>
+      )}
 
       {failed ? (
         <div className="card p-4 flex items-center justify-between gap-3 text-sm">

@@ -1447,9 +1447,11 @@ function BillCard({
   const [acctForm, setAcctForm] = useState<NewAccountPayload>({
     providerName:  ex.providerName  || '',
     providerSlug:  toSlug(ex.providerName || ''),
-    // A premium finance agreement is a loan; a policy document is insurance.
-    // Neither reads as a utility type, and "other" made the owner pick.
-    category:      (ex as any).premiumFinance ? 'LOAN' : (ex as any).insurance ? 'INSURANCE' : (UTILITY_TYPE_TO_CATEGORY[ex.utilityType] || 'OTHER'),
+    // A premium finance agreement and a policy document are both insurance: the
+    // finance company's installments pay the policy (filed as a LOAN, they were
+    // counted as debt service and the account had no policy). Neither reads as
+    // a utility type, and "other" made the owner pick.
+    category:      (ex as any).premiumFinance || (ex as any).insurance ? 'INSURANCE' : (UTILITY_TYPE_TO_CATEGORY[ex.utilityType] || 'OTHER'),
     accountNumber: ex.accountNumber || '',
   });
 
@@ -1607,13 +1609,13 @@ function BillCard({
               const sched: { date: string; amount: number }[] = (bill.extracted as any).insurance?.paymentSchedule ?? [];
               return (
                 <p className="text-xs mt-1 text-sky-300">
-                  Premium finance agreement, not a bill{pf.loanNumber ? ` · loan ${pf.loanNumber}` : ''}
+                  Premium finance agreement — how the policy's premium is paid, not a bill{pf.loanNumber ? ` · agreement ${pf.loanNumber}` : ''}
                   {pf.totalPremiums != null ? ` · ${fmt$(pf.totalPremiums)} premiums` : ''}{pf.downPayment != null ? `, ${fmt$(pf.downPayment)} down` : ''}
                   {pf.amountFinanced != null ? ` · ${fmt$(pf.amountFinanced)} financed` : ''}{pf.apr != null ? ` at ${pf.apr}% APR` : ''}
                   {sched.length ? ` · ${sched.length} × ${fmt$(sched[0]!.amount)} from ${format(new Date(sched[0]!.date + 'T12:00:00'), 'MMM d, yyyy')}` : ''}
                   {((bill.extracted as any).ledgerPayments?.length ?? 0) > 0 ? ` · ${(bill.extracted as any).ledgerPayments.length} payment${(bill.extracted as any).ledgerPayments.length === 1 ? '' : 's'} on record` : ''}
                   {(pf.fees?.length ?? 0) > 0 ? ` · ${pf.fees.length} fee line${pf.fees.length === 1 ? '' : 's'}` : ''}
-                  . Sets up the account's loan and files each payment as a bill to come, paid where the ledger says so; the lender's monthly statement replaces it when imported.
+                  . Kept on the account as its premium financing (counted as insurance, not a loan) and files each payment as a bill to come, paid where the ledger says so; the finance company's monthly statement replaces it when imported.
                 </p>
               );
             })()}
@@ -1622,12 +1624,16 @@ function BillCard({
               const sched: { date: string; amount: number }[] = ins.paymentSchedule ?? [];
               const span = ins.coverageStart && ins.coverageEnd
                 ? `${format(new Date(ins.coverageStart + 'T12:00:00'), 'MMM d, yyyy')} – ${format(new Date(ins.coverageEnd + 'T12:00:00'), 'MMM d, yyyy')}` : null;
+              const lines: { label: string; amount: number }[] = ins.premiumLines ?? [];
+              const total = ins.agencyFee != null && ins.termPremium != null ? ins.termPremium + ins.agencyFee : ins.totalCost ?? ins.termPremium;
               return (
                 <p className="text-xs mt-1 text-sky-300">
                   Policy document, not a bill{ins.insuranceType ? ` · ${String(ins.insuranceType).toLowerCase()} insurance` : ''}{ins.policyNumber ? ` · policy ${ins.policyNumber}` : ''}
-                  {span ? ` · term ${span}` : ''}{ins.termPremium != null ? ` · ${fmt$(ins.termPremium)} premium` : ''}
+                  {span ? ` · term ${span}` : ''}{total != null ? ` · ${fmt$(total)} for the term` : ''}
+                  {lines.length > 1 ? ` (${lines.map(l => `${l.label} ${fmt$(l.amount)}`).join(', ')})` : ''}
+                  {(ins.coverageLimits?.length ?? 0) > 0 ? ` · ${ins.coverageLimits.length} limit${ins.coverageLimits.length === 1 ? '' : 's'}` : ''}
                   {sched.length ? ` · ${sched.length} scheduled payment${sched.length === 1 ? '' : 's'} (${fmt$(sched[0]!.amount)} on ${format(new Date(sched[0]!.date + 'T12:00:00'), 'MMM d')}${sched.length > 1 ? ` … ${format(new Date(sched[sched.length - 1]!.date + 'T12:00:00'), 'MMM d, yyyy')}` : ''})` : ''}
-                  {ins.autoPay ? ' · auto-pay' : ''}. Updates the policy and files each installment as a bill to come; the carrier's real bill replaces it when imported.
+                  {ins.autoPay ? ' · auto-pay' : ''}. Updates the policy — its term, premium part by part, limits — keeps the document with it on the property's Documents tab, and {sched.length ? 'files each installment as a bill to come' : "files the term's premium as one bill for the term"}; the carrier's real bill replaces it when imported.
                 </p>
               );
             })()}

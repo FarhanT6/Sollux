@@ -829,7 +829,17 @@ export interface PropertyFile {
   group: string | null;
   tab: string | null;
   uploaded: boolean;
+  /** An upload not read yet: Read it puts a policy's document on its account. */
+  readable?: boolean;
 }
+/** What reading an uploaded document did (backend services/documentFiling.ts). */
+export type DocumentFiling =
+  | { outcome: 'policy'; accountId: string; provider: string; policyId: string | null; note: string }
+  | { outcome: 'no-account'; note: string }
+  | { outcome: 'bill' | 'other' | 'skipped'; note: string | null };
+/** Read an uploaded document; an insurance policy's goes on its account. */
+export const fileDocument = (id: string, force = false) =>
+  api.post<DocumentFiling>(`/scanned-documents/${id}/file`, { force }).then(r => r.data);
 /** Every file of a property: its documents, tax bills, bills' PDFs, notices, leases, receipts, repair photos, policies, legal papers. */
 export const getPropertyFiles = (propertyId: string) =>
   api.get<{ files: PropertyFile[]; counts: Record<string, number> }>(`/properties/${propertyId}/files`).then(r => r.data);

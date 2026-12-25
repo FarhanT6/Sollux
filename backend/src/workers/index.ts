@@ -286,6 +286,18 @@ setTimeout(() => void (async () => {
   console.log(`[Notices] v2: ${r.converted} more notice(s) filed as bills put back, ${reopened} reopened, ${feesSet} bill(s) given fees from a notice`);
 })().catch(err => console.warn('[Notices] v2 failed:', err instanceof Error ? err.message : err)), 8 * 60_000);
 
+// Once: accounts Add made LOAN accounts for a premium finance agreement are the insurance they pay for
+// (services/premiumFinanceAccounts.ts) — their bills count as insurance, not debt service.
+setTimeout(() => void (async () => {
+  const { db } = await import('../config/db');
+  const KEY = 'premium-finance-insurance:v1';
+  if (await db.appSetting.findUnique({ where: { key: KEY } }).catch(() => null)) return;
+  const r = await (await import('../services/premiumFinanceAccounts')).premiumFinanceAsInsurance();
+  const value = JSON.stringify({ ...r, at: new Date().toISOString() });
+  await db.appSetting.upsert({ where: { key: KEY }, create: { key: KEY, value }, update: { value } });
+  console.log(`[PremiumFinance] ${r.moved} account(s) moved from loans to insurance, ${r.policies} policy record(s) made`);
+})().catch(err => console.warn('[PremiumFinance] v1 failed:', err instanceof Error ? err.message : err)), 9 * 60_000);
+
 // Every night (2–6 am Pacific, once a day by the last run kept in app_settings, so a deploy
 // neither repeats it nor skips it): each active account's recent bills checked against their PDFs
 // with the free readers and their own arithmetic (services/accountRecheck.ts).

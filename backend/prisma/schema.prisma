@@ -1723,7 +1723,16 @@ model InsurancePolicy {
   mortgageePayee        String?
   effectiveDate    DateTime?
   expirationDate   DateTime?
+  /// The policy's own document (declarations, a broker's signed proposal): a storage key, opened by a signed link.
   documentUrl      String?
+  /// What the term costs, part by part as printed ([{ label, amount }]): the base premium, each tax and fee, the agency fee.
+  premiumLinesJson Json?
+  /// A broker's or agency's own fee on top of the company's premium and fees; termPremium includes it.
+  agencyFee        Decimal?         @db.Decimal(10, 2)
+  /// Every limit the coverage section prints ([{ label, amount, note }]), beyond the named limit columns.
+  coverageJson     Json?
+  /// The billing account whose documents gave it, kept after a renewal unlinks it (its history on that account).
+  accountRef       String?
   notes            String?
   isPersonal       Boolean          @default(false)
   isActive         Boolean          @default(true)

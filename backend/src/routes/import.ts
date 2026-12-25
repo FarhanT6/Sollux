@@ -5,7 +5,7 @@
 import { Router, Request, Response } from 'express';
 import { propertyLimitReached } from '../services/planLimits';
 import { findExistingBill } from '../services/billMatch';
-import { applyPolicyDocument, settleInFull } from '../services/pdfImportService';
+import { applyPolicyDocument, settleInFull, PREMIUM_FINANCE_COMPANIES } from '../services/pdfImportService';
 import { parseBill, applyPastDueNotice, recordConfirmedPayment, normalizeAcct, ExtractedBillData, MatchResult } from '../services/pdfImportService';
 import { encrypt, decrypt } from '../crypto/encrypt';
 import { uploadDocument, buildStatementKey } from '../services/s3Service';
@@ -18,6 +18,12 @@ import { isEmailPrintout } from '../services/emailPrintouts';
 import { classifyUpload } from '../services/uploadKind';
 import { compareWithOwner, ownerEntered, sameBillByDue, thinnerThan } from '../services/statementConflict';
 import { saveStatement, buildRawData } from '../services/saveStatement';
+
+/** A new account's category; a premium finance company's is insurance — the policy it pays — never a loan (an older Add sent LOAN). */
+function newAccountCategory(na: { category?: string | null; providerName: string }): string {
+  if (na.category === 'LOAN' && PREMIUM_FINANCE_COMPANIES.test(na.providerName)) return 'INSURANCE';
+  return na.category || 'OTHER';
+}
 
 const router = Router();
 
@@ -273,7 +279,7 @@ router.post('/confirm', async (req: Request, res: Response) => {
                   propertyId:    existingProp.id,
                   providerName:  na.providerName,
                   providerSlug:  na.providerSlug,
-                  category:      (na.category as any) || 'OTHER',
+                  category:      newAccountCategory(na) as any,
                   accountNumber: na.accountNumber ? na.accountNumber.slice(-4) : null,
                   ...(personal ? { isPersonal: true, memberId: personal.memberId } : {}),
                 },
@@ -344,7 +350,7 @@ router.post('/confirm', async (req: Request, res: Response) => {
                   propertyId,
                   providerName: na.providerName,
                   providerSlug: na.providerSlug,
-                  category:     (na.category as any) || 'OTHER',
+                  category:     newAccountCategory(na) as any,
                   accountNumber: na.accountNumber ? na.accountNumber.slice(-4) : null,
                   ...(personal ? { isPersonal: true, memberId: personal.memberId } : {}),
                 },

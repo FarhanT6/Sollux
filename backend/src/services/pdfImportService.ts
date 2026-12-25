@@ -6,6 +6,7 @@
  * account number (primary) or service address + provider name (fallback).
  */
 import fs from 'fs';
+import { premiumBreakdownFromText, coverageLimitsFromText, deductibleFromText, termCost } from '../lib/policyPremium';
 import { websiteFromText } from '../lib/providerDirectory';
 import path from 'path';
 import Anthropic from '@anthropic-ai/sdk';
@@ -129,6 +130,17 @@ export interface ExtractedBillData {
     billedToDate?: number | null;
     paidToDate?: number | null;
     currentlyDue?: number | null;
+    /** The term's cost as printed, part by part: the base premium, each tax
+     *  and fee the carrier adds (surplus lines tax, stamping fee, policy fee),
+     *  and a broker's or agency's own fee last (lib/policyPremium.ts). */
+    premiumLines?: { label: string; amount: number }[] | null;
+    /** The broker's or agency's fee on top of the company's premium and fees
+     *  ("Agency Fee $50.00" in a broker fee agreement); termPremium is then
+     *  the company's total and totalCost the two together. */
+    agencyFee?: number | null;
+    /** Each limit the coverage section prints, and the deductible. */
+    coverageLimits?: { label: string; amount: number; note?: string | null }[] | null;
+    deductible?: number | null;
   } | null;
   /** A premium finance agreement: a lender (Capital Premium Financing,
    *  IPFS, First Insurance Funding) pays the carrier the term premium and is
@@ -320,7 +332,7 @@ Schema (use null for any field not present in the document):
   "ratePlan": "string or null — rate schedule, plan name, or tier",
   "isPaid": boolean — true ONLY if balance is $0.00 or document shows 'Paid in Full' / paid stamp. A bill-detail layout with columns Billed / Payments and adjustments / Due where Due and TOTAL DUE are $0.00 is paid: report currentCharges and amountDue as the Billed figure and isPaid true,
   "utilityType": "electric | gas | water | sewer | trash | solar | internet | phone | other",
-  "insurance": object or null — for ANY insurance document, whatever the carrier or kind of cover (auto, homeowners, renters, health, dental, vision, life, umbrella, flood, business) and whatever the document is (billing statement, renewal offer, declarations page, welcome letter, ID card, payment schedule): {"policyNumber": "string", "insuranceType": "PROPERTY | AUTO | RENTERS | LIABILITY | FLOOD | UMBRELLA | HEALTH | DENTAL | VISION | LIFE | BUSINESS | OTHER", "carrier": "underwriter when it differs from the brand, else null", "coverageStart": "YYYY-MM-DD", "coverageEnd": "YYYY-MM-DD", "termPremium": n, "installment": n, "serviceCharge": n, "installmentsRemaining": n, "renewedOn": "YYYY-MM-DD", "autoPay": boolean, "totalCost": n, "payInFull": n, "paymentSchedule": [{"date": "YYYY-MM-DD", "amount": n}], "scheduleDates": "invoice | due", "fees": [{"date": "YYYY-MM-DD", "amount": n, "label": "Late Fee"}], "insuredItems": ["2022 Land Rover Discovery Sport", ...]}. A table of payments already made ("Payments Made", "Payment History", "Payments Received": the date each was paid and the amount paid) is NOT a schedule: its rows go into ledgerPayments, and paymentSchedule stays null unless the same page also lists the installments themselves. In a schedule table, only the installments (Downpayment, "Installment 3 of 9", scheduled payments) go into paymentSchedule; a fee row printed among them (Late Fee, Reinstatement Fee, NSF Fee, Cancellation Fee) goes into fees with its own date and label, never into paymentSchedule. scheduleDates is 'invoice' when the schedule's date column is the date each installment is billed ("Invoice Date", "Bill Date"; AmTrust's Policy Installments tab), 'due' when it is the due or draft date. payInFull is the amount printed to pay the whole term at once ("To pay premium in full: $4,479.72", "Pay in full amount", "Full pay"); when it is printed, termPremium is that same whole-term figure, NOT the "Premium" line of a Billing Summary that only totals the first installment. insuranceType from what is covered (vehicles/VINs → AUTO; a dwelling → PROPERTY; medical/dental/vision plan → HEALTH/DENTAL/VISION). coverageStart/End are the "Policy Period" / "Coverage period" dates. termPremium is the premium for the whole term excluding billing fees ("Your 6-month policy premium excluding billing fees is $2,752.28"; on a billing statement the "Renewal" line or Full Balance). installment is one regular payment; serviceCharge the per-payment installment/billing fee ("We included an installment fee of $4.00 in each payment"); totalCost the term total including fees ("$2,776.28 Total Cost"). paymentSchedule is EVERY dated payment line the document prints ("Automatic Payments Schedule", "Payment schedule", "Your Installment Schedule", "Billing Schedule"), in order, including ones already past, each date with the amount on its own row. autoPay true when payments are drafted automatically. On a billing statement's policy table ("Policy / Coverage period / Balance / Installment") the policy number is the alphanumeric code on that row. A different policy number with a later coverage start than earlier documents is a renewal onto a new policy,
+  "insurance": object or null — for ANY insurance document, whatever the carrier or kind of cover (auto, homeowners, renters, health, dental, vision, life, umbrella, flood, business) and whatever the document is (billing statement, renewal offer, declarations page, welcome letter, ID card, payment schedule): {"policyNumber": "string", "insuranceType": "PROPERTY | AUTO | RENTERS | LIABILITY | FLOOD | UMBRELLA | HEALTH | DENTAL | VISION | LIFE | BUSINESS | OTHER", "carrier": "underwriter when it differs from the brand, else null", "coverageStart": "YYYY-MM-DD", "coverageEnd": "YYYY-MM-DD", "termPremium": n, "installment": n, "serviceCharge": n, "installmentsRemaining": n, "renewedOn": "YYYY-MM-DD", "autoPay": boolean, "totalCost": n, "payInFull": n, "paymentSchedule": [{"date": "YYYY-MM-DD", "amount": n}], "scheduleDates": "invoice | due", "fees": [{"date": "YYYY-MM-DD", "amount": n, "label": "Late Fee"}], "insuredItems": ["2022 Land Rover Discovery Sport", ...], "premiumLines": [{"label": "Premium", "amount": n}, {"label": "Surplus Lines Tax", "amount": n}], "agencyFee": n, "coverageLimits": [{"label": "Each Occurrence", "amount": n}], "deductible": n}. premiumLines is each part of what the term costs as the document prints it — the base premium, each tax (surplus lines tax), each fee (stamping fee, policy fee, inspection fee, TRIA) and a broker's or agency's fee — each with its own label and amount, so they add up to the total printed; agencyFee is the broker's or agency's own fee on top of the company's premium and fees ('Agency Fee', 'Broker Fee', the service fee of a broker fee agreement); then termPremium is the company's premium including its taxes and fees ('Premium including Taxes and Fees', 'Company Premium and Fees') and totalCost that plus the agency fee ('Total Amount'). coverageLimits is each limit the coverage section prints (Each Occurrence, General Aggregate, Dwelling, Personal Property, Loss of Use, Medical Expense…) with its amount; deductible the deductible in dollars. A broker's proposal or quote for a term that the insured signed (with an agency fee agreement or a signed disclosure), or the carrier's quote for a renewal, describes the policy for that term: a policy_document, never an estimate; its effective date is coverageStart and its term ('Policy Term: 12' months) gives coverageEnd. A table of payments already made ("Payments Made", "Payment History", "Payments Received": the date each was paid and the amount paid) is NOT a schedule: its rows go into ledgerPayments, and paymentSchedule stays null unless the same page also lists the installments themselves. In a schedule table, only the installments (Downpayment, "Installment 3 of 9", scheduled payments) go into paymentSchedule; a fee row printed among them (Late Fee, Reinstatement Fee, NSF Fee, Cancellation Fee) goes into fees with its own date and label, never into paymentSchedule. scheduleDates is 'invoice' when the schedule's date column is the date each installment is billed ("Invoice Date", "Bill Date"; AmTrust's Policy Installments tab), 'due' when it is the due or draft date. payInFull is the amount printed to pay the whole term at once ("To pay premium in full: $4,479.72", "Pay in full amount", "Full pay"); when it is printed, termPremium is that same whole-term figure, NOT the "Premium" line of a Billing Summary that only totals the first installment. insuranceType from what is covered (vehicles/VINs → AUTO; a dwelling → PROPERTY; medical/dental/vision plan → HEALTH/DENTAL/VISION). coverageStart/End are the "Policy Period" / "Coverage period" dates. termPremium is the premium for the whole term excluding billing fees ("Your 6-month policy premium excluding billing fees is $2,752.28"; on a billing statement the "Renewal" line or Full Balance). installment is one regular payment; serviceCharge the per-payment installment/billing fee ("We included an installment fee of $4.00 in each payment"); totalCost the term total including fees ("$2,776.28 Total Cost"). paymentSchedule is EVERY dated payment line the document prints ("Automatic Payments Schedule", "Payment schedule", "Your Installment Schedule", "Billing Schedule"), in order, including ones already past, each date with the amount on its own row. autoPay true when payments are drafted automatically. On a billing statement's policy table ("Policy / Coverage period / Balance / Installment") the policy number is the alphanumeric code on that row. A different policy number with a later coverage start than earlier documents is a renewal onto a new policy,
   "premiumFinance": object or null — ONLY for a premium finance agreement or its notices (a lender such as Capital Premium Financing, IPFS or First Insurance Funding pays the carrier and is repaid monthly with interest; the document has a "Loan Summary" with Amount Financed, Finance Charge, Annual % Rate): {"lender": "Capital Premium Financing", "loanNumber": "string", "totalPremiums": n, "amountFinanced": n, "downPayment": n, "financeCharge": n, "payment": n, "apr": n, "numberOfPayments": n, "effectiveDate": "YYYY-MM-DD", "firstDueDate": "YYYY-MM-DD", "loanBalance": n}. Put the loan number in accountNumber and the lender in providerName. The lender is the premium finance company on the letterhead (e.g. Capital Premium Financing), not a bank the agreement names as its funding source (e.g. \"Ameris Bank (Lender)\"). Leave serviceAddress null — the address on these is the borrower's mailing address, not the insured property. The signed agreement itself ("Premium Finance Agreement and Disclosure Statement") usually has no loan number yet — only a "Quote" number (e.g. 7925660.1); a quote number is NOT the loan number: leave loanNumber and accountNumber null, and put the insurer from the Schedule of Policies in insurance.carrier. A "Notice of Acceptance" or the agreement itself bills nothing: documentKind 'policy_document', the notice date in statementDate, amountDue and dueDate null. A screenshot of the lender's portal ("Payment Schedule & History" / "Payment History" table with Date, Pmt #, Description, Total, Principal, Interest, Late Charge columns) is the same thing read off a ledger: documentKind 'policy_document'; loanNumber from "Account #"; lender from the page header (Capital Premium Financing); EVERY "Scheduled Payment Due" row into insurance.paymentSchedule as {"date", "amount", "principal", "interest"}; every payment received ("Insured: Installment eCheck", "Installment Credit Card") into ledgerPayments as {"date", "amount", "description"}; every fee row (Late Fee, Convenience Fee, Cancel Fee, NSF Fee) into premiumFinance.fees as {"date", "amount", "label"}, a waived or reversed fee ("($50.00)") as a negative amount; leave amountFinanced, apr and numberOfPayments null when the page does not print them (they are derived from the columns); statementDate is the page's own date if shown, else null,
   "providerWebsite": string or null — the provider's website or online-account address exactly as printed ("nationwide.com/bill-pay", "www.dignitymemorial.com"); null when none is printed,
   "ledgerPayments": array or null — ONLY for a dated "Last Payment" line (see paymentsReceived) or a document that lists payments received one by one on their own dates (an HOA ledger, a premium finance portal's payment history, an insurer portal's "Payments Made" tab): [{"date": "YYYY-MM-DD", "amount": n, "description": "as printed"}]. A single "payments received" figure on an ordinary bill goes in paymentsReceived instead,
@@ -2718,6 +2730,139 @@ export async function syncInsurancePolicyFromBill(utilityAccountId: string, ex: 
   });
 }
 
+/** A premium finance agreement's own number, which is never a policy's: the loan's last 4 or "#7654321" in its notes. */
+function financeNumber(loan: { accountLast4: string | null; notes: string | null } | null): { last4: string | null; whole: string | null } {
+  if (!loan) return { last4: null, whole: null };
+  const whole = loan.notes?.match(/agreement\s*#\s*([A-Z0-9-]+)/i)?.[1]?.replace(/[^0-9A-Z]/gi, '') ?? null;
+  return { last4: loan.accountLast4 ?? whole?.slice(-4) ?? null, whole };
+}
+const sameFinanceNumber = (policyNumber: string | null | undefined, f: { last4: string | null; whole: string | null }) => {
+  const n = (policyNumber ?? '').replace(/[^0-9A-Z]/gi, '');
+  return !!n && (n === f.whole || (!!f.last4 && /^\d+$/.test(n) && n.endsWith(f.last4) && n.length <= 10));
+};
+
+/**
+ * The policy a premium finance agreement pays for, filled from the agreement:
+ * the term it was made for, the premium financed and the down payment — and a
+ * policy number that is the agreement's own taken off. An insurance account set
+ * up from the finance company's papers took the agreement's number as the
+ * policy's and showed "Coverage — – —, $0.00 / annual".
+ */
+export async function fillPolicyFromFinance(utilityAccountId: string): Promise<void> {
+  const [loan, policy] = await Promise.all([
+    db.loan.findUnique({ where: { utilityAccountId }, select: { loanType: true, accountLast4: true, notes: true, originationDate: true, maturityDate: true, originalAmount: true, downPayment: true, monthlyPayment: true } }),
+    db.insurancePolicy.findUnique({ where: { utilityAccountId }, select: { id: true, policyNumber: true, effectiveDate: true, expirationDate: true, termPremium: true, downPayment: true, premiumAmount: true } }),
+  ]);
+  if (!loan || loan.loanType !== 'INSTALLMENT_PLAN' || !policy) return;
+  const data: Prisma.InsurancePolicyUpdateInput = {};
+  if (sameFinanceNumber(policy.policyNumber, financeNumber(loan))) data.policyNumber = null;
+  // Only a policy with no term of its own takes the agreement's: a term read
+  // off the policy's documents is the better record.
+  if (!policy.effectiveDate && loan.originationDate) {
+    data.effectiveDate = loan.originationDate;
+    data.expirationDate = new Date(Date.UTC(loan.originationDate.getUTCFullYear() + 1, loan.originationDate.getUTCMonth(), loan.originationDate.getUTCDate()));
+    if (policy.termPremium == null && loan.originalAmount != null) data.termPremium = loan.originalAmount;
+    if (policy.downPayment == null && loan.downPayment != null) data.downPayment = loan.downPayment;
+    data.notes = 'Term and premium from the premium finance agreement that pays it';
+  }
+  if (Object.keys(data).length) await db.insurancePolicy.update({ where: { id: policy.id }, data });
+}
+
+/**
+ * A policy document (declarations, a renewal offer, a broker's signed
+ * proposal) onto the policy it describes — its number, term, carrier, the
+ * premium part by part with the agency's fee, every limit, the deductible and
+ * the document itself, so the property's Documents tab lists it with the
+ * policy. A document for an earlier term than the account's current policy is
+ * kept as that account's history; one for a later term is the renewal, and
+ * the current one becomes history. Returns the policy's id.
+ */
+export async function syncPolicyFromDocument(utilityAccountId: string, ex: ExtractedBillData, docKey: string | null): Promise<string | null> {
+  const ins = ex.insurance;
+  if (!ins) return null;
+  const account = await db.utilityAccount.findUnique({
+    where: { id: utilityAccountId },
+    select: { id: true, propertyId: true, providerName: true, category: true, insurancePolicy: { select: { id: true, policyNumber: true, effectiveDate: true, premiumAmount: true } } },
+  });
+  if (!account || account.category !== 'INSURANCE') return null;
+  const loan = await db.loan.findUnique({ where: { utilityAccountId }, select: { loanType: true, accountLast4: true, notes: true, originationDate: true } });
+  const fin = loan?.loanType === 'INSTALLMENT_PLAN' ? financeNumber(loan) : { last4: null, whole: null };
+  const norm = (v: string | null | undefined) => (v ?? '').replace(/[^0-9]/g, '');
+  const policyNumber = ins.policyNumber && !sameFinanceNumber(ins.policyNumber, fin) ? ins.policyNumber : null;
+  const start = ins.coverageStart ? new Date(ins.coverageStart) : null;
+  const end = ins.coverageEnd ? new Date(ins.coverageEnd) : null;
+  const cost = termCost(ins);
+  const limits = (ins.coverageLimits ?? []).filter(l => l.amount > 0);
+  const occurrence = limits.find(l => /occurrence|liability/i.test(l.label))?.amount ?? null;
+  const dwelling = limits.find(l => /dwelling|building/i.test(l.label))?.amount ?? null;
+  const perInstallment = ins.installment != null ? ins.installment + (ins.serviceCharge ?? 0) : null;
+  const figures = {
+    ...(policyNumber ? { policyNumber } : {}),
+    ...(start ? { effectiveDate: start } : {}),
+    ...(end ? { expirationDate: end } : {}),
+    ...(cost != null ? { termPremium: cost } : {}),
+    ...(ins.agencyFee != null ? { agencyFee: ins.agencyFee } : {}),
+    ...(ins.premiumLines?.length ? { premiumLinesJson: ins.premiumLines as Prisma.InputJsonValue } : {}),
+    ...(limits.length ? { coverageJson: limits as Prisma.InputJsonValue } : {}),
+    ...(occurrence ? { liabilityLimit: occurrence } : {}),
+    ...(dwelling ? { dwellingLimit: dwelling } : {}),
+    ...(ins.deductible != null ? { deductible: ins.deductible } : {}),
+    ...(ins.insuranceType ? { policyType: ins.insuranceType as any } : {}),
+    ...(ins.carrier ? { carrier: ins.carrier } : {}),
+    ...(docKey ? { documentUrl: docKey } : {}),
+    ...(perInstallment != null ? { premiumAmount: perInstallment, premiumFrequency: cadenceOf(ins, start, end) } : {}),
+    accountRef: account.id,
+  };
+  const current = account.insurancePolicy;
+  const sameTerm = (eff: Date | null) => !!(start && eff && Math.abs(eff.getTime() - start.getTime()) < 45 * 86400000);
+  const sameNumber = (n: string | null) => !!(policyNumber && n && norm(n).length >= 4 && norm(n) === norm(policyNumber));
+  // A premium-finance agreement made for a later term means this one is past.
+  const financedLater = !!(start && loan?.loanType === 'INSTALLMENT_PLAN' && loan.originationDate && loan.originationDate.getTime() > start.getTime() + 45 * 86400000);
+  const placeholder = current && !current.effectiveDate;
+  const paidOnce = (premium: unknown) => perInstallment == null && cost != null && Number(premium ?? 0) === 0 ? { premiumAmount: cost, premiumFrequency: 'ANNUAL' as const } : {};
+
+  // The account's own policy: the same term, or one with no term yet (unless a later financed term is what it stands for).
+  if (current && (sameTerm(current.effectiveDate) || (!current.effectiveDate && sameNumber(current.policyNumber)) || (placeholder && !financedLater))) {
+    await db.insurancePolicy.update({ where: { id: current.id }, data: { ...figures, ...paidOnce(current.premiumAmount), isActive: true } });
+    return current.id;
+  }
+  // Read before: this account's history, or a policy kept unlinked.
+  const unlinked = await db.insurancePolicy.findMany({ where: { propertyId: account.propertyId, utilityAccountId: null }, select: { id: true, policyNumber: true, effectiveDate: true, accountRef: true, premiumAmount: true } });
+  const twin = unlinked.find(p => sameTerm(p.effectiveDate) && (p.accountRef === account.id || sameNumber(p.policyNumber) || !p.accountRef)) ?? null;
+  const later = !current || financedLater ? false : !current.effectiveDate || (start != null && start.getTime() > current.effectiveDate.getTime() + 45 * 86400000);
+  const earlier = !!current && !later;
+  if (earlier) {
+    // An earlier term: kept as this account's history.
+    if (twin) { await db.insurancePolicy.update({ where: { id: twin.id }, data: { ...figures, ...paidOnce(twin.premiumAmount), isActive: false } }); return twin.id; }
+    const made = await db.insurancePolicy.create({
+      data: {
+        propertyId: account.propertyId, carrier: ins.carrier ?? account.providerName, policyType: (ins.insuranceType as any) ?? 'PROPERTY',
+        premiumAmount: perInstallment ?? cost ?? 0, premiumFrequency: perInstallment != null ? cadenceOf(ins, start, end) : 'ANNUAL',
+        ...figures, isActive: false, notes: `From the ${ex.statementDate ?? ''} policy document`,
+      },
+      select: { id: true },
+    });
+    return made.id;
+  }
+  if (current) {
+    // A later term: the renewal. The current one becomes history.
+    await db.insurancePolicy.update({ where: { id: current.id }, data: { isActive: false, utilityAccountId: null, accountRef: account.id, notes: `Renewed${policyNumber ? ` onto ${policyNumber}` : ''} (from the policy document)` } });
+  }
+  if (twin) {
+    await db.insurancePolicy.update({ where: { id: twin.id }, data: { ...figures, ...paidOnce(twin.premiumAmount), utilityAccountId: account.id, isActive: true } });
+    return twin.id;
+  }
+  const made = await db.insurancePolicy.create({
+    data: {
+      propertyId: account.propertyId, utilityAccountId: account.id, carrier: ins.carrier ?? account.providerName, policyType: (ins.insuranceType as any) ?? 'PROPERTY',
+      premiumAmount: perInstallment ?? cost ?? 0, premiumFrequency: perInstallment != null ? cadenceOf(ins, start, end) : 'ANNUAL',
+      ...figures, isActive: true, notes: `From the ${ex.statementDate ?? ''} policy document`,
+    },
+    select: { id: true },
+  });
+  return made.id;
+}
+
 /**
  * Read a multi-loan "Account Snapshot" from the statement text when the
  * model did not. The table has one column per loan ("Group AA  Group BB")
@@ -3233,6 +3378,43 @@ export function applyInsuranceFromText(ex: ExtractedBillData, text: string): voi
 }
 
 /**
+ * A policy's premium part by part, its agency fee, limits and deductible, from
+ * the page-ordered text (lib/policyPremium.ts), checked against the totals it
+ * prints. What the text gives where its parts add up stands over the model's
+ * reading; the model's stands where the text gives nothing.
+ */
+export function applyPremiumBreakdownFromText(ex: ExtractedBillData, text: string): void {
+  if (!ex.insurance && ex.documentKind !== 'policy_document') return;
+  if (!/premium/i.test(text)) return;
+  const ins: NonNullable<ExtractedBillData['insurance']> = {
+    policyNumber: null, coverageStart: null, coverageEnd: null, termPremium: null, installment: null,
+    serviceCharge: null, installmentsRemaining: null, renewedOn: null,
+    ...(ex.insurance ?? {}),
+  };
+  const b = premiumBreakdownFromText(text);
+  if (b && b.lines.length >= 2) {
+    ins.premiumLines = b.lines;
+    if (b.companyTotal != null) ins.termPremium = b.companyTotal;
+    if (b.agencyFee != null) { ins.agencyFee = b.agencyFee; ins.totalCost = b.total; }
+  } else if (b?.companyTotal != null && ins.termPremium == null) ins.termPremium = b.companyTotal;
+  if (!ins.coverageLimits?.length) { const limits = coverageLimitsFromText(text); if (limits.length) ins.coverageLimits = limits; }
+  ins.deductible ??= deductibleFromText(text);
+  // "Proposed Effective date: 5/16/2025 … Policy Term: 12": a quote's term.
+  if (!ins.coverageStart) {
+    const eff = text.match(/effective\s+date\s*[:\-]?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i)?.[1];
+    if (eff) ins.coverageStart = parseDate(eff);
+  }
+  if (ins.coverageStart && !ins.coverageEnd) {
+    const months = Number(text.match(/policy\s+term\s*[:\-]?\s*(\d{1,2})\b/i)?.[1] ?? 0);
+    if (months >= 1 && months <= 24) {
+      const [y, m, d] = ins.coverageStart.split('-').map(Number) as [number, number, number];
+      ins.coverageEnd = new Date(Date.UTC(y, m - 1 + months, d)).toISOString().slice(0, 10);
+    }
+  }
+  ex.insurance = ins;
+}
+
+/**
  * Scheduled rows standing for an installment whose real bill is on file
  * (statementId): any payment logged against them moves to the bill, and they
  * are removed. `around` are the dates such a row may carry as its due date.
@@ -3300,8 +3482,8 @@ export async function applyPolicyDocument(utilityAccountId: string, ex: Extracte
   if (!account) return 0;
   // A premium finance agreement is a loan, not a policy: the account's loan
   // carries its figures. Written up as a policy it read "$493.99 / annual".
-  if (ex.premiumFinance) await syncLoanFromPremiumFinance(utilityAccountId, ex);
-  else await syncInsurancePolicyFromBill(utilityAccountId, ex);
+  if (ex.premiumFinance) { await syncLoanFromPremiumFinance(utilityAccountId, ex); await fillPolicyFromFinance(utilityAccountId); }
+  else { await syncPolicyFromDocument(utilityAccountId, ex, pdfS3Key ?? null); await fillPolicyFromFinance(utilityAccountId); }
 
   // A premium finance notice read as a bill earlier filed the whole
   // premium as one charge. Nothing was ever paid against it; it goes.
@@ -3339,8 +3521,24 @@ export async function applyPolicyDocument(utilityAccountId: string, ex: Extracte
   // lists no schedule but states what the term costs and when it begins.
   // That is one bill to come: the term premium, due at the start of the
   // term. The carrier's bill replaces it when it arrives.
-  if (schedule.length === 0 && ins.termPremium != null && ins.termPremium > 0 && (ins.coverageStart || ex.statementDate)) {
-    schedule.push({ date: (ins.coverageStart ?? ex.statementDate)!, amount: ins.termPremium });
+  // What it bills is the term's whole cost: the premium with its taxes and
+  // fees and the agency's fee (lib/policyPremium.ts), over the term — not a
+  // month. A term a premium finance agreement pays is billed by the finance
+  // company's installments instead, so it gets no bill of its own.
+  let termBill: { start: string | null; end: string | null; lines: { label: string; amount: number }[] } | null = null;
+  const cost = termCost(ins);
+  if (schedule.length === 0 && cost != null && cost > 0 && (ins.coverageStart || ex.statementDate)) {
+    const loan = await db.loan.findUnique({ where: { utilityAccountId }, select: { loanType: true, originationDate: true } });
+    const financed = !ex.premiumFinance && loan?.loanType === 'INSTALLMENT_PLAN' && loan.originationDate && ins.coverageStart
+      && Math.abs(loan.originationDate.getTime() - new Date(ins.coverageStart).getTime()) < 45 * 86400000;
+    if (financed) {
+      console.log(`[PolicyDoc] account ${utilityAccountId}: term ${ins.coverageStart} is paid by its premium finance agreement; no term bill`);
+      return 0;
+    }
+    const lines = (ins.premiumLines ?? []).filter(l => l.amount !== 0);
+    const sum = Number(lines.reduce((t, l) => t + l.amount, 0).toFixed(2));
+    termBill = { start: ins.coverageStart ?? null, end: ins.coverageEnd ?? null, lines: Math.abs(sum - cost) < 0.02 ? lines : [{ label: 'Premium', amount: cost }] };
+    schedule.push({ date: (ins.coverageStart ?? ex.statementDate)!, amount: cost });
   }
   if (schedule.length === 0) return 0;
   const sorted = [...schedule].sort((a, b) => a.date.localeCompare(b.date));
@@ -3410,7 +3608,7 @@ export async function applyPolicyDocument(utilityAccountId: string, ex: Extracte
     for (const k of Object.keys(feeLines)) if (Math.abs(feeLines[k]!) < 0.005) delete feeLines[k];
     const feeTotal = Number(Object.values(feeLines).reduce((t, v) => t + v, 0).toFixed(2));
     const rowTotal = Number((p.amount + feeTotal).toFixed(2));
-    const breakdown: Record<string, number> = p.principal != null && p.interest != null
+    const breakdown: Record<string, number> = termBill ? Object.fromEntries(termBill.lines.map(l => [l.label, l.amount])) : p.principal != null && p.interest != null
       ? { Principal: p.principal, Interest: p.interest }
       : ins.serviceCharge != null ? { Premium: Number((p.amount - ins.serviceCharge).toFixed(2)), 'Installment fee': ins.serviceCharge } : { Premium: p.amount };
     Object.assign(breakdown, feeLines);
@@ -3421,10 +3619,12 @@ export async function applyPolicyDocument(utilityAccountId: string, ex: Extracte
     // so the rows stagger a month apart and the next one due is the newest
     // that is not still in the future.
     const prev = sorted[i - 1]?.date ? new Date(sorted[i - 1]!.date) : null;
-    const periodStart = invoiceDated ? issued : prev
+    // A term's bill covers the term, issued on the document's day.
+    const termStart = termBill?.start ? new Date(termBill.start) : null;
+    const periodStart = termBill ? (docDate < due ? docDate : due) : invoiceDated ? issued : prev
       ? new Date(prev.getTime() + 86400000)
       : (ins.coverageStart && new Date(ins.coverageStart) < due ? new Date(ins.coverageStart) : new Date(due.getFullYear(), due.getMonth() - 1, due.getDate() + 1));
-    const periodEnd = due;
+    const periodEnd = termBill?.end ? new Date(termBill.end) : due;
     // An installment already taken by auto-pay is paid. One well in the past
     // on a schedule that says nothing about auto-pay is assumed paid too —
     // the policy continued, so it was — and "↺ Unpaid" is there if not.
@@ -3435,7 +3635,7 @@ export async function applyPolicyDocument(utilityAccountId: string, ex: Extracte
     const data = {
       statementDate: periodStart,
       dueDate: due,
-      billingPeriodStart: periodStart,
+      billingPeriodStart: termStart ?? periodStart,
       billingPeriodEnd: periodEnd,
       amountDue: rowTotal,
       balance: rowTotal,
@@ -3445,8 +3645,10 @@ export async function applyPolicyDocument(utilityAccountId: string, ex: Extracte
       pastDueCarried: null,
       isScheduled: true,
       sourceType: 'MANUAL' as const,
-      notes: `Installment ${i + 1} of ${sorted.length} from the ${ex.statementDate ?? ''} ${fromLedger ? "lender's payment history" : ins.autoPay ? 'automatic payments schedule' : 'payment schedule'}${ins.serviceCharge != null ? ` (includes ${ins.serviceCharge.toFixed(2)} installment fee)` : ''}`,
-      rawDataJson: { scheduled: true, fromDocument: ex.statementDate ?? null, installmentFee: ins.serviceCharge ?? null, scheduleDates: invoiceDated ? 'invoice' : 'due', chargeBreakdown: breakdown } as Prisma.InputJsonValue,
+      notes: termBill
+        ? `The policy's premium for its term${termBill.start ? ` (${termBill.start}${termBill.end ? ` to ${termBill.end}` : ''})` : ''}, from the ${ex.statementDate ?? ''} policy document${ins.agencyFee != null ? `, with the agency's ${ins.agencyFee.toFixed(2)} fee` : ''}. The carrier's own bill replaces it when it comes.`
+        : `Installment ${i + 1} of ${sorted.length} from the ${ex.statementDate ?? ''} ${fromLedger ? "lender's payment history" : ins.autoPay ? 'automatic payments schedule' : 'payment schedule'}${ins.serviceCharge != null ? ` (includes ${ins.serviceCharge.toFixed(2)} installment fee)` : ''}`,
+      rawDataJson: { scheduled: true, fromDocument: ex.statementDate ?? null, installmentFee: ins.serviceCharge ?? null, scheduleDates: invoiceDated ? 'invoice' : 'due', chargeBreakdown: breakdown, ...(termBill ? { termPremium: { start: termBill.start, end: termBill.end } } : {}) } as Prisma.InputJsonValue,
       ...(pdfS3Key ? { pdfS3Key } : {}),
     };
     const row = existing
@@ -3522,7 +3724,7 @@ export async function applyPolicyDocument(utilityAccountId: string, ex: Extracte
 
 /** Reads the loan summary off a premium finance document into
  *  `ex.premiumFinance`, and shapes the rest of the extraction around it. */
-const PREMIUM_FINANCE_COMPANIES = /\b(Capital\s+Premium\s+Financing|IPFS|First\s+Insurance\s+Funding|Imperial\s+PFS|AFCO|BankDirect\s+Capital\s+Finance|BankDirect|Prime\s+Rate\s+Premium\s+Finance|US\s+Premium\s+Finance|Premium\s+Assignment\s+Corporation|Standard\s+Premium\s+Finance|Siuprem|ETI\s+Financial|Flatiron\s+Capital)\b/i;
+export const PREMIUM_FINANCE_COMPANIES = /\b(Capital\s+Premium\s+Financing|IPFS|First\s+Insurance\s+Funding|Imperial\s+PFS|AFCO|BankDirect\s+Capital\s+Finance|BankDirect|Prime\s+Rate\s+Premium\s+Finance|US\s+Premium\s+Finance|Premium\s+Assignment\s+Corporation|Standard\s+Premium\s+Finance|Siuprem|ETI\s+Financial|Flatiron\s+Capital)\b/i;
 
 export function applyPremiumFinanceFromText(ex: ExtractedBillData, text: string): void {
   const isFinance = /premium\s*financ|insurance\s*premium\s*finance\s*agreement|financing\s*your\s*insurance\s*premiums/i.test(text);
@@ -4566,6 +4768,7 @@ export async function parseBill(
         applyPreviousBalanceBoxFromText(rowsText, extracted);
         applyIidFromText(rowsText, extracted);
         applyBalanceLedgerFromText(rowsText, extracted);
+        applyPremiumBreakdownFromText(extracted, rowsText);
       } catch { /* the table stays as Claude read it */ }
     }
     if (!isCard) {

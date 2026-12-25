@@ -10,7 +10,7 @@
  */
 import type { PrismaClient, Prisma } from '@prisma/client';
 import { saveStatement, buildRawData } from '../services/saveStatement';
-import type { ExtractedBillData } from '../services/pdfImportService';
+import { applyPolicyDocument, fillPolicyFromFinance, type ExtractedBillData } from '../services/pdfImportService';
 import { settleCarriedFees } from '../services/carriedFees';
 import { checkBillCredited } from '../services/providerActivity';
 import { linkBilledLoans } from '../services/billedLoans';
@@ -433,6 +433,43 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     scn('billed-loan', 'Premium financing showed as a loan and as bills — counted twice',
       'The finance company’s loan lives on its account: off the Loans tab and the Bills page’s loan rows, counted once in costs. A copy entered by hand ("Financing" vs "Finance") was set aside with a note.',
       `${P.seaview.nickname} → Harbor Premium Finance; Money → Loans (inactive copy)`);
+  }
+
+  // ── 5b. Insurance is insurance: premium financing as how a policy is paid; a policy document read in full ──────
+  // Add made a premium finance agreement's account a LOAN account (its bills counted as debt service, no policy),
+  // and a broker's signed proposal was filed as one month's bill with nothing saying what the premium was made of.
+  {
+    await db.loan.updateMany({ where: { utilityAccountId: c.premiumFinanceAccountId }, data: { originationDate: addMonths(TODAY, -3), downPayment: 1_100, notes: 'Premium finance agreement #7654321 — finance charge $212.40 over the term' } });
+    // Set up from the finance company's papers: its policy took the agreement's number and no term.
+    const placeholder = { carrier: 'Seabright Property & Casualty', policyType: 'PROPERTY' as const, policyNumber: '7654321', premiumAmount: 0, termPremium: null, effectiveDate: null, expirationDate: null, downPayment: null, isActive: true };
+    await db.insurancePolicy.upsert({ where: { utilityAccountId: c.premiumFinanceAccountId }, create: { propertyId: P.seaview.id, utilityAccountId: c.premiumFinanceAccountId, ...placeholder }, update: placeholder });
+    await fillPolicyFromFinance(c.premiumFinanceAccountId);
+    // Last year's term: the broker's proposal with the carrier's quote — premium, taxes and fees, the agency fee, limits.
+    const start = addMonths(TODAY, -15), end = addMonths(start, 12);
+    const premium = 3_880, tax = 116.4, stamp = 6.98, fee = 150, agency = 75, company = r2(premium + tax + stamp + fee);
+    const docKey = `${userId}/documents/seaview-liability-proposal.pdf`;
+    const written = await c.writePdf(docKey, 'Sample Brokerage — proposal and carrier quote', [
+      ['Proposal for', 'Driftwood Holdings LLC'], ['Effective date', ymd(start)], ['Company Premium and Fees', money(company)], ['Agency Fee', money(agency)], ['Total Amount', money(r2(company + agency))],
+      ['Each Occurrence Limit', '$1,000,000'], ['General Aggregate Limit', '$2,000,000'], ['Deductible', '$1,000'],
+      ['Premium', money(premium)], ['Surplus Lines Tax', money(tax)], ['Stamping Fee', money(stamp)], ['Policy Fee', money(fee)], ['Premium including Taxes and Fees', money(company)],
+    ]);
+    await applyPolicyDocument(c.premiumFinanceAccountId, {
+      providerName: 'Sample Brokerage', documentKind: 'policy_document', statementDate: ymd(addDays(start, -24)), accountNumber: null, utilityType: 'other',
+      insurance: {
+        policyNumber: 'SGL4410998', coverageStart: ymd(start), coverageEnd: ymd(end), termPremium: company, totalCost: r2(company + agency), agencyFee: agency,
+        installment: null, serviceCharge: null, installmentsRemaining: null, renewedOn: null, insuranceType: 'LIABILITY', carrier: 'Sample Surplus Insurance Co',
+        premiumLines: [{ label: 'Premium', amount: premium }, { label: 'Surplus Lines Tax', amount: tax }, { label: 'Stamping Fee', amount: stamp }, { label: 'Policy Fee', amount: fee }, { label: 'Agency fee', amount: agency }],
+        coverageLimits: [{ label: 'Each Occurrence', amount: 1_000_000 }, { label: 'General Aggregate', amount: 2_000_000 }, { label: 'Medical Expense', amount: 5_000, note: 'any one person' }], deductible: 1_000,
+      },
+    } as unknown as ExtractedBillData, written ?? docKey);
+    // A declarations page uploaded on the property's Documents tab, not read yet: Read it puts it on its policy.
+    const decKey = `${userId}/documents/seaview-declarations.pdf`;
+    const decWritten = await c.writePdf(decKey, 'Seabright Property & Casualty — declarations', [['Policy number', 'SPC4471020'], ['Policy period', `${ymd(addMonths(TODAY, -3))} to ${ymd(addMonths(TODAY, 9))}`], ['Dwelling', '$1,200,000'], ['Premium', '$4,240.00']]);
+    await db.document.create({ data: { userId, propertyId: P.seaview.id, category: 'INSURANCE', title: 'Seabright declarations.pdf', s3Key: decWritten ?? decKey, sourceType: 'UPLOAD' } });
+    c.bump('documents');
+    scn('insurance-not-loan', 'Insurance paid through premium financing, and a policy document read in full',
+      'A premium finance agreement’s account is insurance: the policy shows first, and the agreement below it as how the premium is paid (APR, finance charge, payments left) — counted as insurance, never a loan; an account Add made a LOAN account before is put back once. Last year’s broker proposal filled that term’s policy part by part — premium, surplus lines tax, stamping and policy fees, the agency’s fee, a month of it, each limit and the deductible — kept as the account’s history with its document, and billed as one Term premium covering the term. On the property’s Documents tab that proposal is listed once (not again for its bill), and the declarations uploaded there has Read it, which puts an uploaded policy on its account.',
+      `${P.seaview.nickname} → Harbor Premium Finance (Policy → Previous; the Term premium bill); ${P.seaview.nickname} → Documents → Insurance`);
   }
 
   // ── 6. An insurer's installments read wrong; line them up with the insurer's records ────────────

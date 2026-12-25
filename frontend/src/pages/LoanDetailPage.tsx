@@ -871,9 +871,12 @@ export default function LoanDetailPage() {
     </>
   );
 
+  // A premium finance agreement on an insurance account pays a policy's premium: insurance, not a loan of the owner's.
+  const premiumFinancing = (loan as any).utilityAccount?.category === 'INSURANCE';
+  const typeLabel = premiumFinancing ? 'Premium financing · pays the policy on this account (counted as insurance)' : LOAN_TYPE_LABELS[loan.loanType] ?? loan.loanType;
   if (phone) return (
     <LoanScreen loan={loan} amortization={amortization}
-      typeLabel={LOAN_TYPE_LABELS[loan.loanType] ?? loan.loanType} methodLabel={BALANCE_METHOD_LABELS[balance.method]} balance={balance} hasBalanceData={hasBalanceData}
+      typeLabel={typeLabel} methodLabel={BALANCE_METHOD_LABELS[balance.method]} balance={balance} hasBalanceData={hasBalanceData}
       currentBalance={currentBalance} originalAmount={originalAmount} paidOff={paidOff}
       reachesBalloonPayoff={reachesBalloonPayoff} lastRow={lastScheduleRow} peakRow={peakBalanceRow}
       warnings={<>{negWarning}{ioWarning}</>} chart={chart} modals={modals}
@@ -897,7 +900,7 @@ export default function LoanDetailPage() {
           <BackLink fallback="/finances?tab=loans" className="text-xs text-gray-500 hover:text-gray-300">&larr; Back</BackLink>
           <h1 className="text-xl font-semibold text-white mt-1">{loan.lender}</h1>
           <p className="text-sm text-gray-400 mt-0.5">
-            {LOAN_TYPE_LABELS[loan.loanType] ?? loan.loanType}
+            {typeLabel}
             {loan.paymentType === 'INTEREST_ONLY' && (
               <span className="ml-1.5 text-xs px-1.5 py-0.5 rounded" style={{ background: 'rgba(245,166,35,0.12)', color: '#F5A623' }}>
                 Interest only{loan.paymentStructureChangedAt ? ` since ${fmtDate(loan.paymentStructureChangedAt, 'MMM yyyy')}` : ''}
@@ -922,7 +925,7 @@ export default function LoanDetailPage() {
           {loan.isPersonal && <span className="pill pill-purple">Personal</span>}
           {loan.isPersonal && <BelongsTo kind="loan" id={loan.id} memberId={loan.memberId} />}
           {!loan.isActive && <span className="pill pill-gray">{loan.paidOffAt ? (loan.endReason === 'REFINANCED' ? 'Refinanced' : 'Paid off') : 'Closed'}</span>}
-          {loan.isActive && <button onClick={() => setShowRefi(true)} className="btn text-sm" title="Paid off from a new loan: where the money went, what secures the new loan">Refinance…</button>}
+          {loan.isActive && !premiumFinancing && <button onClick={() => setShowRefi(true)} className="btn text-sm" title="Paid off from a new loan: where the money went, what secures the new loan">Refinance…</button>}
           {loan.maturityDate && loan.isActive && (
             <button onClick={() => setShowExtend(true)} className="btn text-sm">Extend</button>
           )}
