@@ -2694,6 +2694,31 @@ model DevelopmentProject {
   @@map("development_projects")
 }
 
+/// A one-time cost still to pay (the second half of a demolition due this month), so Where it went shows what is
+/// coming. Paid, it becomes the record it is: a property's or a personal expense, or a project's transfer (paidRef).
+model PlannedSpend {
+  id          String    @id @default(cuid())
+  userId      String
+  amount      Decimal   @db.Decimal(12, 2)
+  dueDate     DateTime
+  description String
+  /// The expense category it will be (REPAIRS_MAINTENANCE, CAPITAL_IMPROVEMENT, OTHER…); a project's purpose for a project.
+  category    String?
+  propertyId  String?
+  projectId   String?
+  personal    Boolean   @default(false)
+  /// Who it is paid to.
+  payee       String?
+  paidAt      DateTime?
+  /// expense:<id> | transfer:<id>
+  paidRef     String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([userId, dueDate])
+  @@map("planned_spends")
+}
+
 model ProjectTransfer {
   id            String             @id @default(cuid())
   projectId     String

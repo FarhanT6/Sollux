@@ -98,6 +98,10 @@ export const NAV = [
     icon: (z: number) => <Ico size={z}><path d="M3 21h18"/><path d="M4 10h16"/><path d="M12 3l9 5H3l9-5z"/><path d="M6 10v8M10 10v8M14 10v8M18 10v8"/></Ico>,
   },
   {
+    group: 'Records', to: '/money-flow', label: 'Where it went', phoneOnly: true,
+    icon: (z: number) => <Ico size={z}><path d="M4 4v16h16"/><path d="M8 14l3-3 3 2 5-6"/><circle cx="19" cy="7" r="1.5"/></Ico>,
+  },
+  {
     group: 'Records', to: '/price-changes', label: 'Price changes', phoneOnly: true,
     icon: (z: number) => <Ico size={z}><path d="M3 20h18"/><path d="M4 16l5-5 4 3 7-8"/><path d="M15 6h5v5"/></Ico>,
   },
