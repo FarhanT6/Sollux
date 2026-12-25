@@ -4,6 +4,7 @@ import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
 import { uploadDocument, getSignedDocumentUrl } from '../services/s3Service';
 import { classifyDocument } from '../services/documentClassifyService';
+import { fileUploadedDocument } from '../services/documentFiling';
 
 const router = Router();
 router.use(attachDbUser);
@@ -87,6 +88,17 @@ router.post('/', async (req, res, next) => {
       },
     });
     res.status(201).json(document);
+  } catch (err) { next(err); }
+});
+
+// POST /:id/file — read an uploaded document and, when it is an insurance policy's (declarations, a signed
+// proposal, a premium finance agreement), put it on that policy's account (services/documentFiling.ts). Bills are
+// left as they are. `force` reads one that does not look like insurance from its words.
+router.post('/:id/file', async (req, res, next) => {
+  try {
+    const doc = await db.document.findFirst({ where: { id: req.params.id, userId: req.dbUserId! }, select: { id: true } });
+    if (!doc) return res.status(404).json({ error: 'Document not found' });
+    res.json(await fileUploadedDocument(req.dbUserId!, doc.id, undefined, { force: req.body?.force === true }));
   } catch (err) { next(err); }
 });
 

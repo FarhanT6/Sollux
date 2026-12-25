@@ -17,7 +17,7 @@ import {
   upsertUtilityLoan, deleteUtilityLoan, patchStatement, createStatement, deleteStatement, markStatementUnpaid,
   revealUtilityAccountNumber, createPayment, createSplitPayment, updatePayment, deletePayment,
   getBankAccounts, getCostSettings, updateCostSettings, getLoans, getLoanPayments,
-  getInsurancePolicies, updateInsurancePolicy, recheckAccount, type AccountRecheckResult,
+  getInsurancePolicies, updateInsurancePolicy, recheckAccount, openPropertyFile, type AccountRecheckResult,
 } from '../api/client';
 import api from '../api/client';
 import { CADENCE_LABELS } from '../lib/cadence';
@@ -375,8 +375,10 @@ function LoanModal({ accountId, existing, arrears, onClose, onSave }: {
   );
 }
 
-function LoanCard({ loan, accountId, arrears, onUpdate, onDelete }: {
+function LoanCard({ loan, accountId, arrears, onUpdate, onDelete, insurance }: {
   loan: any; accountId: string; arrears?: number | null; onUpdate: (l: any) => void; onDelete: () => void;
+  /** On an insurance account it is the premium finance agreement that pays the policy: how the premium is paid, not a loan of the owner's. */
+  insurance?: boolean;
 }) {
   const [showEdit, setShowEdit] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -402,8 +404,11 @@ function LoanCard({ loan, accountId, arrears, onUpdate, onDelete }: {
   const pct     = originalAmount != null && paidOff != null && originalAmount > 0
     ? Math.min(100, (paidOff / originalAmount) * 100) : null;
 
+  // A premium finance agreement's own terms, from its notes ("finance charge $97.80 over the term").
+  const financeCharge = insurance ? Number(String(loan.notes ?? '').match(/finance charge \$([\d,]+(?:\.\d{2})?)/i)?.[1]?.replace(/,/g, '') ?? NaN) : NaN;
+
   async function handleRemove() {
-    if (!confirm('Unlink this loan from the account?')) return;
+    if (!confirm(insurance ? 'Unlink this premium financing from the account?' : 'Unlink this loan from the account?')) return;
     setRemoving(true);
     try { await deleteUtilityLoan(accountId); onDelete(); } finally { setRemoving(false); }
   }
@@ -417,19 +422,20 @@ function LoanCard({ loan, accountId, arrears, onUpdate, onDelete }: {
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold text-white">{loan.lender}</span>
               <span className="text-xs px-1.5 py-0.5 rounded" style={{ background: 'rgba(99,102,241,0.15)', color: '#a5b4fc' }}>
-                {LOAN_TYPE_LABELS[loan.loanType] || loan.loanType}
+                {insurance ? 'Premium financing' : LOAN_TYPE_LABELS[loan.loanType] || loan.loanType}
               </span>
             </div>
-            {loan.accountLast4 && <p className="text-xs text-gray-500 mt-0.5">····{loan.accountLast4}</p>}
+            {loan.accountLast4 && <p className="text-xs text-gray-500 mt-0.5">{insurance ? 'Agreement ' : ''}····{loan.accountLast4}</p>}
+            {insurance && <p className="text-xs text-gray-500 mt-0.5">Pays the policy's premium in monthly installments — the installments are this account's bills, counted as insurance.</p>}
           </div>
           <div className="flex gap-2">
             {loan.id && (
               <Link to={`/loans/${loan.id}`} className="text-xs text-indigo-400 hover:text-indigo-300 px-2 py-1 rounded transition-colors" style={{ background: 'rgba(99,102,241,0.08)' }}>
-                Full details →
+                {insurance ? 'Payments →' : 'Full details →'}
               </Link>
             )}
             <button onClick={() => setShowEdit(true)} className="text-xs text-gray-500 hover:text-white px-2 py-1 rounded" style={{ background: 'rgba(255,255,255,0.06)' }}>Edit</button>
-            <button onClick={handleRemove} disabled={removing} className="text-xs text-red-400 hover:text-red-300 px-2 py-1 rounded" style={{ background: 'rgba(255,0,0,0.08)' }}>Remove</button>
+            <button onClick={handleRemove} disabled={removing} className="text-xs text-red-400 hover:text-red-300 px-2 py-1 rounded" style={{ background: 'rgba(255,0,0,0.08)' }}>{insurance ? 'Unlink' : 'Remove'}</button>
           </div>
         </div>
 
@@ -445,22 +451,23 @@ function LoanCard({ loan, accountId, arrears, onUpdate, onDelete }: {
             </div>
             <div className="flex justify-between text-xs text-gray-600 mt-1">
               <span>{pct.toFixed(1)}% paid off</span>
-              {originalAmount != null && <span>of {fmtMoney(originalAmount)}</span>}
+              {originalAmount != null && <span>of {fmtMoney(originalAmount)}{insurance ? ' in premiums' : ''}</span>}
             </div>
           </div>
         )}
 
         {/* Key stats */}
         <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-xs">
-          {interestRate    != null && <div><span className="text-gray-500">Interest rate: </span><span className="text-white font-medium">{interestRate.toFixed(3)}%</span></div>}
+          {interestRate    != null && <div><span className="text-gray-500">{insurance ? 'APR' : 'Interest rate'}: </span><span className="text-white font-medium">{interestRate.toFixed(insurance ? 2 : 3)}%</span></div>}
+          {Number.isFinite(financeCharge) && <div><span className="text-gray-500">Finance charge: </span><span className="text-white font-medium">{fmtMoney(financeCharge)}</span><span className="text-gray-600"> over the agreement</span></div>}
           {monthlyPayment  != null && <div><span className="text-gray-500">Monthly payment: </span><span className="text-white font-medium">{fmtMoney(monthlyPayment)}</span></div>}
           {downPayment     != null && downPayment > 0 && <div><span className="text-gray-500">Down payment: </span><span className="text-white font-medium">{fmtMoney(downPayment)}</span>{originalAmount != null && <span className="text-gray-600"> · {fmtMoney(originalAmount - downPayment)} financed</span>}</div>}
-          {termsRemaining  != null && <div><span className="text-gray-500">Terms remaining: </span><span className="text-white font-medium">~{termsRemaining} mo</span></div>}
-          {maturityDate    != null && <div><span className="text-gray-500">Maturity: </span><span className="text-white font-medium">{format(maturityDate, 'MMM yyyy')}</span></div>}
-          {originationDate != null && <div><span className="text-gray-500">Originated: </span><span className="text-gray-300">{format(originationDate, 'MMM d, yyyy')}</span></div>}
+          {termsRemaining  != null && <div><span className="text-gray-500">{insurance ? 'Payments left' : 'Terms remaining'}: </span><span className="text-white font-medium">~{termsRemaining}{insurance ? '' : ' mo'}</span></div>}
+          {maturityDate    != null && <div><span className="text-gray-500">{insurance ? 'Last payment' : 'Maturity'}: </span><span className="text-white font-medium">{format(maturityDate, 'MMM yyyy')}</span></div>}
+          {originationDate != null && <div><span className="text-gray-500">{insurance ? 'Agreement made' : 'Originated'}: </span><span className="text-gray-300">{format(originationDate, 'MMM d, yyyy')}</span></div>}
         </div>
-        {loan.notes && <p className="text-xs text-gray-500 mt-2 italic">{loan.notes}</p>}
-        {loan.id && <LoanComponentsPanel loan={loan} onChange={onUpdate} compact />}
+        {loan.notes && !insurance && <p className="text-xs text-gray-500 mt-2 italic">{loan.notes}</p>}
+        {loan.id && !insurance && <LoanComponentsPanel loan={loan} onChange={onUpdate} compact />}
       </div>
     </>
   );
@@ -1801,11 +1808,11 @@ export default function UtilityDetailPage() {
       }}
       arrangements={(loan || plan || account.category === 'INSURANCE') ? (
         <div className="ios-embedded" style={{ marginBottom: 12 }}>
-          {loan && <LoanCard loan={loan} accountId={accountId!} arrears={latestPastDue} onUpdate={setLoan} onDelete={() => setLoan(null)} />}
           {account.category === 'INSURANCE' && (
-            <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account}
+            <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account} financed={loan?.loanType === 'INSTALLMENT_PLAN'}
               onAccountChange={patch => setAccount((prev: any) => prev ? { ...prev, ...patch } : prev)} />
           )}
+          {loan && <LoanCard loan={loan} accountId={accountId!} arrears={latestPastDue} onUpdate={setLoan} onDelete={() => setLoan(null)} insurance={account.category === 'INSURANCE'} />}
           {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} onLogDown={logDownPayment} />}
         </div>
       ) : null}
@@ -2183,11 +2190,13 @@ export default function UtilityDetailPage() {
                           <p className="text-xs text-gray-600">billed {fmtDate(s.statementDate, 'MMM d')}</p>
                         )}
                         {isLatest && <p className="text-xs text-gray-500 mt-0.5">Latest</p>}
-                        {s.isScheduled && (
+                        {s.isScheduled && ((s as any).rawDataJson?.termPremium ? (
+                          <p className="text-xs text-sky-400 mt-0.5" title="The policy's premium for its whole term, from the policy document; the carrier's bill replaces it when imported.">Term premium</p>
+                        ) : (
                           <p className="text-xs text-sky-400 mt-0.5" title="From the policy's payment schedule; the carrier's bill replaces it when imported.">
                             {isUpcoming(s) && s.id === filteredStatements.filter(isUpcoming).slice(-1)[0]?.id ? 'Next installment' : 'Scheduled'}
                           </p>
-                        )}
+                        ))}
                       </div>
 
                       {/* Billing period + flags */}
@@ -2652,12 +2661,13 @@ export default function UtilityDetailPage() {
         {/* The loan or policy behind the bills, after them (added from More ⋯); a payment arrangement is under the balance. */}
         {(loan || account.category === 'INSURANCE') && (
           <div className="mt-6 mb-8">
-            <p className="text-sm font-medium text-white mb-3">{loan ? 'Loan' : 'Policy'}</p>
-            {loan && <LoanCard loan={loan} accountId={accountId!} arrears={latestPastDue} onUpdate={setLoan} onDelete={() => setLoan(null)} />}
+            <p className="text-sm font-medium text-white mb-3">{account.category === 'INSURANCE' ? 'Policy' : 'Loan'}</p>
             {account.category === 'INSURANCE' && (
-              <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account}
+              <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account} financed={loan?.loanType === 'INSTALLMENT_PLAN'}
                 onAccountChange={patch => setAccount((prev: any) => prev ? { ...prev, ...patch } : prev)} />
             )}
+            {loan && account.category === 'INSURANCE' && <p className="text-sm font-medium text-white mb-3 mt-2">How the premium is paid</p>}
+            {loan && <LoanCard loan={loan} accountId={accountId!} arrears={latestPastDue} onUpdate={setLoan} onDelete={() => setLoan(null)} insurance={account.category === 'INSURANCE'} />}
           </div>
         )}
         <FinancedOnBill accountId={account.id} providerName={account.providerName} always={account.category === 'PHONE' || showFinanced} className="mt-6 mb-8" />
@@ -2900,8 +2910,10 @@ function PolicyEditor({ policy, onClose, onSaved }: { policy: any; onClose: () =
  * account outlives any one policy, so the previous policy stays listed as
  * history once a renewal statement has replaced it.
  */
-function PolicyCard({ accountId, propertyId, carrier, account, onAccountChange }: {
+function PolicyCard({ accountId, propertyId, carrier, account, onAccountChange, financed }: {
   accountId: string; propertyId: string; carrier: string; account: any; onAccountChange: (patch: Record<string, unknown>) => void;
+  /** A premium finance agreement pays it: its installments are the finance company's, not the term divided up. */
+  financed?: boolean;
 }) {
   const [policies, setPolicies] = useState<any[] | null>(null);
   const [editing, setEditing] = useState(false);
@@ -2909,8 +2921,9 @@ function PolicyCard({ accountId, propertyId, carrier, account, onAccountChange }
   useEffect(() => { void reloadPolicies(); }, [propertyId, accountId]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!policies) return null;
   const current = policies.find(p => p.utilityAccountId === accountId);
+  // This account's earlier terms: read from its documents (accountRef), or kept under its company's name before that was recorded.
   const previous = policies
-    .filter(p => p.id !== current?.id && !p.isActive && (p.utilityAccountId == null) && p.carrier?.toLowerCase() === carrier.toLowerCase())
+    .filter(p => p.id !== current?.id && !p.isActive && (p.utilityAccountId == null) && (p.accountRef === accountId || (!p.accountRef && p.carrier?.toLowerCase() === carrier.toLowerCase())))
     .sort((a, b) => String(b.expirationDate ?? '').localeCompare(String(a.expirationDate ?? '')));
   if (!current && previous.length === 0) return null;
   const money = (v: any) => v == null ? '—' : `$${Number(v).toLocaleString('en-US', { minimumFractionDigits: 2 })}`;
@@ -2931,12 +2944,14 @@ function PolicyCard({ accountId, propertyId, carrier, account, onAccountChange }
           <div><p className="text-xs text-gray-500">Policy number</p><p className="text-gray-200">{current.policyNumber ?? '—'}</p></div>
           <div><p className="text-xs text-gray-500">Coverage</p><p className="text-gray-200">{current.effectiveDate ? fmtDate(current.effectiveDate, 'MMM d, yyyy') : '—'} – {current.expirationDate ? fmtDate(current.expirationDate, 'MMM d, yyyy') : '—'}{daysLeft != null && daysLeft >= 0 ? <span className="text-gray-500"> · {daysLeft}d left</span> : null}</p></div>
           <div><p className="text-xs text-gray-500">Term premium</p><p className="text-gray-200">{money(current.termPremium)}</p></div>
-          <div><p className="text-xs text-gray-500">Installment</p><p className="text-gray-200">{money(current.premiumAmount)} / {String(current.premiumFrequency ?? '').toLowerCase().replace('_', '-') || 'term'}</p></div>
+          <div><p className="text-xs text-gray-500">{financed ? 'Paid' : 'Installment'}</p><p className="text-gray-200">{financed ? 'Through premium financing (below)'
+            : current.premiumFrequency === 'ANNUAL' && current.termPremium != null && Math.abs(Number(current.premiumAmount) - Number(current.termPremium)) < 0.02 ? 'Once for the term'
+            : Number(current.premiumAmount) > 0 ? `${money(current.premiumAmount)} / ${String(current.premiumFrequency ?? '').toLowerCase().replace('_', '-') || 'term'}` : '—'}</p></div>
           {current.downPayment != null && <div><p className="text-xs text-gray-500">Down payment</p><p className="text-gray-200">{money(current.downPayment)}{current.downPaymentDate ? <span className="text-gray-500"> · paid {fmtDate(current.downPaymentDate, 'MMM d, yyyy')}</span> : null}</p></div>}
           {(() => {
             // The term premium is the down payment plus the installments: say how many, or that they do not add up.
             const term = Number(current.termPremium ?? 0), down = Number(current.downPayment ?? 0), inst = Number(current.premiumAmount ?? 0);
-            if (!term || !inst || current.downPayment == null) return null;
+            if (financed || !term || !inst || current.downPayment == null) return null;
             const count = (term - down) / inst;
             const whole = Math.round(count);
             return Math.abs(count - whole) < 0.02 && whole > 0
@@ -2944,6 +2959,7 @@ function PolicyCard({ accountId, propertyId, carrier, account, onAccountChange }
               : <p className="col-span-2 md:col-span-3 text-xs text-amber-400 self-end">Down payment and installments do not divide the term premium evenly — check the figures ({money(term - down)} left over ÷ {money(inst)} = {count.toFixed(2)} installments).</p>;
           })()}
           {current.notes && <p className="col-span-2 md:col-span-4 text-xs text-gray-500">{current.notes}</p>}
+          <div className="col-span-2 md:col-span-4"><PolicyDetails policy={current} propertyId={propertyId} /></div>
         </div>
       ) : <p className="text-xs text-gray-500">No current policy linked to this account.</p>}
       {current && account?.escrowLoanId && (
@@ -2953,10 +2969,77 @@ function PolicyCard({ accountId, propertyId, carrier, account, onAccountChange }
         <div className="mt-3 pt-2" style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}>
           <p className="text-xs text-gray-500 mb-1">Previous</p>
           {previous.map(p => (
-            <p key={p.id} className="text-xs text-gray-400">
-              {p.policyNumber ?? 'Policy'} · {p.effectiveDate ? fmtDate(p.effectiveDate, 'MMM d, yyyy') : '—'} – {p.expirationDate ? fmtDate(p.expirationDate, 'MMM d, yyyy') : '—'}{p.termPremium ? ` · ${money(p.termPremium)}` : ''}{p.notes ? <span className="text-gray-600"> · {p.notes}</span> : null}
-            </p>
+            <details key={p.id} className="text-xs text-gray-400">
+              <summary className="cursor-pointer">
+                {p.carrier && p.carrier.toLowerCase() !== carrier.toLowerCase() ? `${p.carrier} · ` : ''}{p.policyNumber ?? 'Policy'} · {p.effectiveDate ? fmtDate(p.effectiveDate, 'MMM d, yyyy') : '—'} – {p.expirationDate ? fmtDate(p.expirationDate, 'MMM d, yyyy') : '—'}{p.termPremium ? ` · ${money(p.termPremium)}` : ''}{p.notes ? <span className="text-gray-600"> · {p.notes}</span> : null}
+              </summary>
+              <div className="mt-2 mb-1"><PolicyDetails policy={p} propertyId={propertyId} /></div>
+            </details>
           ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * What a policy's term costs part by part (the premium, each tax and fee, the agency's fee) and a month of it,
+ * every limit its coverage section printed, the deductible, and its document — as read from the policy's papers.
+ */
+function PolicyDetails({ policy, propertyId }: { policy: any; propertyId: string }) {
+  const [err, setErr] = useState('');
+  const lines: { label: string; amount: number }[] = Array.isArray(policy.premiumLinesJson) ? policy.premiumLinesJson : [];
+  const limits: { label: string; amount: number; note?: string | null }[] = Array.isArray(policy.coverageJson) ? policy.coverageJson : [];
+  const term = policy.termPremium != null ? Number(policy.termPremium) : null;
+  const months = policy.effectiveDate && policy.expirationDate
+    ? Math.max(1, Math.round((new Date(policy.expirationDate).getTime() - new Date(policy.effectiveDate).getTime()) / (86400000 * 30.4375))) : 12;
+  const big = (n: number) => `$${n.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+  if (!lines.length && !limits.length && !policy.documentUrl && policy.deductible == null) return null;
+  async function openDoc() {
+    setErr('');
+    try { await openFetched(async () => { const r = await openPropertyFile(propertyId, `policy:${policy.id}`); if (!r.url) throw new Error('no link'); return r.url; }); }
+    catch (e) { setErr(describeApiError(e, 'Could not open the policy document.')); }
+  }
+  return (
+    <div className="grid md:grid-cols-2 gap-4 text-xs mt-1">
+      {lines.length > 0 && (
+        <div>
+          <p className="text-gray-500 mb-1">What the term costs</p>
+          {lines.map(l => (
+            <div key={l.label} className="flex justify-between gap-3 py-0.5" style={{ borderTop: '1px solid rgba(255,255,255,0.05)' }}>
+              <span className="text-gray-300">{l.label}</span><span className="text-gray-200 tabular-nums">{fmtMoney(l.amount)}</span>
+            </div>
+          ))}
+          {term != null && (
+            <>
+              <div className="flex justify-between gap-3 py-0.5 font-semibold" style={{ borderTop: '1px solid rgba(255,255,255,0.12)' }}>
+                <span className="text-white">{months === 12 ? 'A year' : `${months} months`}</span><span className="text-white tabular-nums">{fmtMoney(term)}</span>
+              </div>
+              <div className="flex justify-between gap-3 py-0.5 text-gray-400"><span>A month</span><span className="tabular-nums">{fmtMoney(Math.round((term / months) * 100) / 100)}</span></div>
+            </>
+          )}
+        </div>
+      )}
+      {(limits.length > 0 || policy.deductible != null) && (
+        <div>
+          <p className="text-gray-500 mb-1">Coverage</p>
+          {limits.map(l => (
+            <div key={l.label} className="flex justify-between gap-3 py-0.5" style={{ borderTop: '1px solid rgba(255,255,255,0.05)' }}>
+              <span className="text-gray-300">{l.label}{l.note ? <span className="text-gray-500"> · {l.note}</span> : null}</span><span className="text-gray-200 tabular-nums">{big(Number(l.amount))}</span>
+            </div>
+          ))}
+          {policy.deductible != null && (
+            <div className="flex justify-between gap-3 py-0.5" style={{ borderTop: '1px solid rgba(255,255,255,0.05)' }}>
+              <span className="text-gray-300">Deductible</span><span className="text-gray-200 tabular-nums">{fmtMoney(Number(policy.deductible))}</span>
+            </div>
+          )}
+        </div>
+      )}
+      {policy.documentUrl && (
+        <div className="md:col-span-2">
+          <button onClick={() => void openDoc()} className="text-amber-400 hover:text-amber-300">Policy document</button>
+          <span className="text-gray-600"> · also on the property's Documents tab</span>
+          {err && <span className="text-red-400"> · {err}</span>}
         </div>
       )}
     </div>

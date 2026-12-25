@@ -7,6 +7,7 @@ import { allocateAccountPayments } from '../lib/paymentAllocation';
 import { submitPortalCode } from '../scrapers/portalAgent';
 import { z } from 'zod';
 import { db } from '../config/db';
+import { PREMIUM_FINANCE_COMPANIES } from '../services/pdfImportService';
 import { attachDbUser } from '../middleware/requireAuth';
 import { encryptOptional, decryptOptional } from '../crypto/encrypt';
 import { scrapeQueue } from '../workers/queues';
@@ -61,6 +62,8 @@ async function syncInsurancePolicyForUtility(
   const frequency = account.billingCadence
     ? CADENCE_TO_PREMIUM_FREQUENCY[account.billingCadence]
     : undefined;
+  // A premium finance company's account number is its agreement's, never the policy's.
+  if (PREMIUM_FINANCE_COMPANIES.test(account.providerName)) opts = { ...opts, policyNumber: undefined };
 
   const existing = await db.insurancePolicy.findUnique({ where: { utilityAccountId: account.id } });
   if (existing) {
