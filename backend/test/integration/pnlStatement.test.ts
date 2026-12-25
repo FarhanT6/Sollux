@@ -134,6 +134,14 @@ test('counted from one month, a figure set by hand, a line of the owner’s own,
   assert.equal(line(s, `account:${ids.water}`).leftOutBy, 'reimbursements');
   assert.equal(line(s, `reimb:${ids.a}`).included, false);
   assert.equal(s.totals.operating, 880 + 200, 'the trash bills as paid (the picks were replaced) and the handyman');
+  // The owner summary, and the letterhead's month-by-month table, are PDFs too; plain stays plain.
+  for (const picks of [{ style: 'summary' }, { style: 'branded', columns: 'months', debtService: true }, { style: 'plain', columns: 'monthly' }]) {
+    assert.equal((await put(picks)).status, 200);
+    assert.equal((await get(`/pnl/statement/${ids.p}?${q}&basis=paid`)).picks.style, picks.style);
+    const file = await fetch(`${api.url}/api/pnl/statement/${ids.p}.pdf?${q}&basis=paid`);
+    assert.equal(file.status, 200, JSON.stringify(picks));
+    assert.match(Buffer.from(await file.arrayBuffer()).subarray(0, 5).toString(), /^%PDF-/);
+  }
 });
 
 test('another owner is refused', { skip }, async () => {

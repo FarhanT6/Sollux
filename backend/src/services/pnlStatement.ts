@@ -18,7 +18,7 @@
  * how the figures were counted, never what the owner left out; plain or on the Sollux letterhead; the total, a month
  * and a year with each line's share of income, or a column per month (a T-12).
  */
-import { PDFDocument, StandardFonts, LineCapStyle, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import { db } from '../config/db';
 import { buildLedger } from '../lib/costLedger';
 import { typeOfAccount, operatingCharge, monthsBetween } from '../lib/costTypes';
@@ -29,6 +29,7 @@ import {
   type Basis, type PnlCharge, type PnlLine, type PnlPicks, type PnlRaw, type PnlSection, type FileSection,
 } from '../lib/pnlStatement';
 import { printable, wrap } from './rentLedger';
+import { designPnlPdf } from './pnlPdfDesign';
 import { taxCoverage, insuranceCoverage, taxYearMonths, type PolicyTermIn } from '../lib/pnlCoverage';
 import { assessmentCap, annualFromPolicy } from '../lib/propertyOutlook';
 
@@ -74,7 +75,7 @@ class Charges {
 
 /** The statement's figures before the picks: every section and line with its months. */
 export async function pnlRaw(userId: string, propertyId: string, from: string, to: string, basis: Basis) {
-  const property = await db.property.findFirst({ where: { id: propertyId, userId }, select: { id: true, nickname: true, address: true, city: true, state: true } });
+  const property = await db.property.findFirst({ where: { id: propertyId, userId }, select: { id: true, nickname: true, address: true, city: true, state: true, _count: { select: { units: true } } } });
   if (!property) throw new PnlError('Property not found.', 404);
   const months = monthsBetween(from, to);
   if (!months.length || months.length > 60) throw new PnlError('Pick up to five years of months.');
@@ -333,7 +334,7 @@ export async function pnlRaw(userId: string, propertyId: string, from: string, t
     // On the billed basis a year's tax and a policy's premium belong to the months they cover.
     ...(basis === 'billed' ? { defaultCount: Object.fromEntries(Object.keys(covered).map(k => [k, 'covered' as const])) } : {}),
   };
-  return { property: { id: property.id, name: property.nickname || property.address, address: [property.address, property.city, property.state].filter(Boolean).join(', ') }, raw };
+  return { property: { id: property.id, name: property.nickname || property.address, address: [property.address, property.city, property.state].filter(Boolean).join(', '), units: property._count.units }, raw };
 }
 
 const DAY = 86_400_000;
@@ -448,13 +449,15 @@ function fileRows(s: Statement): Row[] {
   return rows;
 }
 
-const INK = rgb(0.11, 0.13, 0.19), MUTED = rgb(0.42, 0.45, 0.5), ACCENT = rgb(0.72, 0.4, 0.29), TINT = rgb(0.937, 0.914, 0.894), RULE = rgb(0.85, 0.83, 0.8);
+const INK = rgb(0.11, 0.13, 0.19), MUTED = rgb(0.42, 0.45, 0.5), RULE = rgb(0.85, 0.83, 0.8);
 
 export async function pnlPdf(s: Statement): Promise<Uint8Array> {
+  // The Sollux letterhead and the owner summary are drawn to the owner's templates (services/pnlPdfDesign.ts);
+  // plain stays the bare statement below.
+  if (s.picks.style !== 'plain') return designedPdf(s);
   const doc = await PDFDocument.create();
   const regular = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
-  const branded = s.picks.style === 'branded';
   // A column per month (a T-12) when there are twelve or fewer; else a month's figure and the total.
   const columns = s.picks.columns === 'months' && s.months.length > 12 ? 'monthly' : s.picks.columns;
   const landscape = columns === 'months';
@@ -477,7 +480,6 @@ export async function pnlPdf(s: Statement): Promise<Uint8Array> {
 
   let page: PDFPage = doc.addPage([W, H]);
   let y = H - M;
-  const pages: PDFPage[] = [page];
   const text = (t: string, x: number, size: number, font: PDFFont, color = INK) => page.drawText(printable(font, t), { x, y, size, font, color });
   const right = (t: string, xr: number, size: number, font: PDFFont, color = INK) => {
     const p = printable(font, t); page.drawText(p, { x: xr - font.widthOfTextAtSize(p, size), y, size, font, color });
@@ -487,32 +489,21 @@ export async function pnlPdf(s: Statement): Promise<Uint8Array> {
   // ── Header ──
   const title = statementTitle(s);
   const metaLine = `${periodWords(s.from, s.to)} · ${basisWords(s.basis)}`;
-  if (branded) {
-    page.drawSvgPath('M4 20V10l8-6 8 6v10 M9 20v-6h6v6', { x: M - 3, y: y + 18, scale: 1.1, borderColor: ACCENT, borderWidth: 2, borderLineCap: LineCapStyle.Round });
-    text('S O L L U X', M + 34, 17, bold);
-    right(title.toUpperCase(), AMT, 8.5, bold);
-    page.drawLine({ start: { x: AMT - 80, y: y - 6 }, end: { x: AMT, y: y - 6 }, thickness: 1.5, color: ACCENT });
-    y -= 40;
-    text(s.property.name, M, 18, bold); y -= 16;
-    if (s.property.address && s.property.address !== s.property.name) { text(s.property.address, M, 9.5, regular, MUTED); y -= 13; }
-    text(metaLine, M, 9.5, regular, MUTED); y -= 22;
-  } else {
-    text(title, M, 16, bold); y -= 20;
-    text(s.property.name, M, 11, bold); y -= 14;
-    if (s.property.address && s.property.address !== s.property.name) { text(s.property.address, M, 9, regular, MUTED); y -= 12; }
-    text(metaLine, M, 9, regular, MUTED); y -= 22;
-  }
+  text(title, M, 16, bold); y -= 20;
+  text(s.property.name, M, 11, bold); y -= 14;
+  if (s.property.address && s.property.address !== s.property.name) { text(s.property.address, M, 9, regular, MUTED); y -= 12; }
+  text(metaLine, M, 9, regular, MUTED); y -= 22;
 
   const colHeads = () => {
     if (columns === 'total') return;
     let x = M + labelW;
-    for (const c of cols) { x += c.width; right(c.head, x - 2, landscape ? 6.6 : 8, bold, branded ? ACCENT : MUTED); }
+    for (const c of cols) { x += c.width; right(c.head, x - 2, landscape ? 6.6 : 8, bold, MUTED); }
     page.drawLine({ start: { x: M, y: y - 4 }, end: { x: AMT, y: y - 4 }, thickness: 0.6, color: RULE });
     y -= landscape ? 16 : 20;
   };
   const need = (h: number) => {
-    if (y - h >= M + (branded ? 14 : 0)) return;
-    page = doc.addPage([W, H]); pages.push(page); y = H - M;
+    if (y - h >= M) return;
+    page = doc.addPage([W, H]); y = H - M;
     text(`${s.property.name} · ${title}`, M, 8, regular, MUTED); y -= 16;
     colHeads();
   };
@@ -526,12 +517,11 @@ export async function pnlPdf(s: Statement): Promise<Uint8Array> {
     const lines = wrap(font, r.label, size, labelW - indent - 6);
     const h = lines.length * (size + 3) + (r.kind === 'heading' ? 6 : r.kind === 'grand' || r.kind === 'total' ? 6 : 1);
     need(h + 4);
-    if (r.kind === 'heading') { y -= 2; text(r.label.toUpperCase(), M, size, bold, branded ? ACCENT : INK); y -= size + 5; continue; }
+    if (r.kind === 'heading') { y -= 2; text(r.label.toUpperCase(), M, size, bold, INK); y -= size + 5; continue; }
     if (r.kind === 'section') { text(r.label, M, size, bold); y -= size + 3; continue; }
     if (r.kind === 'total' || r.kind === 'grand') {
       y -= 4;
-      if (branded) page.drawRectangle({ x: M - 4, y: y - 4, width: AMT - M + 8, height: size + 8, color: r.kind === 'grand' ? TINT : rgb(0.975, 0.965, 0.955) });
-      page.drawLine({ start: { x: M, y: y + size + 4 }, end: { x: AMT, y: y + size + 4 }, thickness: r.kind === 'grand' ? 1.2 : 0.8, color: r.kind === 'grand' && branded ? ACCENT : rgb(0.55, 0.55, 0.55) });
+      page.drawLine({ start: { x: M, y: y + size + 4 }, end: { x: AMT, y: y + size + 4 }, thickness: r.kind === 'grand' ? 1.2 : 0.8, color: rgb(0.55, 0.55, 0.55) });
     } else if (r.kind === 'subtotal') rule(0.4);
     lines.forEach((ln, i) => {
       text(ln, M + indent, size, font, r.kind === 'subtotal' ? MUTED : INK);
@@ -552,17 +542,24 @@ export async function pnlPdf(s: Statement): Promise<Uint8Array> {
     text('Notes', M, 9, bold, MUTED); y -= 12;
     for (const note of notes) for (const ln of wrap(regular, note, 8.5, AMT - M)) { need(12); text(ln, M, 8.5, regular, MUTED); y -= 11; }
   }
-  if (!branded) { y -= 6; need(12); text(`Prepared ${today()}.`, M, 8, regular, MUTED); }
-  if (branded) {
-    pages.forEach((pg, i) => {
-      const foot = `Prepared with Sollux · ${today()}`;
-      pg.drawLine({ start: { x: M, y: M - 6 }, end: { x: AMT, y: M - 6 }, thickness: 0.5, color: RULE });
-      pg.drawText(printable(regular, foot), { x: M, y: M - 18, size: 7.5, font: regular, color: MUTED });
-      const pn = `${i + 1} of ${pages.length}`;
-      pg.drawText(pn, { x: AMT - regular.widthOfTextAtSize(pn, 7.5), y: M - 18, size: 7.5, font: regular, color: MUTED });
-    });
-  }
+  y -= 6; need(12); text(`Prepared ${today()}.`, M, 8, regular, MUTED);
   return doc.save();
+}
+
+/** The statement on the Sollux templates: the same rows, notes and title the plain file prints. */
+function designedPdf(s: Statement): Promise<Uint8Array> {
+  const columns = s.picks.columns === 'months' && s.months.length > 12 ? 'monthly' : s.picks.columns;
+  const layout = s.picks.style === 'summary' ? 'summary' : columns === 'months' ? 'months' : 'classic';
+  const below = s.picks.debtService && s.picks.capital ? 'Financing and capital' : s.picks.debtService ? 'Financing' : s.picks.capital ? 'Capital spending' : '';
+  return designPnlPdf({
+    layout, columns: columns === 'monthly' ? 'monthly' : 'total',
+    title: statementTitle(s),
+    property: s.property,
+    months: s.months, from: s.from, to: s.to, basis: s.basis,
+    rows: fileRows(s), income: s.totals.income, noiMonths: s.totals.months.noi,
+    belowLabel: below || null,
+    notes: methodNotes(s), prepared: today(),
+  });
 }
 
 /** The statement as a spreadsheet: one row per line (no tenants, nothing left out), a column per month and the total. */
