@@ -483,12 +483,14 @@ export default function PnlStatementPage() {
                   <div className="flex rounded-lg overflow-hidden border border-white/10">
                     <button onClick={() => void pick({ ...s.picks, style: 'plain' })} className={seg(s.picks.style === 'plain')}>Plain</button>
                     <button onClick={() => void pick({ ...s.picks, style: 'branded' })} className={seg(s.picks.style === 'branded')}>Sollux letterhead</button>
+                    <button onClick={() => void pick({ ...s.picks, style: 'summary' })} className={seg(s.picks.style === 'summary')} title="Net operating income large, with each month’s, income and expenses side by side and the share of income">Owner summary</button>
                   </div>
                   <div className="flex rounded-lg overflow-hidden border border-white/10">
                     <button onClick={() => void pick({ ...s.picks, detail: 'lines' })} className={seg(s.picks.detail === 'lines')}>Every line</button>
                     <button onClick={() => void pick({ ...s.picks, detail: 'summary' })} className={seg(s.picks.detail === 'summary')} title="Rent as one line, utilities by kind (Water, Trash…), each other part as one line">Totals by kind</button>
                   </div>
                 </div>
+                {s.picks.style === 'summary' && <p className="text-xs text-gray-500 mt-2">The owner summary is one page of totals with each month’s net operating income; for a column per month, use the letterhead.</p>}
               </div>
               {anyChoice && (
                 <button onClick={() => void pick({ ...s.picks, off: [], charges: {}, reimbursements: 'income', noFees: false, debtService: false, capital: false, count: {}, set: {}, spread: false, adjust: { vacancyPct: null, managementPct: null, reservesPerUnit: null } })}

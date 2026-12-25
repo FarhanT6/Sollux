@@ -25,7 +25,7 @@ export type ReimbursementPick = 'income' | 'offset' | 'exclude' | 'neither';
  */
 export type CountHow = 'actual' | 'month' | 'average' | 'covered';
 export type Per = 'month' | 'total';
-export type FileStyle = 'plain' | 'branded';
+export type FileStyle = 'plain' | 'branded' | 'summary';
 export type FileDetail = 'lines' | 'summary';
 export type FileColumns = 'total' | 'monthly' | 'months';
 
@@ -99,7 +99,7 @@ export interface PnlPicks {
   /** Property tax and insurance spread evenly over the months (a T-12's months; the totals stay). */
   spread: boolean;
   adjust: Adjustments;
-  /** The files: plain, or on the Sollux letterhead. */
+  /** The files: plain, on the Sollux letterhead, or the owner summary (both drawn by services/pnlPdfDesign.ts). */
   style: FileStyle;
   /** The files: every line, or totals by kind (rent as one line, utilities by kind, each other section as one). */
   detail: FileDetail;
@@ -191,7 +191,7 @@ export function cleanPicks(v: unknown): PnlPicks {
     added,
     spread: o.spread === true,
     adjust: { vacancyPct: pct(adj.vacancyPct), managementPct: pct(adj.managementPct), reservesPerUnit: reserves != null && reserves > 0 ? reserves : null },
-    style: o.style === 'branded' ? 'branded' : 'plain',
+    style: o.style === 'branded' || o.style === 'summary' ? o.style : 'plain',
     detail: o.detail === 'summary' ? 'summary' : 'lines',
     columns: o.columns === 'monthly' || o.columns === 'months' ? o.columns : 'total',
   };
