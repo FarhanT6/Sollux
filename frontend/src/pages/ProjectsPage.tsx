@@ -23,7 +23,7 @@ import { useDataRefresh } from '../lib/dataChanged';
  */
 
 const STATUS_LABEL: Record<string, string> = { PLANNING: 'Planning', ACTIVE: 'Under construction', ON_HOLD: 'On hold', COMPLETE: 'Complete' };
-const METHODS = ['Bank wire', 'Remitly', 'Wise', 'Western Union', 'Xoom', 'MoneyGram', 'bKash', 'Cash (hand-carried)', 'Other'];
+const METHODS = ['Bank wire', 'TapTap Send', 'Remitly', 'Wise', 'Western Union', 'Xoom', 'MoneyGram', 'bKash', 'Through someone', 'Cash (hand-carried)', 'Other'];
 const n = (v: unknown) => (v == null || v === '' ? null : Number(v));
 
 type ProjectForm = { id?: string; name: string; country: string; city: string; address: string; description: string; localCurrency: string; budgetUsd: string; budgetLocal: string; floors: string; status: string; startDate: string; targetDate: string; notes: string };

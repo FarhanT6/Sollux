@@ -24,6 +24,7 @@ export const SECTIONS = {
   ],
   money: [
     { to: '/finances', label: 'Finances' },
+    { to: '/money-flow', label: 'Where it went' },
     { to: '/taxes', label: 'Taxes' },
     { to: '/insurance', label: 'Insurance' },
     { to: '/price-changes', label: 'Price changes' },

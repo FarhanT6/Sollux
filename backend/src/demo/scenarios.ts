@@ -1268,6 +1268,21 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'Money → Finances → P&L → P&L statement (or Quail Run Duplex + ADU → Overview → P&L statement)');
   }
 
+  // ── Where it went: a large check, the regular costs it did not need to cover, and the one-time costs ─────────
+  {
+    const checkDay = addDays(TODAY, -20);
+    await db.otherIncome.create({ data: { userId, category: 'OTHER', amount: 60_000, receivedDate: checkDay, description: 'Check from the land sale', method: 'CHECK' } });
+    await db.expense.create({ data: { userId, propertyId: P.imperial.id, category: 'CAPITAL_IMPROVEMENT', amount: 4_500, date: addDays(TODAY, -12), vendor: 'Desert Demolition Co', description: 'Demolition of the burned shed and excavation — first half', isCapEx: true } });
+    await db.expense.create({ data: { userId, propertyId: P.seaview.id, category: 'SUPPLIES', amount: 386.4, date: addDays(TODAY, -6), vendor: 'Coastal Lumber', description: 'Deck boards and fasteners' } });
+    await db.plannedSpend.create({ data: { userId, amount: 4_500, dueDate: addDays(TODAY, 6), description: 'Demolition and excavation — second half', category: 'CAPITAL_IMPROVEMENT', propertyId: P.imperial.id, payee: 'Desert Demolition Co' } });
+    const project = await db.developmentProject.findFirst({ where: { userId }, select: { id: true } });
+    if (project) await db.projectTransfer.create({ data: { projectId: project.id, date: addDays(TODAY, -9), amountUsd: 8_000, feeUsd: 4.99, method: 'TapTap Send', recipient: 'Site manager', purpose: 'STRUCTURE' } });
+    c.bump('expenses', 2);
+    scn('where-it-went', 'Where the money went: a large check, the regular costs and the one-time costs',
+      'Money → Where it went puts what came in against what went out: rent and regular income against the regular costs (loans, bills, cards), and the one-time costs — a demolition, materials, money sent to the project abroad by TapTap Send, a property tax installment, cash spent on personal things — by kind, with the date, what it was, what it was for and how it was paid. Start from the $60,000 check: what the one-time costs took of it, whether rent covered the regular costs, and what is left of it. The second half of the demolition is Coming up until it is marked paid, when it becomes the property’s expense. + One-time cost and + Money in add them there.',
+      'Money → Where it went → Start from money that came in: $60,000 · Check from the land sale');
+  }
+
   scn('everyday', 'Everyday situations across the portfolio',
     'Net-metering true-up (home SDG&E), escrowed home insurance and Seaview property tax, a premium-financed policy, a payment arrangement, a tenant falling behind with a 3-day notice and an eviction case, Section 8, a commercial NNN tenant, a pending lease, a vacant house in turnover, a property-tax default, insurance claims, code citations, repairs with messages, a project abroad, tax forms.',
     'Throughout');

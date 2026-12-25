@@ -832,6 +832,30 @@ export interface PropertyFile {
   /** An upload not read yet: Read it puts a policy's document on its account. */
   readable?: boolean;
 }
+/** Where it went (backend services/moneyFlow.ts): what came in, the regular costs, the one-time costs, what is left. */
+export interface FlowIn { date: string; amount: number; what: string; group: string; regular: boolean; ref: string }
+export interface FlowOut { date: string; amount: number; what: string; group: string; kind: 'regular' | 'oneTime'; for: string | null; how?: string | null; ref: string }
+export interface FlowGroup { group: string; total: number; count: number }
+export interface PlannedSpendT { id: string; amount: number; dueDate: string; description: string; category: string | null; for: string | null; propertyId: string | null; projectId: string | null; personal: boolean; payee: string | null }
+export interface MoneyFlowT {
+  from: string; to: string;
+  ins: FlowIn[]; outs: FlowOut[];
+  in: { total: number; regular: number; extra: number; groups: FlowGroup[] };
+  regular: { total: number; groups: FlowGroup[] };
+  oneTime: { total: number; groups: FlowGroup[] };
+  regularLeft: number; left: number;
+  fromSum: { amount: number; what: string; date: string; oneTime: number; shortfall: number; left: number } | null;
+  planned: PlannedSpendT[];
+  sums: { id: string; date: string; amount: number; what: string }[];
+}
+export const getMoneyFlow = (from: string, to: string, start?: string | null) =>
+  api.get<MoneyFlowT>('/money-flow', { params: { from, to, ...(start ? { start } : {}) } }).then(r => r.data);
+export interface PlannedSpendIn { amount: number; dueDate: string; description: string; category?: string | null; propertyId?: string | null; projectId?: string | null; personal?: boolean; payee?: string | null }
+export const addPlannedSpend = (d: PlannedSpendIn) => api.post('/money-flow/planned', d).then(r => r.data);
+export const updatePlannedSpend = (id: string, d: Partial<PlannedSpendIn>) => api.patch(`/money-flow/planned/${id}`, d).then(r => r.data);
+export const deletePlannedSpend = (id: string) => api.delete(`/money-flow/planned/${id}`);
+export const payPlannedSpend = (id: string, d: { date: string; amount?: number; method?: string | null }) => api.post(`/money-flow/planned/${id}/paid`, d).then(r => r.data);
+
 /** What reading an uploaded document did (backend services/documentFiling.ts). */
 export type DocumentFiling =
   | { outcome: 'policy'; accountId: string; provider: string; policyId: string | null; note: string }
