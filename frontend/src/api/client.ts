@@ -855,6 +855,39 @@ export const addPlannedSpend = (d: PlannedSpendIn) => api.post('/money-flow/plan
 export const updatePlannedSpend = (id: string, d: Partial<PlannedSpendIn>) => api.patch(`/money-flow/planned/${id}`, d).then(r => r.data);
 export const deletePlannedSpend = (id: string) => api.delete(`/money-flow/planned/${id}`);
 export const payPlannedSpend = (id: string, d: { date: string; amount?: number; method?: string | null }) => api.post(`/money-flow/planned/${id}/paid`, d).then(r => r.data);
+// The bank check (Where it went → Bank check): each connected account squared over a period, every line placed.
+export type BankLineKind = 'regular' | 'oneTime' | 'in' | 'move';
+export interface BankTrailLine {
+  id: string; accountId: string; accountName: string; date: string; amount: number; out: boolean; name: string; merchant: string | null;
+  group: string; kind: BankLineKind; what: string; recorded: string | null; how: 'record' | 'linked' | 'pair' | 'you' | 'words';
+  ownerKind: string | null; ownerNote: string | null;
+}
+export interface BankGroupTotal { group: string; total: number; count: number }
+export interface BankTrailT {
+  from: string; to: string; connected: boolean;
+  accounts: { id: string; name: string; start: number | null; end: number | null; in: number; out: number; balance: number | null; balanceOn: string | null; firstLine: string | null }[];
+  summary: {
+    start: number | null; end: number | null; in: number; out: number; between: number; betweenNet: number; toCash: number; fromCash: number;
+    outRecorded: { total: number; groups: BankGroupTotal[] }; outUnrecorded: { total: number; groups: BankGroupTotal[] };
+    inRecorded: { total: number; groups: BankGroupTotal[] }; inUnrecorded: { total: number; groups: BankGroupTotal[] };
+  };
+  lines: BankTrailLine[]; notConnected: string[]; notes: string[]; feed: { bank: string; ok: boolean; message?: string }[]; pending: number;
+  choices: { out: string[]; in: string[] };
+}
+export const getBankTrail = (from: string, to: string, refresh = false) =>
+  api.get<BankTrailT>('/money-flow/bank', { params: { from, to, ...(refresh ? { refresh: '1' } : {}) } }).then(r => r.data);
+export const labelBankLine = (id: string, d: { kind?: string | null; note?: string | null }) => api.patch(`/money-flow/bank-lines/${encodeURIComponent(id)}`, d).then(r => r.data);
+
+// Paid each month (Where it went → Month by month).
+export interface MonthLineT { date: string; amount: number; what: string; group: string; kind: 'regular' | 'oneTime'; for: string | null; how?: string | null; source: 'sollux' | 'bank'; ref: string }
+export interface MonthRowT { group: string; kind: 'regular' | 'oneTime'; total: number; byMonth: Record<string, number>; bankOnly: Record<string, number>; items: { what: string; total: number; byMonth: Record<string, number> }[] }
+export interface MoneyByMonthT {
+  months: string[]; from: string; to: string; rows: MonthRowT[];
+  totals: { regular: Record<string, number>; oneTime: Record<string, number>; all: Record<string, number>; bankOnly: Record<string, number> };
+  lines: MonthLineT[]; connected: boolean; bankFrom: string | null;
+}
+export const getMoneyByMonth = (months: number, through?: string | null) =>
+  api.get<MoneyByMonthT>('/money-flow/months', { params: { months, ...(through ? { through } : {}) } }).then(r => r.data);
 
 /** What reading an uploaded document did (backend services/documentFiling.ts). */
 export type DocumentFiling =

@@ -139,3 +139,80 @@ export function isPaymentEcho(description: string | null | undefined, amount: nu
   const day = Date.parse(date);
   return payments.some(p => Math.abs(p.amount - amount) < 0.01 && Math.abs(Date.parse(p.date) - day) <= 3 * 86_400_000);
 }
+
+// ── Paid each month ────────────────────────────────────────────────────────
+
+export interface MonthLine {
+  date: string;
+  amount: number;
+  what: string;
+  group: string;
+  kind: FlowKind;
+  for: string | null;
+  how?: string | null;
+  /** A record in Sollux, or a bank line with no record (counted so the month is whole). */
+  source: 'sollux' | 'bank';
+  ref: string;
+}
+
+export interface MonthRow {
+  group: string;
+  kind: FlowKind;
+  total: number;
+  byMonth: Record<string, number>;
+  /** Of each month's figure, what only the bank shows. */
+  bankOnly: Record<string, number>;
+  items: { what: string; total: number; byMonth: Record<string, number> }[];
+}
+
+/** The months from `last` back, oldest first: YYYY-MM. */
+export function monthsBack(last: string, count: number): string[] {
+  const [y, m] = last.split('-').map(Number);
+  const out: string[] = [];
+  for (let i = count - 1; i >= 0; i--) {
+    const d = new Date(Date.UTC(y, m - 1 - i, 1));
+    out.push(d.toISOString().slice(0, 7));
+  }
+  return out;
+}
+
+/**
+ * What was paid toward each kind of cost each month — utilities, insurance, card payments, loans, property tax… —
+ * each kind with the companies or accounts in it, and each month's regular, one-time and whole total.
+ */
+export function paidByMonth(lines: MonthLine[], months: string[]): {
+  rows: MonthRow[];
+  totals: { regular: Record<string, number>; oneTime: Record<string, number>; all: Record<string, number>; bankOnly: Record<string, number> };
+} {
+  const inRange = new Set(months);
+  const rows = new Map<string, MonthRow & { itemMap: Map<string, { what: string; total: number; byMonth: Record<string, number> }> }>();
+  const zero = () => Object.fromEntries(months.map(m => [m, 0])) as Record<string, number>;
+  const totals = { regular: zero(), oneTime: zero(), all: zero(), bankOnly: zero() };
+  for (const l of lines) {
+    const m = l.date.slice(0, 7);
+    if (!inRange.has(m)) continue;
+    const row = rows.get(l.group) ?? { group: l.group, kind: l.kind, total: 0, byMonth: zero(), bankOnly: zero(), items: [], itemMap: new Map() };
+    row.total = r2(row.total + l.amount);
+    row.byMonth[m] = r2(row.byMonth[m] + l.amount);
+    if (l.source === 'bank') { row.bankOnly[m] = r2(row.bankOnly[m] + l.amount); totals.bankOnly[m] = r2(totals.bankOnly[m] + l.amount); }
+    const key = l.what.trim().toLowerCase();
+    const item = row.itemMap.get(key) ?? { what: l.what, total: 0, byMonth: zero() };
+    item.total = r2(item.total + l.amount);
+    item.byMonth[m] = r2(item.byMonth[m] + l.amount);
+    row.itemMap.set(key, item);
+    rows.set(l.group, row);
+    totals[l.kind][m] = r2(totals[l.kind][m] + l.amount);
+    totals.all[m] = r2(totals.all[m] + l.amount);
+  }
+  const rank = (r: MonthRow) => {
+    const order = r.kind === 'regular' ? REGULAR_ORDER : ONE_TIME_ORDER;
+    const i = order.indexOf(r.group);
+    return (r.kind === 'regular' ? 0 : 100) + (i < 0 ? 50 : i);
+  };
+  return {
+    rows: [...rows.values()]
+      .map(({ itemMap, ...r }) => ({ ...r, items: [...itemMap.values()].sort((a, b) => b.total - a.total) }))
+      .sort((a, b) => rank(a) - rank(b) || b.total - a.total),
+    totals,
+  };
+}

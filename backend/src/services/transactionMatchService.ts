@@ -348,9 +348,16 @@ export async function syncTransactionsForItem(plaidItemId: string) {
   let cursor = plaidItem.plaidTxCursor ?? undefined;
   let added = 0;
   let hasMore = true;
+  // Every line is kept as well (services/bankLines.ts), on every account of the login — not only the ones matched
+  // below — so Where it went can square each account and find the money that left with no record in Sollux.
+  const { keepBankLines } = await import('./bankLines');
+  const everyAccount = new Map((await db.bankAccount.findMany({ where: { plaidItemId: plaidItem.id, plaidAccountId: { not: null } }, select: { id: true, plaidAccountId: true } })).map(a => [a.plaidAccountId!, a.id]));
 
   while (hasMore) {
     const resp = await plaidClient.transactionsSync({ access_token: accessToken, cursor });
+    await keepBankLines(plaidItem.userId, everyAccount, [...resp.data.added, ...resp.data.modified] as any,
+      resp.data.removed.map(r => r.transaction_id).filter((id): id is string => !!id))
+      .catch(err => console.warn('[BankLines] not kept:', err instanceof Error ? err.message : err));
 
     // A transfer is reported twice: pending, then posted under a new id
     // (pending_transaction_id points back), and the pending one is then
