@@ -321,7 +321,11 @@ setTimeout(figureCheck, 6 * 60_000);
 // Accounts on autopay: each bill is recorded paid on its autopay date (services/autopay.ts).
 const autopay = () => import('../services/autopay').then(m => m.settleAllAutopay())
   .then(n => { if (n) console.log(`[Autopay] Recorded ${n} autopay payment(s)`); })
-  .catch(err => console.warn('[Autopay] failed:', err instanceof Error ? err.message : err));
+  .catch(err => console.warn('[Autopay] failed:', err instanceof Error ? err.message : err))
+  // Insurance paid for a term at once, as a bill a month of the term (services/termPremium.ts).
+  .then(() => import('../services/termPremium')).then(m => m.spreadPaidTerms())
+  .then(n => { if (n) console.log(`[TermPremium] ${n} paid term premium(s) spread over their months`); })
+  .catch(err => console.warn('[TermPremium] failed:', err instanceof Error ? err.message : err));
 setInterval(autopay, 60 * 60_000);
 setTimeout(autopay, 3 * 60_000);
 

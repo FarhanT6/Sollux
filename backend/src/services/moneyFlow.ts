@@ -50,7 +50,7 @@ export async function moneyFlow(userId: string, from: string, to: string, startI
     db.otherIncome.findMany({ where: { userId, receivedDate: inRange }, select: { id: true, amount: true, receivedDate: true, description: true, category: true, isRecurring: true, method: true } }),
     db.payment.findMany({
       where: { status: 'PAID', paymentDate: inRange, utilityAccount: { property: { userId } } },
-      select: { id: true, amount: true, feeAmount: true, paymentDate: true, paymentMethod: true, utilityAccount: { select: { providerName: true, category: true, isPersonal: true, property: { select: { nickname: true, address: true } } } } },
+      select: { id: true, amount: true, feeAmount: true, paymentDate: true, paymentMethod: true, splitGroupId: true, utilityAccount: { select: { providerName: true, category: true, isPersonal: true, property: { select: { nickname: true, address: true } } } } },
     }),
     db.loanPayment.findMany({
       where: { date: inRange, loan: { userId, utilityAccountId: null } },
@@ -82,9 +82,14 @@ export async function moneyFlow(userId: string, from: string, to: string, startI
     ...loanPays.map(l => ({ amount: num(l.amount), date: iso(l.date) })),
   ];
   const outs: FlowOut[] = [];
+  const inParts = new Map<string, FlowOut>();
   for (const b of bills) {
     const g = billGroup(b.utilityAccount.category);
+    // One payment kept in parts (over several bills, or a term premium's months) is one payment here.
+    const whole = b.splitGroupId ? inParts.get(`${b.splitGroupId}|${iso(b.paymentDate)}`) : undefined;
+    if (whole) { whole.amount = r2(whole.amount + num(b.amount) + num(b.feeAmount)); continue; }
     outs.push({ date: iso(b.paymentDate), amount: r2(num(b.amount) + num(b.feeAmount)), what: b.utilityAccount.providerName, ...g, for: b.utilityAccount.isPersonal ? 'Personal' : placeName(b.utilityAccount.property), how: b.paymentMethod, ref: `payment:${b.id}` });
+    if (b.splitGroupId) inParts.set(`${b.splitGroupId}|${iso(b.paymentDate)}`, outs[outs.length - 1]);
   }
   for (const l of loanPays) outs.push({ date: iso(l.date), amount: num(l.amount), what: l.loan.lender, group: 'Mortgages & loans', kind: 'regular', for: l.loan.isPersonal ? 'Personal' : placeName(l.loan.property), how: l.method, ref: `loanpay:${l.id}` });
   for (const c of cardPays) outs.push({ date: iso(c.date), amount: num(c.amount), what: `${c.card.name}${c.card.last4 ? ` ····${c.card.last4}` : ''}`, group: 'Credit cards', kind: 'regular', for: 'Personal', how: c.method, ref: `cardpay:${c.id}` });

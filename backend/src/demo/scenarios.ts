@@ -445,7 +445,9 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     await db.insurancePolicy.upsert({ where: { utilityAccountId: c.premiumFinanceAccountId }, create: { propertyId: P.seaview.id, utilityAccountId: c.premiumFinanceAccountId, ...placeholder }, update: placeholder });
     await fillPolicyFromFinance(c.premiumFinanceAccountId);
     // Last year's term: the broker's proposal with the carrier's quote — premium, taxes and fees, the agency fee, limits.
-    const start = addMonths(TODAY, -15), end = addMonths(start, 12);
+    // It ended the day this term's installments began.
+    const firstDue = (await db.statement.findFirst({ where: { utilityAccountId: c.premiumFinanceAccountId, isDownPayment: true }, select: { dueDate: true } }))?.dueDate;
+    const end = firstDue ?? addMonths(TODAY, -3), start = addMonths(end, -12);
     const premium = 3_880, tax = 116.4, stamp = 6.98, fee = 150, agency = 75, company = r2(premium + tax + stamp + fee);
     const docKey = `${userId}/documents/seaview-liability-proposal.pdf`;
     const written = await c.writePdf(docKey, 'Sample Brokerage — proposal and carrier quote', [
@@ -468,8 +470,8 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     await db.document.create({ data: { userId, propertyId: P.seaview.id, category: 'INSURANCE', title: 'Seabright declarations.pdf', s3Key: decWritten ?? decKey, sourceType: 'UPLOAD' } });
     c.bump('documents');
     scn('insurance-not-loan', 'Insurance paid through premium financing, and a policy document read in full',
-      'A premium finance agreement’s account is insurance: the policy shows first, and the agreement below it as how the premium is paid (APR, finance charge, payments left) — counted as insurance, never a loan; an account Add made a LOAN account before is put back once. Last year’s broker proposal filled that term’s policy part by part — premium, surplus lines tax, stamping and policy fees, the agency’s fee, a month of it, each limit and the deductible — kept as the account’s history with its document, and billed as one Term premium covering the term. On the property’s Documents tab that proposal is listed once (not again for its bill), and the declarations uploaded there has Read it, which puts an uploaded policy on its account.',
-      `${P.seaview.nickname} → Harbor Premium Finance (Policy → Previous; the Term premium bill); ${P.seaview.nickname} → Documents → Insurance`);
+      'A premium finance agreement’s account is insurance: the policy shows first, and the agreement below it as how the premium is paid (APR, finance charge, payments left) — counted as insurance, never a loan; an account Add made a LOAN account before is put back once. Last year’s broker proposal filled that term’s policy part by part — premium, surplus lines tax, stamping and policy fees, the agency’s fee, a month of it, each limit and the deductible — kept as the account’s history with its document, and its premium, paid for the term at once, on the statement list as a bill a month (Premium, month 1 of 12 …), each with its share of the premium, taxes and fees — so a profit and loss of this year has the months of it that fell in this year. On Add, the account a file goes to is found by typing (property, company, kind or number), the likely ones for the file first. On the property’s Documents tab that proposal is listed once (not again for its bill), and the declarations uploaded there has Read it, which puts an uploaded policy on its account.',
+      `${P.seaview.nickname} → Harbor Premium Finance (Policy → Previous; the statements marked Premium, month … of 12); ${P.seaview.nickname} → Documents → Insurance`);
   }
 
   // ── 6. An insurer's installments read wrong; line them up with the insurer's records ────────────

@@ -475,7 +475,7 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
   const seaTrash = await utility({ p: sea, provider: 'Waste Management', slug: 'wm', category: 'TRASH', base: 168.4, season: 'flat', day: 11, habit: 'autopay', source: 'portal' });
   await utility({ p: sea, provider: 'SDG&E', slug: 'sdge', category: 'ELECTRIC', base: 74, season: 'summer', day: 19, habit: 'autopay', source: 'portal', serviceLabel: 'House meter (common areas)' });
   await utility({ p: sea, provider: 'SoCalGas', slug: 'socal-gas', category: 'GAS', base: 96, season: 'winter', day: 23, habit: 'plan', source: 'email' });
-  await utility({ p: st, provider: 'SDG&E', slug: 'sdge', category: 'ELECTRIC', base: 205, season: 'summer', day: 14, habit: 'late', lateFee: 18.5, source: 'portal', serviceLabel: 'Suite 100', growth: 1.32 });
+  await utility({ p: st, provider: 'SDG&E', slug: 'sdge', category: 'ELECTRIC', base: 205, season: 'summer', day: 14, habit: 'late', lateFee: 18.5, source: 'portal', serviceLabel: 'Suite 100', growth: 1.45 });
   await utility({ p: st, provider: 'SDG&E', slug: 'sdge', category: 'ELECTRIC', base: 41, season: 'summer', day: 14, habit: 'autopay', source: 'portal', serviceLabel: 'Apartments' });
   await utility({ p: st, provider: 'City of Oceanside', slug: 'city-oceanside', category: 'WATER', cadence: 'BIMONTHLY', base: 162, season: 'summer', day: 8, habit: 'ontime', source: 'portal' });
   await utility({ p: st, provider: 'Waste Management', slug: 'wm', category: 'TRASH', base: 211.75, season: 'flat', day: 11, habit: 'ontime', source: 'email' });

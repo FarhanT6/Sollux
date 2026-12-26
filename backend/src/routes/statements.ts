@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { spreadPaidTerms } from '../services/termPremium';
 import { z } from 'zod';
 import { db } from '../config/db';
 import { Prisma } from '@prisma/client';
@@ -295,6 +296,7 @@ router.patch('/:id', async (req, res, next) => {
         ...(data.paidOverride !== undefined && { paidOverride: data.paidOverride }),
       },
     });
+    if (data.paidOverride === 'PAID') await spreadPaidTerms({ utilityAccountId: statement.utilityAccountId }).catch(() => 0);
     res.json(updated);
   } catch (err) { next(err); }
 });

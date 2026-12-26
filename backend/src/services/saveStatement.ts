@@ -196,6 +196,8 @@ export async function saveStatement(o: SaveStatementInput): Promise<{ id: string
   await markEscrowedStatements(accountId);
   await reconcileRecent(accountId).catch(() => {});
   await settleCarriedFees(accountId).catch(() => {});
+  // The insurer's own bill for a term whose premium was spread over its months: it stands for them all.
+  await import('./termPremium').then(m => m.dropSharesFor(id)).catch(e => console.warn('[TermPremium] not checked:', e?.message ?? e));
   // A payment the provider put on a newer bill, or did not credit (services/providerActivity.ts): the owner is told.
   await checkBillCredited(id).catch(e => console.warn('[Credits] check failed:', e?.message ?? e));
   // A credit the provider promised: on this bill, or missing from the bill it was due on (services/promisedCredits.ts).
