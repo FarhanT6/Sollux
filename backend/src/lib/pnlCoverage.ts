@@ -12,9 +12,13 @@
  * A tax year billed in two installments is each installment over its own six months, with the late penalty and cost on
  * it (a charge of its own, left out with the late fees), so January to June 2026 is 2025-26's 2nd installment as the
  * county's bill has it. Months are cut from the running total, never each rounded: a twelfth rounded and added six
- * times read a $683.12 year's half as $341.58, not $341.56. Pure.
+ * times read a $683.12 year's half as $341.58, not $341.56.
+ *
+ * Tax left unpaid after June 30 in California carries 1.5% a month (`backTaxLine`): each month's interest is that
+ * month's cost, a line of its own that goes with the late fees. Pure.
  */
 import type { PnlLine } from './pnlStatement';
+import { backTaxInterestByMonth, firstYear, type UnpaidTax } from './propertyTaxRules';
 
 export interface TaxYearIn {
   id: string; taxYear: string; annual: number; escrowed?: boolean;
@@ -22,6 +26,23 @@ export interface TaxYearIn {
   installments?: [number, number] | null;
   /** The late penalty and cost on each. */
   penalties?: [number, number];
+  /** Installments paid late with no penalty on file: said on its line when the months it covers are shown. */
+  lateNoPenalty?: { n: 1 | 2 }[];
+}
+/** A tax year with tax left unpaid after its June 30 (lib/propertyTaxRules.ts `yearInstallments`). */
+export interface BackTaxYear { taxYear: string; unpaid: UnpaidTax[] }
+/** An unpaid (defaulted) year on file, and what was paid on it. */
+export interface BackTaxDefault {
+  taxYear: string;
+  /** Later unpaid years its redemption also pays. */
+  covers: string[];
+  status: string; redeemedOn: string | null;
+  /** Its own figures, for one whose tax years are not on file. */
+  taxAmount: number | null; penalties: number | null;
+  /** What the county asks to redeem it, and through when. */
+  toRedeem: number | null; goodThrough: string | null;
+  /** What is left on its plan, and the payments logged (plan installments, the redemption). */
+  planBalance: number | null; payments: { date: string; amount: number }[];
 }
 /** The charge kind every line's late fees and penalties go under. */
 export const FEE_KEY = 'late-fees-penalties';
@@ -100,9 +121,11 @@ export function taxCoverage(years: TaxYearIn[], months: string[], o: { fiscal: b
     const tax = zero(), late = zero(), m = zero();
     c.months.forEach((mo, i) => { if (mine.includes(mo)) { tax[mo] = taxBy[i]; late[mo] = lateBy[i]; m[mo] = r2(taxBy[i] + lateBy[i]); } });
     const lateTotal = r2(Object.values(late).reduce((a, v) => a + v, 0));
+    const asks = (y.lateNoPenalty ?? []).filter(l => c.months.some((mo, i) => mine.includes(mo) && (!y.installments || (i < 6 ? 1 : 2) === l.n)))
+      .map(l => `the ${l.n === 1 ? '1st' : '2nd'} installment was paid late with no penalty on file: open the year on the Tax tab to add it`);
     lines.push({
       key: `cover:tax:${y.id}`, label: `Tax year ${y.taxYear}`, link: o.link ?? null, months: m,
-      sub: `${mine.length < 12 ? `${periodWords(mine)} only, ${mine.length} of its 12 months` : periodWords(mine)} · ${money(y.annual)} for the tax year${lateTotal > 0 ? `, ${money(lateTotal)} late penalties in these months` : ''}`,
+      sub: `${mine.length < 12 ? `${periodWords(mine)} only, ${mine.length} of its 12 months` : periodWords(mine)} · ${money(y.annual)} for the tax year${lateTotal > 0 ? `, ${money(lateTotal)} late penalties in these months` : ''}${asks.map(a => ` · ${a}`).join('')}`,
       ...(lateTotal > 0 ? { charges: [
         { key: 'tax', label: 'Tax', months: tax, total: r2(Object.values(tax).reduce((a, v) => a + v, 0)), bills: 1 },
         { key: FEE_KEY, label: 'Late penalties and costs', months: late, total: lateTotal, bills: 1, fee: true },
@@ -135,6 +158,71 @@ export function taxCoverage(years: TaxYearIn[], months: string[], o: { fiscal: b
     gaps.push({ section: 'PROPERTY_TAX', key, label: `Tax year ${label}`, period: periodWords(list), estimate: near ? est : null, estimatedFrom: near?.y.taxYear ?? null });
   }
   return { lines, gaps };
+}
+
+/**
+ * The interest a California county adds to tax left unpaid after June 30, by the month it is for: 1.5% of the tax a
+ * month from July 1 until it is paid. On a plan of redemption it runs on what is left of the plan. What a redemption
+ * came to beyond the tax, its penalties and this interest (the redemption fee, costs) is in the month it was paid;
+ * while it is open, those are only named. One line, all of it a late charge; null when nothing falls in the months.
+ */
+export function backTaxLine(years: BackTaxYear[], defaults: BackTaxDefault[], months: string[], o: { asOf: string; since?: string | null; link?: string | null }): PnlLine | null {
+  const all: Record<string, number> = {};
+  const add = (m: string, v: number) => { all[m] = r2((all[m] ?? 0) + v); };
+  const same = (a: string, b: string) => firstYear(a) != null && firstYear(a) === firstYear(b);
+  const total = (r: Record<string, number>) => r2(Object.values(r).reduce((a, v) => a + v, 0));
+  const taxed: { taxYear: string; tax: number }[] = [];
+  const done = new Set<BackTaxYear>();
+  let open: string | null = null;
+  const interestOf = (list: BackTaxYear[], left: (m: string) => number) => {
+    const by: Record<string, number> = {};
+    for (const y of list) for (const u of y.unpaid) for (const [m, v] of Object.entries(backTaxInterestByMonth(u))) by[m] = r2((by[m] ?? 0) + r2(v * left(m)));
+    return by;
+  };
+  for (const d of defaults) {
+    const names = [d.taxYear, ...d.covers];
+    let mine = years.filter(y => !done.has(y) && y.unpaid.length > 0 && names.some(n => same(n, y.taxYear)));
+    const fy = firstYear(d.taxYear);
+    // Its tax years are not on file: the default's own tax figure.
+    if (!mine.length && !years.some(y => names.some(n => same(n, y.taxYear))) && fy != null && d.taxAmount && d.taxAmount > 0) {
+      const end = d.redeemedOn ?? (d.status === 'REDEEMED' ? null : o.asOf);
+      if (end) mine = [{ taxYear: d.taxYear, unpaid: [{ tax: d.taxAmount, penalty: d.penalties ?? 0, from: `${fy + 1}-07`, until: (end < o.asOf ? end : o.asOf).slice(0, 7) }] }];
+    }
+    if (!mine.length) continue;
+    mine.forEach(y => done.add(y));
+    const paid = [...d.payments].sort((a, b) => a.date.localeCompare(b.date));
+    const paidIn = r2(paid.reduce((t, p) => t + p.amount, 0));
+    // On a plan, interest runs on the part not paid yet.
+    const plan = d.planBalance != null && d.planBalance > 0 && paidIn > 0 ? d.planBalance + paidIn : null;
+    const left = (m: string) => (plan ? Math.max(0, 1 - paid.filter(p => p.date.slice(0, 7) < m).reduce((t, p) => t + p.amount, 0) / plan) : 1);
+    const by = interestOf(mine, left);
+    for (const [m, v] of Object.entries(by)) add(m, v);
+    const tax = r2(mine.reduce((t, y) => t + y.unpaid.reduce((a, u) => a + u.tax, 0), 0));
+    const penalty = r2(mine.reduce((t, y) => t + y.unpaid.reduce((a, u) => a + u.penalty, 0), 0));
+    taxed.push(...mine.map(y => ({ taxYear: y.taxYear, tax: r2(y.unpaid.reduce((a, u) => a + u.tax, 0)) })));
+    const known = r2(tax + penalty + total(by));
+    if (d.status === 'REDEEMED' && paid.length) {
+      const fees = r2(paidIn - known);
+      if (fees > 0.02) add(paid[paid.length - 1].date.slice(0, 7), fees);
+    } else if (d.toRedeem && d.status !== 'REDEEMED' && !plan) {
+      const fees = d.goodThrough?.slice(0, 7) === o.asOf.slice(0, 7) ? r2(d.toRedeem - known) : 0;
+      open = `the county asks ${money(d.toRedeem)} to redeem it${d.goodThrough ? ` through ${dayWords(d.goodThrough)}` : ''}${fees > 1 ? `, ${money(fees)} of it other fees, counted when you pay them` : ''}`;
+    }
+  }
+  // Years paid after their June 30, or on the county's delinquent roll, with no default on file.
+  const loose = years.filter(y => !done.has(y) && y.unpaid.length > 0);
+  for (const [m, v] of Object.entries(interestOf(loose, () => 1))) add(m, v);
+  taxed.push(...loose.map(y => ({ taxYear: y.taxYear, tax: r2(y.unpaid.reduce((a, u) => a + u.tax, 0)) })));
+
+  const shown = Object.fromEntries(months.map(m => [m, !o.since || m >= o.since.slice(0, 7) ? all[m] ?? 0 : 0]));
+  const sum = total(shown);
+  if (!(sum > 0)) return null;
+  const list = [...taxed].sort((a, b) => (firstYear(a.taxYear) ?? 0) - (firstYear(b.taxYear) ?? 0));
+  return {
+    key: 'cover:backtax', label: 'Interest on unpaid property tax', link: o.link ?? null, months: shown,
+    sub: `1.5% a month on ${money(list.reduce((t, y) => r2(t + y.tax), 0))} left unpaid from ${list.length > 1 ? `${list[0].taxYear} to ${list[list.length - 1].taxYear}` : list[0].taxYear}${open ? ` · ${open}` : ''}`,
+    charges: [{ key: FEE_KEY, label: 'Interest on unpaid tax', months: shown, total: sum, bills: 1, fee: true }],
+  };
 }
 
 /** Each day of the months shown (as UTC ms), from `since` when the property was bought within them. */

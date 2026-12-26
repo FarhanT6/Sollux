@@ -420,7 +420,7 @@ export function fileLabel(section: string, l: Pick<PickedLine, 'key' | 'label' |
   if (section === 'PROPERTY_TAX') {
     if (l.key.startsWith('account:')) return { name: SECTION_LABELS.PROPERTY_TAX, merge: true };
     const months = Object.keys(l.counted).filter(m => Math.abs(l.counted[m]) > 0.004).sort();
-    if (l.countedBy === 'covered' && months.length > 0 && months.length < 12) return { name: `${plain.replace(/ \(estimated\)$/, '')} (${periodWords(months)} only${l.missing ? ', estimated' : ''})`, merge: false };
+    if (l.countedBy === 'covered' && l.key.startsWith('cover:tax') && months.length > 0 && months.length < 12) return { name: `${plain.replace(/ \(estimated\)$/, '')} (${periodWords(months)} only${l.missing ? ', estimated' : ''})`, merge: false };
   }
   return { name: plain, merge: false };
 }

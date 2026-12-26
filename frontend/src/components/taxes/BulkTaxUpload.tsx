@@ -54,7 +54,7 @@ export default function BulkTaxUpload({ properties, onClose, onDone, initialFile
           status: f.status ?? 'UNPAID', notes: f.notes ?? null,
           installment1Delinquent: f.installment1Delinquent ?? null, installment2Delinquent: f.installment2Delinquent ?? null, billNumber: f.billNumber ?? null,
           landValue: num(f.landValue), improvementValue: num(f.improvementValue), marketValue: num(f.marketValue), exemptionsValue: num(f.exemptionsValue),
-          exemptionsNote: f.exemptionsNote ?? null, baseYear: f.baseYear ?? null, taxRate: num(f.taxRate), penaltiesOwed: num(f.penaltiesOwed), balanceOwed: num(f.balanceOwed),
+          exemptionsNote: f.exemptionsNote ?? null, baseYear: f.baseYear ?? null, taxRate: num(f.taxRate), installment1Penalty: num(f.installment1Penalty), installment2Penalty: num(f.installment2Penalty), penaltiesOwed: num(f.penaltiesOwed), balanceOwed: num(f.balanceOwed),
           specialAssessments: Array.isArray(f.specialAssessments) ? f.specialAssessments.filter((a: any) => a?.name && Number.isFinite(Number(a.amount))).map((a: any) => ({ ...a, amount: Number(a.amount) })) : [],
           file: page,
         });

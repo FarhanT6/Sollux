@@ -153,6 +153,51 @@ export function parseMptsBill(text: string): MptsBill {
   return out;
 }
 
+/** A year's mailed bill (mptsOriginalBillUrl), as it stands today: what was charged, what was paid and when. */
+export interface MailedBill {
+  fy: number; annual: number;
+  /** The two installments without their late penalties, and the penalty (the 2nd's cost included) on each. */
+  installments: [number, number]; penalties: [number, number];
+  paid: [string | null, string | null]; delinquent: [string | null, string | null];
+  net: number | null; land: number | null; improvements: number | null; exemptions: number | null; billDate: string | null;
+}
+
+/**
+ * The bill PDF's text (services/pdfForms.ts `layoutText`): "PENALTY & COST $41.01", "1st INSTALLMENT $451.15 2nd
+ * INSTALLMENT $410.14", under each "PAID ON 12/12/2025" or "DELINQUENT AFTER 04/10/2026", the total. An installment
+ * paid or left past its date prints with its penalty inside, and the county's page for a year paid in full is gone, so
+ * the bill is the only place that says a paid year was paid late. Taken only when the halves come out equal once the
+ * penalties are off, as California's are; null for any other bill, or a reprint headed with another year.
+ */
+export function parseMailedBill(text: string): MailedBill | null {
+  const flat = text.replace(/[ \t]+/g, ' ');
+  const head = flat.match(/COUNTY\s+((?:19|20)\d{2})\s*[-–]\s*((?:19|20)\d{2})\s+PROPERTY TAX BILL/i);
+  const stub = flat.match(/TAX YEAR:\s*((?:19|20)\d{2})\b/i);
+  const box = flat.match(/1st\s+INSTALLMENT\s*\$\s*([\d,]+\.\d{2})\s*2nd\s+INSTALLMENT\s*\$\s*([\d,]+\.\d{2})([\s\S]{0,400}?)(?=PAYMENT STUB)/i);
+  const extra = money(flat.match(/PENALTY\s*&\s*COST\s*\$\s*([\d,]+\.\d{2})/i)?.[1]);
+  if (!head || !box || extra == null) return null;
+  const fy = Number(head[1]);
+  if (Number(head[2]) !== fy + 1 || (stub && Number(stub[1]) !== fy)) return null;
+  const a = money(box[1])!, b = money(box[2])!, annual = r2(a + b - extra), half = r2(annual / 2);
+  const total = money(box[3].match(/\$\s*([\d,]+\.\d{2})/)?.[1]);
+  if (!(annual > 0) || Math.abs(half * 2 - annual) > 0.011 || (total != null && Math.abs(total - (a + b)) > 0.02)) return null;
+  const penalties: [number, number] = [r2(a - half), r2(annual === r2(half * 2) ? b - half : b - r2(annual - half))];
+  if (penalties.some(p => p < 0) || Math.abs(penalties[0] + penalties[1] - extra) > 0.02) return null;
+  const marks = [...box[3].matchAll(/(PAID ON|DELINQUENT AFTER)\s+(\d{1,2}\/\d{1,2}\/\d{4})/gi)].slice(0, 2);
+  if (marks.length < 2) return null;
+  const on = (i: 0 | 1, k: RegExp) => (k.test(marks[i][1]) ? mdy(marks[i][2]) : null);
+  const row = (k: RegExp) => { const m = flat.match(k); return m ? money(m[1]) : null; };
+  return {
+    fy, annual, installments: [half, r2(annual - half)], penalties,
+    paid: [on(0, /paid/i), on(1, /paid/i)], delinquent: [on(0, /delinq/i), on(1, /delinq/i)],
+    net: row(/NET TAXABLE VALUE\s+(?:[\d,]+\s+)*?([\d,]+)\s*(?:\n|$)/i),
+    land: row(/\bLAND\s+[\d,]+\s+[\d,]+\s+([\d,]+)/i),
+    improvements: row(/STRUCTURAL IMPROVEMENTS\s+[\d,]+\s+[\d,]+\s+([\d,]+)/i),
+    exemptions: ((v: number | null) => (v == null ? null : Math.abs(v)))(row(/EXEMPTION\s+-?[\d,]+\s+-?[\d,]+\s+(-?[\d,]+)/i)),
+    billDate: mdy(flat.match(/Original bill date\s*(\d{1,2}\/\d{1,2}\/\d{4})/i)?.[1]),
+  };
+}
+
 /**
  * A year's bill on apps.mptsweb.com as it stands on this year's roll (no roll year): the PDF, or with `page` the
  * accessible web page. For a past year left unpaid that is a reprint headed with this year ("2026 - 2027 PROPERTY
@@ -177,8 +222,12 @@ export const fiscalLabel = (fy: number) => `${fy}-${fy + 1}`;
 const isOnePercent = (c: MptsCharge) => c.code === '00001' || /^1\s*PERCENT/i.test(c.description);
 const lastOfMonth = (today: string) => { const [y, m] = today.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); };
 
-/** One year from its Tax Details page and its bill (when read). California's installments: Nov 1 and Feb 1. */
-export function mptsYear(d: MptsDetails, bill: MptsBill | null, pageUrl: string, defaultNumber: string | null): LookupYear {
+/**
+ * One year from its Tax Details page and its bill (when read). California's installments: Nov 1 and Feb 1. The page of
+ * a year on the delinquent roll puts all of its tax in the 2nd installment and its interest in what is owed; its
+ * mailed bill (`mailed`) has the two installments, the penalty on each and any paid before it defaulted.
+ */
+export function mptsYear(d: MptsDetails, bill: MptsBill | null, pageUrl: string, defaultNumber: string | null, mailed: MailedBill | null = null): LookupYear {
   const sum = (f: (c: MptsCharge) => number) => r2(d.charges.reduce((t, c) => t + f(c), 0));
   const base = [sum(c => c.first), sum(c => c.second)];
   const annual = sum(c => c.total) || r2(base[0] + base[1]);
@@ -187,8 +236,11 @@ export function mptsYear(d: MptsDetails, bill: MptsBill | null, pageUrl: string,
     const amount = base[n] > 0 ? base[n] : i.totalDue > 0 ? i.totalDue : null;
     const shown = base[n] > 0 || i.totalDue > 0;
     const paidFull = shown && i.balance === 0 && i.totalPaid > 0;
-    return { shown, amount, paidFull, penalty: i.balance > 0 ? Math.max(0, r2(i.totalDue - base[n])) : 0, ...i };
+    // Paid late: the total paid holds the penalty. Late and owing: the total due does.
+    const charged = base[n] > 0 && !delinquentRoll ? Math.max(0, r2((paidFull ? i.totalPaid : i.totalDue) - base[n])) : 0;
+    return { shown, amount, paidFull, penalty: i.balance > 0 ? Math.max(0, r2(i.totalDue - base[n])) : 0, charged, ...i };
   });
+  const own = delinquentRoll && mailed?.fy === d.fy ? mailed : null;
   const anyPaid = inst.some(i => i.totalPaid > 0);
   const balance = d.totalBalance ?? r2(inst.reduce((t, i) => t + i.balance, 0));
   const status: LookupYear['status'] = balance === 0 && anyPaid ? 'PAID'
@@ -202,17 +254,19 @@ export function mptsYear(d: MptsDetails, bill: MptsBill | null, pageUrl: string,
     const i = inst[n];
     if (!i?.shown) return {};
     return {
-      amount: i.amount, due: due[n], delinquent: i.delinquent,
+      amount: i.amount, due: due[n], delinquent: i.delinquent, penalty: i.charged || null,
       // Paid, by the page's own date when it shows one; a paid installment with no date stays unmarked (the year's status says it).
       paid: i.paidFull ? i.paid : null,
     };
   };
-  const [a, b] = [pick(0), pick(1)];
+  const billed = (n: 0 | 1) => ({ amount: own!.installments[n], due: due[n], delinquent: own!.delinquent[n] ?? inst[n]?.delinquent ?? null, penalty: own!.penalties[n] || null, paid: own!.paid[n] });
+  const [a, b] = own ? [billed(0), billed(1)] : [pick(0), pick(1)];
   const where = delinquentRoll
     ? `Tax Details · ${d.rollLabel ?? 'delinquent roll'} — left unpaid${defaultNumber ? `, part of default ${defaultNumber}` : ''}`
     : `Tax Details · ${d.rollLabel ?? 'current roll'}`;
   return {
-    taxYear: fiscalLabel(d.fy), annualTaxAmount: annual || null, status,
+    taxYear: fiscalLabel(d.fy), annualTaxAmount: own?.annual ?? (annual || null), status,
+    installment1Penalty: a.penalty ?? null, installment2Penalty: b.penalty ?? null,
     installment1Amount: a.amount ?? null, installment1Due: a.due ?? null, installment1Delinquent: a.delinquent ?? null, installment1Paid: a.paid ?? null,
     installment2Amount: b.amount ?? null, installment2Due: b.due ?? null, installment2Delinquent: b.delinquent ?? null, installment2Paid: b.paid ?? null,
     assessedValue: bill?.net ?? fromOne, landValue: bill?.land ?? null, improvementValue: bill?.improvements ?? null,
@@ -226,16 +280,29 @@ export function mptsYear(d: MptsDetails, bill: MptsBill | null, pageUrl: string,
   };
 }
 
+/** A year paid in full, from its mailed bill: the county's Tax Details page for it is gone. */
+export function mailedYear(m: MailedBill): LookupYear {
+  const [p1, p2] = m.paid;
+  return {
+    taxYear: fiscalLabel(m.fy), annualTaxAmount: m.annual, status: p1 && p2 ? 'PAID' : p1 || p2 ? 'PARTIALLY_PAID' : 'UNPAID',
+    installment1Amount: m.installments[0], installment1Due: `${m.fy}-11-01`, installment1Delinquent: m.delinquent[0], installment1Paid: p1, installment1Penalty: m.penalties[0] || null,
+    installment2Amount: m.installments[1], installment2Due: `${m.fy + 1}-02-01`, installment2Delinquent: m.delinquent[1], installment2Paid: p2, installment2Penalty: m.penalties[1] || null,
+    assessedValue: m.net, landValue: m.land, improvementValue: m.improvements, exemptionsValue: m.exemptions,
+    readFrom: `the year's own bill${m.billDate ? `, dated ${m.billDate}` : ''}`, fillOnly: true,
+  };
+}
+
 /**
  * The parcel's report from its MPTS pages: every year, and the default with the years it covers. Null when no page
- * could be read in code (the site's layout changed): the AI reads the pages instead.
+ * could be read in code (the site's layout changed): the AI reads the pages instead. `paid`: years with no page, from
+ * their mailed bills.
  */
-export function mptsReport(pages: { url: string; details: MptsDetails; bill: MptsBill | null }[], apn: string, today: string, county: string): LookupReport | null {
+export function mptsReport(pages: { url: string; details: MptsDetails; bill: MptsBill | null; mailed?: MailedBill | null }[], apn: string, today: string, county: string, paid: MailedBill[] = []): LookupReport | null {
   if (!pages.length) return null;
   const dflt = pages.find(p => p.details.defaulted?.number)?.details.defaulted ?? null;
   const fromBill = pages.find(p => p.bill?.defaultNumber)?.bill ?? null;
   const number = dflt?.number ?? fromBill?.defaultNumber ?? null;
-  const years = pages.map(p => mptsYear(p.details, p.bill, p.url, number));
+  const years = pages.map(p => mptsYear(p.details, p.bill, p.url, number, p.mailed));
   const delinquent = pages.filter(p => /^D/.test(p.details.roll ?? '')).map(p => p.details.fy).sort((a, b) => a - b);
   const defaults: LookupDefault[] = [];
   if (dflt && (dflt.balance ?? 0) > 0) {
@@ -254,6 +321,8 @@ export function mptsReport(pages: { url: string; details: MptsDetails; bill: Mpt
       });
     }
   }
+  years.push(...paid.map(mailedYear));
+  years.sort((a, b) => Number(b.taxYear.slice(0, 4)) - Number(a.taxYear.slice(0, 4)));
   return {
     found: true, apn, sourceUrl: pages[0].url, taxingAuthority: `${county} County Tax Collector`,
     years, defaults,

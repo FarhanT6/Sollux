@@ -4,7 +4,7 @@ import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
 import { uploadDocument, getSignedDocumentUrl } from '../services/s3Service';
 import { readDocument } from '../services/documentReader';
-import { calendarFor, defaultTimeline, redemptionEstimate, installmentStatus, isCommercial } from '../lib/propertyTaxRules';
+import { calendarFor, defaultTimeline, redemptionEstimate, installmentStatus, isCommercial, latePenalty } from '../lib/propertyTaxRules';
 import { sameTaxYear } from '../lib/taxLookupReport';
 import { Prisma } from '@prisma/client';
 
@@ -41,7 +41,9 @@ function computedYear(t: any, state: string | null | undefined) {
     const st = delinquentAfter
       ? installmentStatus({ n: n as 1 | 2, due: due ?? delinquentAfter, delinquentAfter, penaltyRate: rule?.penaltyRate ?? 0, cost: rule?.cost ?? 0 }, amount, paid, asOf)
       : { state: paid ? 'paid' : 'upcoming', penalty: 0 };
-    return { n, amount, due, delinquentAfter, paid, ...st };
+    // Paid after its date: the penalty on file, else what the state's rule adds, for the owner to confirm.
+    const late = paid && delinquentAfter && paid > delinquentAfter && rule ? latePenalty(rule, amount ?? (num(t.annualTaxAmount) ?? 0) / (cal?.installments.length ?? 1)) : 0;
+    return { n, amount, due, delinquentAfter, paid, ...st, ...(late ? { paidLate: { penalty: num(t[`installment${n}Penalty`]), byRule: late } } : {}) };
   }).filter(Boolean);
   const discount = cal?.discounts?.find(d => asOf <= d.by && !t.installment1Paid) ?? null;
   return { calendar: cal ? { yearLabel: cal.yearLabel, notes: cal.notes } : null, installments: inst, discount };
@@ -74,6 +76,8 @@ const TaxSchema = z.object({
   baseYear: z.string().optional().nullable(),
   taxRate: z.number().optional().nullable(),
   specialAssessments: z.array(SpecialAssessment).max(60).optional().nullable(),
+  installment1Penalty: z.number().nonnegative().optional().nullable(),
+  installment2Penalty: z.number().nonnegative().optional().nullable(),
   penaltiesOwed: z.number().optional().nullable(),
   balanceOwed: z.number().optional().nullable(),
   sourceUrl: z.string().url().optional().nullable(),

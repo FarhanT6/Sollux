@@ -1923,6 +1923,9 @@ model TaxAssessment {
   /// Direct charges and special assessments on the bill, Mello-Roos / CDD
   /// included: [{ name, amount, phone?, cfd? }].
   specialAssessmentsJson Json?
+  /// The late penalty and cost charged on each installment, paid or owed, as a bill or the county's page gave it.
+  installment1Penalty    Decimal?             @db.Decimal(12, 2)
+  installment2Penalty    Decimal?             @db.Decimal(12, 2)
   /// What is owed now beyond the installments (penalties and costs), and the
   /// whole balance, as of lookedUpAt.
   penaltiesOwed          Decimal?             @db.Decimal(12, 2)

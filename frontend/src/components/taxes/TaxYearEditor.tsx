@@ -19,7 +19,7 @@ type Form = {
   installment1Amount: string; installment1Due: string; installment1Paid: string; installment2Amount: string; installment2Due: string; installment2Paid: string;
   status: TaxStatus; escrowLoanId: string; notes: string;
   installment1Delinquent: string; installment2Delinquent: string; billNumber: string; landValue: string; improvementValue: string; marketValue: string;
-  exemptionsValue: string; exemptionsNote: string; baseYear: string; taxRate: string; penaltiesOwed: string; balanceOwed: string; sourceUrl: string;
+  exemptionsValue: string; exemptionsNote: string; baseYear: string; taxRate: string; installment1Penalty: string; installment2Penalty: string; penaltiesOwed: string; balanceOwed: string; sourceUrl: string;
   specials: SpecialAssessment[];
   /** Earlier unpaid years the bill warned about, saved with it. */
   priorYears?: { taxYear: string; defaultNumber: string | null; amount: number | null; certificateHolder: string | null }[];
@@ -27,7 +27,7 @@ type Form = {
 const EMPTY: Form = { propertyId: '', taxYear: '', apn: '', taxingAuthority: '', assessedValue: '', annualTaxAmount: '', installment1Amount: '', installment1Due: '', installment1Paid: '',
   installment2Amount: '', installment2Due: '', installment2Paid: '', status: 'UNPAID', escrowLoanId: '', notes: '',
   installment1Delinquent: '', installment2Delinquent: '', billNumber: '', landValue: '', improvementValue: '', marketValue: '', exemptionsValue: '',
-  exemptionsNote: '', baseYear: '', taxRate: '', penaltiesOwed: '', balanceOwed: '', sourceUrl: '', specials: [] };
+  exemptionsNote: '', baseYear: '', taxRate: '', installment1Penalty: '', installment2Penalty: '', penaltiesOwed: '', balanceOwed: '', sourceUrl: '', specials: [] };
 const STATUS: Record<TaxStatus, string> = { PAID: 'Paid', PARTIALLY_PAID: 'Part paid', UNPAID: 'Unpaid', DELINQUENT: 'Delinquent' };
 const d10 = (v?: string | null) => (v ? String(v).slice(0, 10) : '');
 const s = (v: unknown) => (v == null ? '' : String(v));
@@ -42,7 +42,7 @@ const fromTax = (t: TaxAssessment): Form => ({
   status: t.status, escrowLoanId: s(t.escrowLoanId), notes: s(t.notes),
   installment1Delinquent: d10(t.installment1Delinquent), installment2Delinquent: d10(t.installment2Delinquent), billNumber: s(t.billNumber),
   landValue: s(t.landValue), improvementValue: s(t.improvementValue), marketValue: s(t.marketValue), exemptionsValue: s(t.exemptionsValue),
-  exemptionsNote: s(t.exemptionsNote), baseYear: s(t.baseYear), taxRate: s(t.taxRate), penaltiesOwed: s(t.penaltiesOwed), balanceOwed: s(t.balanceOwed),
+  exemptionsNote: s(t.exemptionsNote), baseYear: s(t.baseYear), taxRate: s(t.taxRate), installment1Penalty: s(t.installment1Penalty), installment2Penalty: s(t.installment2Penalty), penaltiesOwed: s(t.penaltiesOwed), balanceOwed: s(t.balanceOwed),
   sourceUrl: s(t.sourceUrl), specials: t.specialAssessments ?? [],
 });
 
@@ -86,7 +86,7 @@ export default function TaxYearEditor({ tax, propertyId = '', taxYear = '', prop
         status: f.status ?? 'UNPAID', notes: f.notes ?? prev.notes,
         installment1Delinquent: f.installment1Delinquent ?? '', installment2Delinquent: f.installment2Delinquent ?? '', billNumber: s(f.billNumber),
         landValue: s(f.landValue), improvementValue: s(f.improvementValue), marketValue: s(f.marketValue), exemptionsValue: s(f.exemptionsValue),
-        exemptionsNote: s(f.exemptionsNote), baseYear: s(f.baseYear), taxRate: s(f.taxRate), penaltiesOwed: s(f.penaltiesOwed), balanceOwed: s(f.balanceOwed),
+        exemptionsNote: s(f.exemptionsNote), baseYear: s(f.baseYear), taxRate: s(f.taxRate), installment1Penalty: s(f.installment1Penalty), installment2Penalty: s(f.installment2Penalty), penaltiesOwed: s(f.penaltiesOwed), balanceOwed: s(f.balanceOwed),
         specials: Array.isArray(f.specialAssessments) ? f.specialAssessments : prev.specials,
         priorYears: Array.isArray(f.priorYearsDelinquent) ? f.priorYearsDelinquent : undefined,
       }));
@@ -110,7 +110,7 @@ export default function TaxYearEditor({ tax, propertyId = '', taxYear = '', prop
       installment1Delinquent: form.installment1Delinquent || null, installment2Delinquent: form.installment2Delinquent || null, billNumber: form.billNumber || null,
       landValue: numOrNull(form.landValue), improvementValue: numOrNull(form.improvementValue), marketValue: numOrNull(form.marketValue),
       exemptionsValue: numOrNull(form.exemptionsValue), exemptionsNote: form.exemptionsNote || null, baseYear: form.baseYear || null, taxRate: numOrNull(form.taxRate),
-      penaltiesOwed: numOrNull(form.penaltiesOwed), balanceOwed: numOrNull(form.balanceOwed), sourceUrl: /^https?:\/\//.test(form.sourceUrl) ? form.sourceUrl : null,
+      installment1Penalty: numOrNull(form.installment1Penalty), installment2Penalty: numOrNull(form.installment2Penalty), penaltiesOwed: numOrNull(form.penaltiesOwed), balanceOwed: numOrNull(form.balanceOwed), sourceUrl: /^https?:\/\//.test(form.sourceUrl) ? form.sourceUrl : null,
       specialAssessments: form.specials.filter(a => a.name.trim() && Number.isFinite(Number(a.amount))).map(a => ({ ...a, amount: Number(a.amount) })),
       ...(pages.length ? { file: pages[0] } : {}),
     };
@@ -128,6 +128,14 @@ export default function TaxYearEditor({ tax, propertyId = '', taxYear = '', prop
     if (!tax || !confirm(`Delete the ${yearShown(tax.taxYear)} tax record?`)) return;
     try { await deleteTaxAssessment(tax.id); await onSaved(); onClose(); } catch (e) { setError(describeApiError(e, 'Could not delete it.')); }
   }
+  /** The late penalty on an installment paid after its date, at the state's figure. */
+  async function addPenalty(n: 1 | 2, amount: number) {
+    if (!tax) return;
+    setSaving(true); setError(null);
+    try { await updateTaxAssessment(tax.id, { [`installment${n}Penalty`]: amount } as any); setF({ [`installment${n}Penalty`]: String(amount) }); await onSaved(); }
+    catch (e) { setError(describeApiError(e, 'Could not save.')); }
+    finally { setSaving(false); }
+  }
   const openBill = () => { if (tax) void openFetched(() => taxBillUrl(tax.id)); };
 
   return (
@@ -136,7 +144,7 @@ export default function TaxYearEditor({ tax, propertyId = '', taxYear = '', prop
         <p className="text-sm font-semibold text-white">{tax ? `Tax year ${yearShown(tax.taxYear)}` : 'Add a tax bill'}</p>
         <button onClick={onClose} className="text-xs text-gray-500 hover:text-gray-300">Close</button>
       </div>
-      {tax && <TaxYearBreakdown t={tax} onOpenBill={openBill} payments={payments} />}
+      {tax && <TaxYearBreakdown t={tax} onOpenBill={openBill} payments={payments} onAddPenalty={(n, amount) => void addPenalty(n, amount)} busy={saving} />}
       <div className="rounded-lg p-3" style={{ background: 'rgba(255,255,255,0.03)', border: '1px dashed rgba(255,255,255,0.1)' }}>
         <p className="text-xs text-gray-400 mb-2">{tax ? 'Have the bill?' : 'Add the tax bill'} — a PDF from the county site, or photos of the paper bill — and Sollux fills the record in.</p>
         <div className="flex items-center gap-2 flex-wrap">
@@ -168,10 +176,11 @@ export default function TaxYearEditor({ tax, propertyId = '', taxYear = '', prop
             <div><span className={label}>1st installment</span><input type="number" step="0.01" className={input} value={form.installment1Amount} onChange={e => setF({ installment1Amount: e.target.value })} /></div>
             <div><span className={label}>Due</span><input type="date" className={input} value={form.installment1Due} onChange={e => setF({ installment1Due: e.target.value })} /></div>
             <div><span className={label}>Paid on</span><input type="date" className={input} value={form.installment1Paid} onChange={e => setF({ installment1Paid: e.target.value })} /></div>
-            <div />
+            <div><span className={label}>Late penalty</span><input type="number" step="0.01" min="0" className={input} value={form.installment1Penalty} onChange={e => setF({ installment1Penalty: e.target.value })} placeholder="If charged" /></div>
             <div><span className={label}>2nd installment</span><input type="number" step="0.01" className={input} value={form.installment2Amount} onChange={e => setF({ installment2Amount: e.target.value })} /></div>
             <div><span className={label}>Due</span><input type="date" className={input} value={form.installment2Due} onChange={e => setF({ installment2Due: e.target.value })} /></div>
             <div><span className={label}>Paid on</span><input type="date" className={input} value={form.installment2Paid} onChange={e => setF({ installment2Paid: e.target.value })} /></div>
+            <div><span className={label}>Late penalty</span><input type="number" step="0.01" min="0" className={input} value={form.installment2Penalty} onChange={e => setF({ installment2Penalty: e.target.value })} placeholder="If charged" /></div>
             <div><span className={label}>Status</span><select className={input} value={form.status} onChange={e => setF({ status: e.target.value as TaxStatus })}>{(Object.keys(STATUS) as TaxStatus[]).map(k => <option key={k} value={k}>{STATUS[k]}</option>)}</select></div>
             <div className="col-span-2">
               <span className={label}>Paid by lender escrow?</span>

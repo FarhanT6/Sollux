@@ -55,7 +55,7 @@ Return ONLY valid JSON, no markdown:
   "taxingAuthority": "e.g. 'San Diego County Treasurer-Tax Collector', 'Brevard County Tax Collector'",
   "assessedValue": number or null — the net taxable / assessed value,
   "annualTaxAmount": number — the total tax for the year,
-  "installment1Amount": number or null,
+  "installment1Amount": number or null — without any late penalty or cost,
   "installment1Due": "YYYY-MM-DD or null — the date it is due or becomes delinquent, as printed",
   "installment2Amount": number or null,
   "installment2Due": "YYYY-MM-DD or null",
@@ -73,6 +73,8 @@ Return ONLY valid JSON, no markdown:
   "baseYear": "the Prop 13 base year or similar cap year when printed, or null",
   "taxRate": number or null — the total rate in percent (1.1034 for 1.1034%),
   "specialAssessments": [{ "name": "as printed, e.g. 'CFD 2004-1 Mello-Roos' or 'Vector Control'", "amount": number — the annual amount, "phone": "the agency phone if printed, or null", "cfd": true when it is a Mello-Roos / Community Facilities District / CDD charge }] or null — every fixed charge, direct assessment and special assessment listed,
+  "installment1Penalty": number or null — the late penalty and cost charged on installment 1, when the bill shows it was paid late or is late now; null for a penalty it only says will be added if paid late,
+  "installment2Penalty": number or null — the same for installment 2,
   "penaltiesOwed": number or null — delinquent penalties and costs shown as owing,
   "balanceOwed": number or null — the total amount shown as still owing, if the bill or statement prints one,
   "priorYearsDelinquent": [{ "taxYear": "as printed — for a California default with only a default date printed, the fiscal year that ended then (default date 06/30/2021 → '2020-2021')", "defaultNumber": "default / redemption / certificate number or null", "defaultDate": "YYYY-MM-DD or null", "amount": number or null, "certificateHolder": "or null", "onPlan": true when the bill says an installment / payment plan for them is in effect }] or null — any earlier unpaid years the bill warns about,
@@ -349,7 +351,7 @@ export function shape(kind: ReadKind, d: any): Record<string, any> {
       installment1Delinquent: day(d.installment1Delinquent), installment2Delinquent: day(d.installment2Delinquent), billNumber: str(d.billNumber),
       landValue: num(d.landValue), improvementValue: num(d.improvementValue), marketValue: num(d.marketValue),
       exemptionsValue: num(d.exemptionsValue) != null ? Math.abs(num(d.exemptionsValue)!) : null, exemptionsNote: str(d.exemptionsNote),
-      baseYear: str(d.baseYear), taxRate: num(d.taxRate), penaltiesOwed: num(d.penaltiesOwed), balanceOwed: num(d.balanceOwed),
+      baseYear: str(d.baseYear), taxRate: num(d.taxRate), installment1Penalty: num(d.installment1Penalty), installment2Penalty: num(d.installment2Penalty), penaltiesOwed: num(d.penaltiesOwed), balanceOwed: num(d.balanceOwed),
       specialAssessments: Array.isArray(d.specialAssessments)
         ? d.specialAssessments.filter((a: any) => a && str(a.name) && num(a.amount) != null).slice(0, 60)
           .map((a: any) => ({ name: str(a.name)!, amount: num(a.amount)!, phone: str(a.phone), cfd: !!a.cfd || /mello|cfd|community facilities|\bcdd\b/i.test(String(a.name)) }))

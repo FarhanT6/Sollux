@@ -25,6 +25,7 @@
 import { db } from '../config/db';
 import { dueBy } from './loanStart';
 import { billMonthsFor } from '../services/billMonths';
+import { paidLatePenalty } from './propertyTaxRules';
 
 import {
   typeOfAccount, typeOfExpense, monthsBetween, operatingCharge, ym, n, r2,
@@ -83,7 +84,7 @@ export async function buildLedger(userId: string, from: string, to: string, prop
     }),
     db.taxAssessment.findMany({
       where: { propertyId: { in: ids }, escrowLoanId: null },
-      select: { id: true, propertyId: true, taxYear: true, annualTaxAmount: true, installment1Due: true, installment2Due: true, installment1Paid: true, installment2Paid: true, installment1Amount: true, installment2Amount: true, taxingAuthority: true },
+      select: { id: true, propertyId: true, taxYear: true, annualTaxAmount: true, installment1Due: true, installment2Due: true, installment1Paid: true, installment2Paid: true, installment1Amount: true, installment2Amount: true, installment1Penalty: true, installment2Penalty: true, installment1Delinquent: true, installment2Delinquent: true, taxingAuthority: true },
     }),
     db.insurancePolicy.findMany({
       where: { propertyId: { in: ids }, isPersonal: false, isActive: true, utilityAccountId: null },
@@ -186,15 +187,15 @@ export async function buildLedger(userId: string, from: string, to: string, prop
     };
     const half = n(t.annualTaxAmount) / 2;
     const inst = [
-      { n: 1, due: t.installment1Due, paid: t.installment1Paid, amount: t.installment1Amount != null ? n(t.installment1Amount) : half },
-      { n: 2, due: t.installment2Due, paid: t.installment2Paid, amount: t.installment2Amount != null ? n(t.installment2Amount) : half },
+      { n: 1, due: t.installment1Due, paid: t.installment1Paid, amount: t.installment1Amount != null ? n(t.installment1Amount) : half, penalty: paidLatePenalty(t, 1) },
+      { n: 2, due: t.installment2Due, paid: t.installment2Paid, amount: t.installment2Amount != null ? n(t.installment2Amount) : half, penalty: paidLatePenalty(t, 2) },
     ];
     for (const i of inst) {
       if (inRange(i.due)) add(line, ym(i.due!), 'charged', i.amount);
-      // A logged payment is what was paid; an installment only marked paid, its figure.
+      // A logged payment is what was paid; an installment only marked paid, its figure and the late penalty on file.
       if (loggedInstallment.has(`${t.id}:${i.n}`)) {
         for (const p of taxPaid) if (p.taxAssessmentId === t.id && p.installment === i.n && inRange(p.date)) add(line, ym(p.date), 'paid', n(p.amount) + n(p.fee));
-      } else if (inRange(i.paid)) add(line, ym(i.paid!), 'paid', i.amount);
+      } else if (inRange(i.paid)) add(line, ym(i.paid!), 'paid', i.amount + i.penalty);
     }
     if (Object.values(line.months).some(f => f.charged || f.paid)) lines.push(line);
   }
