@@ -273,7 +273,7 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     await db.utilityAccount.update({ where: { id: a.id }, data: { autopay: true, autopaySince: made[0].dueDate, autopayBankAccountId: B.operating.id } });
     await settleAutopay(a.id, { today: TODAY });
     scn('autopay-carried', 'Autopay turned on after the bills it was meant to pay',
-      'Coastline Wireless was put on autopay from two bills back, but its newest bill still carries both as $365.80 past due — the carrier did not take them. Sollux leaves them owed, and Autopay… lists each under "Not recorded" with why (the bill that still carries it); a bill the owner had marked unpaid or whose autopay payment they deleted has "Autopay paid it — record it".',
+      'Coastline Wireless was put on autopay from two bills back, but its newest bill still carries both as $365.80 past due — the carrier did not take them. Sollux leaves them owed, and says why on the account page itself — each bill\'s Autopay tag reads "not recorded" with the reason, and once the newest bill\'s day has passed the balance says it is not recorded and why, instead of "Autopay takes it …" — and Autopay… lists each under "Not recorded" with why (the bill that still carries it); a bill the owner had marked unpaid, whose autopay payment was deleted, or whose record was set aside for a payment that no longer pays it has "Autopay paid it — record it". A payment logged as pending never takes autopay\'s place.',
       `${P.storefront.nickname} → Coastline Wireless Business → More… → Autopay…`);
   }
 

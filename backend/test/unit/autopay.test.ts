@@ -71,3 +71,21 @@ test('each bill left from the start says why: marked, deleted, already paid', ()
   assert.deepEqual(r.skipped.map(x => [x.statementId, x.reason]), [['oct', 'marked-unpaid'], ['nov', 'removed'], ['dec', 'covered']]);
   assert.deepEqual(r.lines.map(x => x.statementId), ['sep']);
 });
+
+test('a pending payment does not pay the bill: autopay still records it', () => {
+  // The paid state leaves a pending payment out, so the bill would read overdue with nothing recorded.
+  const payments: AutopayPayment[] = [{ statementId: 'nov', amount: 171.4, paymentDate: d('2026-11-22'), status: 'PENDING', notes: 'Autopay scheduled' }];
+  assert.deepEqual(plan({ payments }).map(x => [x.statementId, x.amount]), [['oct', 194.4], ['nov', 171.4]]);
+});
+
+test('every bill on autopay that is not recorded says why — set aside, came back, no amount', () => {
+  const list = [...bills.slice(0, 3), bill('dec', '2026-12-05', '2026-12-24', 0, { amountDue: null })];
+  const payments: AutopayPayment[] = [{ statementId: 'oct', amount: 194.4, paymentDate: d('2026-10-24'), status: 'FAILED', notes: `Autopay ${autopayMarker('oct')}` }];
+  const r = autopayReview({ bills: list, payments, since: d('2026-10-01'), daysBefore: 0, today: d('2026-12-26'), removed: new Set(), replaced: new Set(['nov']) });
+  assert.deepEqual(r.lines, []);
+  assert.deepEqual(r.skipped.map(x => [x.statementId, x.reason]), [['oct', 'returned'], ['nov', 'replaced'], ['dec', 'no-amount']]);
+  // Set aside for a payment that still pays it: covered, not "set aside".
+  const paidBy: AutopayPayment[] = [{ statementId: 'nov', amount: 171.4, paymentDate: d('2026-11-23'), status: 'PAID', notes: null }];
+  const covered = autopayReview({ bills: bills.slice(0, 3), payments: paidBy, since: d('2026-10-01'), daysBefore: 0, today: d('2026-12-26'), removed: new Set(), replaced: new Set(['nov']) });
+  assert.deepEqual(covered.skipped.map(x => [x.statementId, x.reason]), [['nov', 'covered']]);
+});

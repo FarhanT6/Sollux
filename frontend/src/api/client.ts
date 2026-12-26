@@ -1730,7 +1730,7 @@ export interface AutopayLine { statementId: string; dueDate: string; date: strin
  */
 export interface AutopaySkip {
   statementId: string; dueDate: string; amount: number;
-  reason: 'marked-paid' | 'marked-unpaid' | 'removed' | 'carried' | 'covered';
+  reason: 'marked-paid' | 'marked-unpaid' | 'removed' | 'replaced' | 'returned' | 'no-amount' | 'carried' | 'covered';
   carriedBy?: { statementId: string; statementDate: string; pastDue: number };
 }
 /** `force`: bills the owner says autopay paid although they marked them unpaid or deleted the record. */
