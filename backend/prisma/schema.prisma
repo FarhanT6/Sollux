@@ -1306,7 +1306,7 @@ model Loan {
   // How the lender gets paid: AUTOPAY, ONLINE, CHECK, ZELLE, BANK_DEPOSIT,
   // CASH, WIRE, DEDUCTED (a broker withholds it), OTHER — often more than one.
   paymentMethods            String[]        @default([])
-  paymentInstructions       String? // "Deposit to their Chase account", "Monty deducts"
+  paymentInstructions       String? // "Deposit to their Chase account", "The manager deducts it"
   mailingAddress            String? // where a mailed check goes
   payeeBankName             String? // the lender's bank, for deposits and transfers
   payeeAccountLast4         String? // the lender's account — last four only, never the full number
@@ -1569,7 +1569,7 @@ model LoanExtension {
 model ReconciliationProfile {
   id                    String    @id @default(cuid())
   userId                String
-  name                  String // e.g. "Monty James"
+  name                  String // e.g. "Bayline Property Management"
   propertyId            String?
   property              Property? @relation(fields: [propertyId], references: [id], onDelete: SetNull)
   leaseId               String? // which lease's rent this collector remits, if any
@@ -2359,9 +2359,16 @@ model BankLine {
   channel            String?
   checkNumber        String?
   pending            Boolean     @default(false)
-  /// What the owner says it was (a group on Where it went, "Between your accounts", "Not spending") and a note.
+  /// What the owner says it was (a subcategory of lib/spendCategories.ts, or money that only moved) and a note.
   ownerKind          String?
   ownerNote          String?
+  /// Said of every line from this payee, or of this one only; null: every line, unless the payee is paid for
+  /// different things (Amazon, PayPal, a check).
+  ownerAll           Boolean?
+  /// The record made from it when the owner said what it was ("transfer:<id>", money sent to a project).
+  ownerRef           String?
+  /// Records the owner said it is not ("loanpay:<id>").
+  notRefs            String[]    @default([])
   createdAt          DateTime    @default(now())
   updatedAt          DateTime    @updatedAt
 

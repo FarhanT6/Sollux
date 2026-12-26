@@ -858,36 +858,55 @@ export const payPlannedSpend = (id: string, d: { date: string; amount?: number; 
 // The bank check (Where it went → Bank check): each connected account squared over a period, every line placed.
 export type BankLineKind = 'regular' | 'oneTime' | 'in' | 'move';
 export interface BankTrailLine {
-  id: string; accountId: string; accountName: string; date: string; amount: number; out: boolean; name: string; merchant: string | null;
-  group: string; kind: BankLineKind; what: string; recorded: string | null; how: 'record' | 'linked' | 'pair' | 'you' | 'learned' | 'words';
+  id: string; accountId: string; accountName: string; date: string; amount: number; out: boolean; name: string; merchant: string | null; check: string | null;
+  /** The main category and the subcategory in it. */
+  main: string; group: string; kind: BankLineKind; what: string; payee: string;
+  recorded: string | null; how: 'record' | 'linked' | 'pair' | 'you' | 'learned' | 'words';
+  note?: string | null; link?: string | null;
+  /** A payment Sollux logged from this line though its words say it was something else. */
+  wrong?: { ref: string; what: string } | null;
+  /** A payee paid for different things: what is said of one line is that line's only, unless the owner says so. */
+  mixed?: boolean;
   ownerKind: string | null; ownerNote: string | null;
 }
-export interface BankGroupTotal { group: string; total: number; count: number }
+/** A server whose update has not finished answers in the old shape: said, instead of a blank page. */
+function sameVersion<T extends { categories?: unknown }>(d: T): T {
+  if (!d.categories) throw new Error('Sollux is still updating — open this again in a few minutes.');
+  return d;
+}
+export interface BankCategoryT { name: string; subs: string[] }
 export interface BankTrailT {
   from: string; to: string; connected: boolean;
-  accounts: { id: string; name: string; start: number | null; end: number | null; in: number; out: number; balance: number | null; balanceOn: string | null; firstLine: string | null }[];
+  accounts: { id: string; name: string; start: number | null; end: number | null; in: number; out: number; balance: number | null; balanceOn: string | null; firstLine: string | null; leftOut: boolean }[];
   summary: {
-    start: number | null; end: number | null; in: number; out: number; between: number; betweenNet: number; toCash: number; fromCash: number;
-    outRecorded: { total: number; groups: BankGroupTotal[] }; outUnrecorded: { total: number; groups: BankGroupTotal[] };
-    inRecorded: { total: number; groups: BankGroupTotal[] }; inUnrecorded: { total: number; groups: BankGroupTotal[] };
+    start: number | null; end: number | null; in: number; out: number; between: number; betweenNet: number; spent: number; outRecorded: number; outUnrecorded: number;
+    toCash: number; fromCash: number; toLeftOut: number; fromLeftOut: number;
   };
-  lines: BankTrailLine[]; notConnected: string[]; notes: string[]; feed: { bank: string; ok: boolean; message?: string }[]; pending: number;
-  choices: { out: string[]; in: string[] };
+  lines: BankTrailLine[]; uncashed: { id: string; date: string; amount: number; what: string; account: string }[];
+  notConnected: string[]; notes: string[]; feed: { bank: string; ok: boolean; message?: string }[]; pending: number;
+  categories: { out: BankCategoryT[]; in: BankCategoryT[] }; choices: { out: BankCategoryT[]; in: BankCategoryT[] }; projects: { id: string; name: string }[];
 }
 export const getBankTrail = (from: string, to: string, refresh = false) =>
-  api.get<BankTrailT>('/money-flow/bank', { params: { from, to, ...(refresh ? { refresh: '1' } : {}) } }).then(r => r.data);
-export const labelBankLine = (id: string, d: { kind?: string | null; note?: string | null }) => api.patch(`/money-flow/bank-lines/${encodeURIComponent(id)}`, d).then(r => r.data);
+  api.get<BankTrailT>('/money-flow/bank', { params: { from, to, ...(refresh ? { refresh: '1' } : {}) } }).then(r => sameVersion(r.data));
+export interface BankLabelT { kind?: string | null; note?: string | null; all?: boolean | null; projectId?: string | null }
+export const labelBankLines = (ids: string[], d: BankLabelT) => api.post<{ labelled: number }>('/money-flow/bank-lines/label', { ids, ...d }).then(r => r.data);
+/** A line is not the record it was matched to; `takeOff` also removes the loan payment Sollux logged from it, `keep` says it is that payment after all. */
+export const notThisRecord = (id: string, ref: string, how: { takeOff?: boolean; keep?: boolean } = {}) =>
+  api.post<{ ok: boolean; removed: boolean }>(`/money-flow/bank-lines/${encodeURIComponent(id)}/not-record`, { ref, ...how }).then(r => r.data);
+export const setBankAccountLeftOut = (accountId: string, leftOut: boolean) =>
+  api.put<{ leftOut: string[] }>(`/money-flow/bank-accounts/${encodeURIComponent(accountId)}/left-out`, { leftOut }).then(r => r.data);
 
 // Paid each month (Where it went → Month by month).
 export interface MonthLineT { date: string; amount: number; what: string; group: string; kind: 'regular' | 'oneTime'; for: string | null; how?: string | null; source: 'sollux' | 'bank'; ref: string }
-export interface MonthRowT { group: string; kind: 'regular' | 'oneTime'; total: number; byMonth: Record<string, number>; bankOnly: Record<string, number>; items: { what: string; total: number; byMonth: Record<string, number> }[] }
+export interface MonthRowT { group: string; total: number; byMonth: Record<string, number>; bankOnly: Record<string, number>; items: { what: string; total: number; byMonth: Record<string, number> }[] }
+export interface MonthCategoryT { name: string; total: number; byMonth: Record<string, number>; bankOnly: Record<string, number>; subs: MonthRowT[] }
 export interface MoneyByMonthT {
-  months: string[]; from: string; to: string; rows: MonthRowT[];
+  months: string[]; from: string; to: string; categories: MonthCategoryT[];
   totals: { regular: Record<string, number>; oneTime: Record<string, number>; all: Record<string, number>; bankOnly: Record<string, number> };
   lines: MonthLineT[]; connected: boolean; bankFrom: string | null;
 }
 export const getMoneyByMonth = (months: number, through?: string | null) =>
-  api.get<MoneyByMonthT>('/money-flow/months', { params: { months, ...(through ? { through } : {}) } }).then(r => r.data);
+  api.get<MoneyByMonthT>('/money-flow/months', { params: { months, ...(through ? { through } : {}) } }).then(r => sameVersion(r.data));
 
 /** What reading an uploaded document did (backend services/documentFiling.ts). */
 export type DocumentFiling =

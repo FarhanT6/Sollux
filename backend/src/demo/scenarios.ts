@@ -1305,8 +1305,19 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       for (const r of rent) await line(operating, r.depositedAt ?? r.paidDate, -Number(r.amount), r.method === 'ZELLE' ? 'ZELLE FROM A TENANT (demo)' : r.depositedAt ? 'MOBILE DEPOSIT' : 'ACH CREDIT RENT (demo)');
       const bills = await db.payment.findMany({ where: { bankAccountId: operating.id, status: 'PAID', splitGroupId: null, paymentDate: { gte: since, lte: TODAY } }, select: { amount: true, feeAmount: true, paymentDate: true, utilityAccount: { select: { providerName: true } } } });
       for (const b of bills) await line(operating, b.paymentDate, r2(Number(b.amount) + Number(b.feeAmount ?? 0)), `${b.utilityAccount.providerName.toUpperCase()} BILL PAY`);
-      const loanPays = await db.loanPayment.findMany({ where: { date: { gte: since, lte: TODAY }, method: { not: 'CHECK' }, loan: { userId, utilityAccountId: null, payFromBankAccountId: operating.id } }, select: { amount: true, date: true, loan: { select: { lender: true } } } });
-      for (const l of loanPays) await line(operating, l.date, Number(l.amount), `${l.loan.lender.replace(/\(.*\)/, '').trim().toUpperCase()} ONLINE PMT`);
+      const loanPays = await db.loanPayment.findMany({ where: { date: { gte: since, lte: TODAY }, loan: { userId, utilityAccountId: null, payFromBankAccountId: operating.id } }, orderBy: { date: 'asc' }, select: { id: true, amount: true, date: true, method: true, loan: { select: { lender: true } } } });
+      const mailed = new Set((await db.pendingOutflow.findMany({ where: { userId, cleared: false, kind: 'CHECK', direction: 'OUT' }, select: { amount: true } })).map(p => Number(p.amount)));
+      let byCheck = false;
+      for (const l of loanPays) {
+        // A check still in the mail is not at the bank yet.
+        if (l.method === 'CHECK' && mailed.has(Number(l.amount))) continue;
+        // One month paid by a check: cashed nine days later, and the bank names no one on it.
+        if (!byCheck && l.date >= addDays(TODAY, -60) && l.loan.lender.startsWith('Valley Mortgage')) {
+          byCheck = true;
+          await db.loanPayment.update({ where: { id: l.id }, data: { method: 'CHECK', confirmationNumber: '2208' } });
+          await line(operating, addDays(l.date, 9), Number(l.amount), 'CHECK 2208', { checkNumber: '2208' });
+        } else await line(operating, l.date, Number(l.amount), `${l.loan.lender.replace(/\(.*\)/, '').trim().toUpperCase()} ONLINE PMT`);
+      }
       await line(operating, addDays(TODAY, -19), -60_000, 'MOBILE DEPOSIT');
       await line(operating, addDays(TODAY, -11), 4_500, 'DESERT DEMOLITION CO');
       await line(operating, addDays(TODAY, -9), 8_004.99, 'TAPTAP SEND*TRANSFER');
@@ -1317,6 +1328,32 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       // The owner said November's Zelle to Sam R was for the project; December's to him is counted the same.
       await line(operating, addDays(TODAY, -48), 1_500, 'Zelle payment to Sam R (demo) 8KX2AB', { category: 'TRANSFER_OUT', ownerKind: 'Projects', ownerNote: 'Sam R — for the casita build' });
       // Shops in the cities the properties are in, and a payment to the county: never the City of Oceanside's or Imperial's water bill.
+      const bought = (shop: string, city = 'OCEANSIDE') => `PURCHASE AUTHORIZED ON ${ymd(addDays(TODAY, -9)).slice(5).replace('-', '/')} ${shop} ${city} CA S586350012345678 CARD 4821`;
+      // Bought with the debit card: what the shop is, never a credit card payment.
+      await line(operating, addDays(TODAY, -21), 12, bought('PATREON* MEMBERSHIP'), { merchantName: 'Patreon' });
+      await line(operating, addDays(TODAY, -6), 7.85, bought('CORNER COFFEE'), { merchantName: 'Corner Coffee' });
+      await line(operating, addDays(TODAY, -17), 9.4, bought('CORNER COFFEE'), { merchantName: 'Corner Coffee' });
+      await line(operating, addDays(TODAY, -14), 86.31, bought('WAL-MART #2094'), { merchantName: 'Walmart' });
+      await line(operating, addDays(TODAY, -14), 64.95, bought('MARSHALLS #0222'), { merchantName: 'Marshalls' });
+      await line(operating, addDays(TODAY, -20), 18, bought('ACE PARKING 3411'), { merchantName: 'Ace Parking' });
+      // Amazon is bought for the house and for a rental: what is said of one line is that line's only.
+      await line(operating, addDays(TODAY, -23), 143.2, bought('AMAZON MKTPL*2K4', 'SEATTLE'), { merchantName: 'Amazon', ownerKind: 'Materials & supplies', ownerNote: 'Smoke detectors for Seaview', ownerAll: false });
+      await line(operating, addDays(TODAY, -4), 38.77, bought('AMAZON MKTPL*9Q1', 'SEATTLE'), { merchantName: 'Amazon' });
+      await line(operating, addDays(TODAY, -27), 1_200, 'TAPTAP SEND*TRANSFER', { merchantName: 'TapTap Send', ownerKind: 'Family abroad', ownerNote: 'For Mom', ownerAll: false });
+      await line(operating, addDays(TODAY, -33), 850, 'TAPTAP SEND*TRANSFER', { merchantName: 'TapTap Send', ownerKind: 'Weddings & helping others', ownerNote: 'A cousin’s wedding', ownerAll: false });
+      // A check of exactly a loan's monthly payment with no payment logged for that month.
+      await line(operating, addDays(TODAY, -52), 1_583.33, 'CHECK 2209', { checkNumber: '2209' });
+      // The manager's payout is its statement, not new money.
+      const payout = await db.reconciliationStatement.findFirst({ where: { userId, status: 'APPLIED', netAmount: { gt: 0 } }, orderBy: { statementDate: 'desc' }, select: { statementDate: true, netAmount: true } });
+      if (payout) await line(operating, addDays(payout.statementDate, 2), -Number(payout.netAmount), 'SUNRISE PROP MGMT PPD ID: 1234567890');
+      // A purchase of exactly a loan's payment, which Sollux logged as that payment before it read the bank's words.
+      const note = await db.loan.findFirst({ where: { userId, loanType: 'SELLER_FINANCING', payFromBankAccountId: operating.id }, select: { id: true, monthlyPayment: true } });
+      if (note) {
+        const on = addDays(TODAY, -22), amount = Number(note.monthlyPayment);
+        await line(operating, on, amount, bought('LOWES #1650'), { merchantName: "Lowe's" });
+        const p = await db.loanPayment.create({ data: { loanId: note.id, date: new Date(`${ymd(on)}T00:00:00.000Z`), amount, status: 'PAID', method: 'ONLINE', notes: 'From the bank: "Lowe\'s"' } });
+        await db.outgoingTransaction.create({ data: { userId, bankAccountId: operating.id, plaidTransactionId: `demo-${userId}-bl-${k}`, amount, date: on, name: "Lowe's", matchType: 'LOAN', loanId: note.id, status: 'APPLIED', appliedType: 'LOAN_PAYMENT', appliedId: p.id } });
+      }
       await line(operating, addDays(TODAY, -8), 48.6, 'TST*HARBOR GRILL Oceanside CA 12/18', { merchantName: 'Harbor Grill', category: 'FOOD_AND_DRINK' });
       await line(operating, addDays(TODAY, -8), 61.25, 'EXPRESS FUEL OCEANSIDE CA 239442 12/18', { merchantName: 'Express Fuel' });
       await line(operating, addDays(TODAY, -12), 1_240.18, 'IMPERIAL COUNTY Imperial C 121126 Alex Morgan', { merchantName: 'Imperial County' });
@@ -1339,7 +1376,7 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
         if (latest) await db.bankBalance.update({ where: { id: latest.id }, data: { balance: r2(startWith + net(acct.id)) } });
       }
       scn('bank-check', 'Where the money went, by the bank’s own lines',
-        'Money → Where it went → Bank check reads every line of the connected accounts: Operating Checking’s balance at the start of the period and now, everything in and out, and what went out split into what Sollux has a record of (rent, bills and loans paid, the demolition, the TapTap transfer) and what it has not — card payments, check #2207, cash taken out, shopping and gas (a grill and a gas station in Oceanside — not the City of Oceanside’s water bill), Imperial County (property tax — not the City of Imperial), an IRS payment — grouped, each with What was it?: the wire and November’s Zelle to Sam R are marked Projects by the owner, and December’s Zelle to him is counted the same (as you said for this payee before). The transfer to Reserve Savings is money moved between the owner’s accounts and is left out. Month by month lists what was paid toward utilities, insurance, cards, loans and the one-time costs each month, the bank-only lines included (marked *).',
+        'Money → Where it went → Bank check reads every line of the connected accounts: Operating Checking’s balance at the start of the period and now, and what went out in one list of main categories — loans, bills, insurance, taxes, property work, projects and money abroad, card payments, living costs — each opening to its subcategories and their lines, with its total, its share, who most of it went to and how much of it Sollux has no record of (●; All / Not in Sollux / In Sollux). Debit card purchases are what the shop is — coffee, groceries, a Patreon membership, parking — never a card payment; a grill in Oceanside is not the City of Oceanside’s water bill, and Imperial County is property tax. Check #2208 is Valley Mortgage’s payment, cashed nine days after it was logged, and check #2187 to the seller note is listed as not cashed yet; check #2209 is exactly Pacific Crest Bank’s monthly payment with none logged, and says so; the manager’s payout is its statement. A Lowe’s purchase Sollux had logged as the seller note’s payment is pointed out, with Take that payment off. TapTap Send is sorted by what each was for — the project, family, a wedding — and Amazon line by line, while every Zelle to Sam R follows what the owner said once (Projects). Tick several lines to say what they were together; Checks you wrote lists each check and what it paid; By account leaves an account out. The transfer to Reserve Savings is money moved between the owner’s accounts and is left out. Month by month has the same categories by month, the bank-only lines included (marked *).',
         'Money → Where it went → Bank check (This month or Last 3 months); Month by month');
     }
   }

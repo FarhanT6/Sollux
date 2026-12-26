@@ -109,7 +109,7 @@ export async function matchManagerStatement(userId: string, raw: any, profileId?
   // The manager: the one this came from (an emailed statement's sender), else the one the statement names.
   const profile = (profileId ? profiles.find(p => p.id === profileId) : null)
     ?? (manager ? best(profiles, p => {
-      // Either name inside the other: a manager merged from two names ("Monty James · Pacific Coast Executive Realty") is found by either.
+      // Either name inside the other: a manager merged from two names ("Sam Rivera · Bayline Executive Realty") is found by either.
       const a = words(p.name), b = words(manager);
       return a.length && b.length && (a.every(w => b.includes(w)) || b.every(w => a.includes(w))) ? 2 : 0;
     }) : null);
