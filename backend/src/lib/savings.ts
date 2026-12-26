@@ -28,7 +28,7 @@ export interface Saving {
 
 export interface AccountFacts {
   id: string; propertyId: string; propertyName: string; providerName: string; category: string; last4: string | null;
-  /** Bill amount by month issued (YYYY-MM), the last 24 months. */
+  /** Bill amount by month issued (YYYY-MM), the last 36 months (an insurance premium's year before reaches back that far). */
   charges: Record<string, number>;
   /** Penalties and late fees billed, last 12 months. */
   feesLast12: number;
@@ -72,8 +72,13 @@ export function findSavings(accounts: AccountFacts[], loans: LoanFacts[], occupi
       action: 'Pay from the bank account (ACH or e-check), which is usually free.', propertyId: a.propertyId, propertyName: a.propertyName, link: ACCOUNT_LINK(a),
     });
     if (a.category === 'INSURANCE') {
-      const now = Object.entries(a.charges).filter(([m]) => m > shift(month, -13) && m <= month).reduce((t, [, v]) => t + v, 0);
-      const before = Object.entries(a.charges).filter(([m]) => m > shift(month, -25) && m <= shift(month, -12)).reduce((t, [, v]) => t + v, 0);
+      // The newest year of premiums (the twelve months to the newest bill) against the twelve before it. Counted from
+      // this month, a yearly premium that renews later in the month was compared with itself and the one before it:
+      // both windows held the month a year ago.
+      const end = Object.keys(a.charges).filter(m => m <= month && a.charges[m]! > 0).sort().pop();
+      const yearTo = (to: string) => Object.entries(a.charges).filter(([m]) => m > shift(to, -12) && m <= to).reduce((t, [, v]) => t + v, 0);
+      const now = end && end > shift(month, -13) ? yearTo(end) : 0;
+      const before = end && now ? yearTo(shift(end, -12)) : 0;
       if (before > 0 && now - before >= 100 && now / before >= 1.1) out.push({
         kind: 'INSURANCE_UP', title: `${name(a)} premium up ${Math.round((now / before - 1) * 100)}%`, perYear: r0(now - before),
         detail: `${money(now)} billed in the last 12 months against ${money(before)} the year before.`,

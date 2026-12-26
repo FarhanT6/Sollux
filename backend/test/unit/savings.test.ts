@@ -42,6 +42,23 @@ test('an insurance premium up on the year before, and a loan at a high rate', ()
   assert.equal(s.find(x => x.kind === 'HIGH_RATE_LOAN')?.perYear, 3000);
 });
 
+test('a yearly premium is its newest year against the one before, in its renewal month too', () => {
+  const up = (charges: Record<string, number>, month: string) =>
+    findSavings([acct({ category: 'INSURANCE', charges })], [], new Set(['p1']), month).find(x => x.kind === 'INSURANCE_UP');
+  // January, before this year's renewal on the 20th: last year's premium against the one before (it was counted in both years).
+  assert.equal(up({ '2025-01': 1500, '2026-01': 1800 }, '2027-01')?.perYear, 300);
+  // After the renewal: this year's against last year's, not the two of them against last year's and the one before.
+  const renewed = up({ '2025-01': 1500, '2026-01': 1800, '2027-01': 2100 }, '2027-01');
+  assert.equal(renewed?.perYear, 300);
+  assert.match(renewed!.detail, /\$2,100 billed .* against \$1,800/);
+  // Monthly installments: the twelve months to the newest bill against the twelve before.
+  const monthly: Record<string, number> = {};
+  for (let i = 0; i < 24; i++) monthly[`${2025 + Math.floor((i + 9) / 12)}-${String(((i + 9) % 12) + 1).padStart(2, '0')}`] = i < 12 ? 100 : 125;
+  assert.equal(up(monthly, '2027-10')?.perYear, 300);
+  // A policy not billed for more than a year is not reported.
+  assert.equal(up({ '2024-05': 1500, '2025-05': 1800 }, '2026-10'), undefined);
+});
+
 test('the owner\'s and the family\'s own bills are never idle or duplicates', () => {
   const months = { '2026-08': 70, '2026-09': 70, '2026-10': 70 };
   // A personal phone plan and a parent's phone at a property with no lease: neither idle nor a pair.

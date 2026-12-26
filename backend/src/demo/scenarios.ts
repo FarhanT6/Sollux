@@ -866,7 +866,7 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
 
   // ── 23. Where you can save ──────────────────────────────────────────────────────────────────────
   scn('savings', 'Money leaking out in small ways',
-    'Late fees (SDG&E Suite 100, City of Brawley), card convenience fees (City of Brawley), a bill up a third on last year (SDG&E Suite 100), the home insurance premium up, internet left on at the vacant Mesquite Cottage, two internet accounts at home, and high-rate loans (DSCR, HELOC) — each with a yearly figure and one action; Look into it researches offers.',
+    'Late fees (SDG&E Suite 100, City of Brawley), card convenience fees (City of Brawley), a bill up a third on last year (SDG&E Suite 100: its months sway alike each year, so it is found whatever day the demo is loaded), the home insurance premium up (its newest year against the one before, in January before it renews too), internet left on at the vacant Mesquite Cottage, two internet accounts at home, and high-rate loans (DSCR, HELOC) — each with a yearly figure and one action; Look into it researches offers.',
     'Insights → Where you can save');
 
   // ── 24. Personal money and family ───────────────────────────────────────────────────────────────
