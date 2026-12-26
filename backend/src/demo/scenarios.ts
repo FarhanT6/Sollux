@@ -1400,7 +1400,9 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     for (const t of years) {
       const key = `${userId}/taxes/${P.brawley.id}/${t.taxYear}-bill.pdf`;
       const annual = Number(t.annualTaxAmount);
-      const written = await c.writePdf(key, `Imperial County — secured property tax bill ${t.taxYear}`, [
+      // Headed with its own year, as the county mailed it: a year's Bill is that year's statement, never this year's reprint.
+      const fy = Number(t.taxYear.slice(0, 4));
+      const written = await c.writePdf(key, `Imperial County — ${fy} - ${fy + 1} PROPERTY TAX BILL (demo)`, [
         ['Parcel:', P.brawley.apn ?? ''], ['Situs:', `${P.brawley.address}, ${P.brawley.city}`], ['Land:', money(Number(t.assessedValue ?? 0) * 0.36)],
         ['Improvements:', money(Number(t.assessedValue ?? 0) * 0.64)], ...specials.map(s => [`${s.name}:`, money(s.amount)] as [string, string]),
         ['1st installment:', `${money(Number(t.installment1Amount ?? annual / 2))} due ${ymd(t.installment1Due!)}`], ['2nd installment:', `${money(Number(t.installment2Amount ?? annual / 2))} due ${ymd(t.installment2Due!)}`],
@@ -1415,7 +1417,7 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     const receipt = await c.writePdf(receiptKey, 'Desert Lock & Key — invoice (demo)', [['For:', 'Rekey all exterior doors after move-out'], ['Address:', `${P.brawley.address}, ${P.brawley.city}`], ['Total:', money(185)]]);
     await db.expense.create({ data: { userId, propertyId: P.brawley.id, category: 'REPAIRS_MAINTENANCE', amount: 185, date: addDays(TODAY, -40), vendor: 'Desert Lock & Key', description: 'Rekey after move-out', documentUrl: receipt ?? receiptKey } });
     scn('property-files', 'Every file for a property in one place',
-      'Mesquite Cottage’s Documents tab lists every file Sollux holds for it, grouped and filterable with counts — the tax bill PDFs the county lookup kept, its bills’ PDFs by account, the rekey invoice behind an expense, the FAIR Plan policy — each opened through a signed link and naming the tab its record is on; its Tax tab is the Taxes page’s view of the parcel: the defaulted year, every year on file with its breakdown, special assessments, where it was read and its bill.',
+      'Mesquite Cottage’s Documents tab lists every file Sollux holds for it, grouped and filterable with counts — the tax bill PDFs the county lookup kept, its bills’ PDFs by account, the rekey invoice behind an expense, the FAIR Plan policy — each opened through a signed link and naming the tab its record is on; its Tax tab is the Taxes page’s view of the parcel: the defaulted year, every year on file with its breakdown, special assessments, where it was read and its bill — each year’s Bill the statement mailed for that year, headed with its year (a lookup once put the county’s 2026 - 2027 reprint of each unpaid year on every earlier one).',
       `${P.brawley.nickname} → Documents, Tax`);
   }
 

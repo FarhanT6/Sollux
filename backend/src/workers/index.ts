@@ -298,6 +298,25 @@ setTimeout(() => void (async () => {
   console.log(`[PremiumFinance] ${r.moved} account(s) moved from loans to insurance, ${r.policies} policy record(s) made`);
 })().catch(err => console.warn('[PremiumFinance] v1 failed:', err instanceof Error ? err.message : err)), 9 * 60_000);
 
+// Once: tax bill PDFs a lookup put on a year whose heading names another — Imperial County's earlier years, each given
+// this year's reprint of it ("2026 - 2027 PROPERTY TAX BILL") — taken off those years (services/taxBillYears.ts), and
+// each such property looked up again where no browser is needed, so the bill mailed for each year takes its place.
+setTimeout(() => void (async () => {
+  const { db } = await import('../config/db');
+  const KEY = 'tax-bills:own-year-v1';
+  if (await db.appSetting.findUnique({ where: { key: KEY } }).catch(() => null)) return;
+  const r = await (await import('../services/taxBillYears')).removeMisfiledLookupBills();
+  const jobs = await import('../services/taxLookupJobs');
+  let requeued = 0;
+  for (const id of r.propertyIds) {
+    if (!(await jobs.readsWithoutBrowser(id).catch(() => false))) continue;
+    await jobs.queueTaxLookup(id, { browser: false }).then(() => { requeued++; }, () => {});
+  }
+  const value = JSON.stringify({ checked: r.checked, removed: r.removed, unreadable: r.unreadable, properties: r.propertyIds.length, requeued, at: new Date().toISOString() });
+  await db.appSetting.upsert({ where: { key: KEY }, create: { key: KEY, value }, update: { value } });
+  console.log(`[TaxBills] ${r.removed} of ${r.checked} lookup bill(s) headed with another year taken off; ${requeued} propert(ies) looked up again for the originals`);
+})().catch(err => console.warn('[TaxBills] own-year v1 failed:', err instanceof Error ? err.message : err)), 10 * 60_000);
+
 // Every night (2–6 am Pacific, once a day by the last run kept in app_settings, so a deploy
 // neither repeats it nor skips it): each active account's recent bills checked against their PDFs
 // with the free readers and their own arithmetic (services/accountRecheck.ts).
