@@ -45,7 +45,7 @@ export async function buildLedger(userId: string, from: string, to: string, prop
 
   const properties = await db.property.findMany({
     where: { userId, ...(propertyId ? { id: propertyId } : {}) },
-    select: { id: true, nickname: true, address: true, status: true },
+    select: { id: true, nickname: true, address: true, status: true, state: true },
     orderBy: { createdAt: 'asc' },
   });
   const ids = properties.map(p => p.id);
@@ -109,7 +109,7 @@ export async function buildLedger(userId: string, from: string, to: string, prop
     const line: LedgerLine = {
       key: `account:${a.id}`, type, source: 'account', propertyId: a.propertyId, label: a.providerName,
       sub: [last4 ? `••${last4}` : null, a.isActive ? null : 'closed'].filter(Boolean).join(' · ') || null,
-      link: `/properties/${a.propertyId}/utilities/${a.id}`, months: blank(),
+      link: `/properties/${a.propertyId}/utilities/${a.id}`, months: blank(), closed: !a.isActive,
     };
     byAccount.set(a.id, line);
   }
@@ -263,7 +263,7 @@ export async function buildLedger(userId: string, from: string, to: string, prop
 
   return {
     months,
-    properties: properties.map(p => ({ id: p.id, name: p.nickname || p.address, sold: p.status === 'SOLD' })),
+    properties: properties.map(p => ({ id: p.id, name: p.nickname || p.address, sold: p.status === 'SOLD', state: p.state })),
     lines,
   };
 }

@@ -5,6 +5,7 @@ import { describeApiError } from '../../lib/apiError';
 import { fmtMoney } from '../../lib/money';
 import { billMonthLabel, fmtDate, todayISO } from '../../lib/date';
 import { autopayStarts } from '../../lib/autopayStarts';
+import { autopaySkipWords, autopayCanForce } from '../../lib/autopayWords';
 import Overlay from '../ui/Overlay';
 
 const day = (v: string | null | undefined) => (v ? String(v).slice(0, 10) : null);
@@ -67,15 +68,7 @@ export default function AutopayDialog({ account, statements, defaultSince, onClo
   const total = (preview ?? []).reduce((t, l) => t + l.amount, 0);
   const billOf = (id: string) => statements.find(s => s.id === id);
   const billName = (id: string, due: string) => { const s = billOf(id); return s ? `The ${billMonthLabel(s)} bill` : `The bill due ${fmtDate(due, 'MMM d, yyyy')}`; };
-  const why = (k: AutopaySkip): string => {
-    switch (k.reason) {
-      case 'carried': return `${account.providerName}'s bill of ${fmtDate(k.carriedBy!.statementDate, 'MMM d')} still carries it as past due (${fmtMoney(k.carriedBy!.pastDue)}), so autopay did not take it — it stays owed until a payment is logged.`;
-      case 'marked-unpaid': return 'You marked it unpaid.';
-      case 'marked-paid': return 'You marked it paid.';
-      case 'removed': return 'You deleted the payment autopay recorded for it.';
-      default: return 'Payments already logged pay it.';
-    }
-  };
+  const why = (k: AutopaySkip): string => autopaySkipWords(k, account.providerName);
   // The ones worth reading: not those already paid.
   const notes = skipped.filter(k => k.reason !== 'covered' && k.reason !== 'marked-paid');
 
@@ -147,7 +140,7 @@ export default function AutopayDialog({ account, statements, defaultSince, onClo
                           <span className="tabular-nums text-gray-300">{fmtMoney(k.amount)}</span>
                         </div>
                         <p className={k.reason === 'carried' ? 'text-amber-300/90' : 'text-gray-500'}>{why(k)}</p>
-                        {(k.reason === 'marked-unpaid' || k.reason === 'removed') && (
+                        {autopayCanForce(k) && (
                           <button onClick={() => setForce(f => [...f, k.statementId])} className="text-amber-400 hover:text-amber-300 mt-0.5">Autopay paid it — record it</button>
                         )}
                       </div>

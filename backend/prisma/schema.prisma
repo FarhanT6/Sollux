@@ -914,6 +914,7 @@ model Lease {
   rentCharges           RentCharge[]
   reimbursementPayments ReimbursementPayment[]
   backRentAdjustments   BackRentAdjustment[]
+  rentExpectations      RentExpectation[]
 
   @@index([unitId])
   @@map("leases")
@@ -1073,6 +1074,24 @@ model RentCharge {
 
   @@index([leaseId, periodDate])
   @@map("rent_charges")
+}
+
+// The owner's own figure for what a tenant will pay (Finances → P&L → Overview, Tenants & rent → Forecast): everything
+// expected from them in one month, or in every month until it is cleared. It beats what their payment record says
+// (lib/rentForecast.ts). One a lease for each month and one for every month (partial unique indexes in the migration).
+model RentExpectation {
+  id         String    @id @default(cuid())
+  leaseId    String
+  lease      Lease     @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+  /// First of the month, midnight UTC; null = every month.
+  periodDate DateTime?
+  amount     Decimal   @db.Decimal(10, 2)
+  note       String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([leaseId, periodDate])
+  @@map("rent_expectations")
 }
 
 // The past due set by hand right after a payment (Payment history → Set past due here…): the owner's figure for that

@@ -26,6 +26,7 @@ import { opexFacts, rangeFor } from '../services/operatingExpenses';
 import { buildStatement } from '../lib/opexStatement';
 import { creditHealth } from '../services/cardHealthReport';
 import { cardPosition } from '../services/creditCards';
+import { buildForecast, forecastSummary } from '../services/forecast';
 
 /** A file the owner attached in the chat: stored under their own chat folder (routes/ai.ts). */
 export interface ChatAttachment { key: string; name: string }
@@ -52,6 +53,7 @@ const TOOLS: Anthropic.Tool[] = [
   { name: 'operating_expenses', description: "A property's operating-expense statement on its saved setup: rent, each expense line, NOI, debt service and cash flow. period: last12 | ytd | lastYear.", input_schema: { type: 'object', properties: { propertyId: { type: 'string' }, period: { type: 'string', enum: ['last12', 'ytd', 'lastYear'] } }, required: ['propertyId'] } },
   { name: 'expenses', description: 'Expenses logged (repairs, landscaping, management, supplies…), optionally for one property and a date range.', input_schema: { type: 'object', properties: { propertyId: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' } } } },
   { name: 'loan_tracker', description: "Every active loan for a month (YYYY-MM): owed, paid, due date, status (paid/partial/upcoming/due/late), how it's paid.", input_schema: { type: 'object', properties: { month: { type: 'string' } } } },
+  { name: 'forecast', description: "What a month is likely to come to (YYYY-MM, this month by default, or one ahead): each tenant's likely rent and back rent with why (from how they have been paying, or the owner's own figure), each operating cost expected and how, NOI and loans, beside the rent roll — and how far off the same forecast was over the last six months. Use it for what the owner can expect to collect or have left; it is an estimate, say so.", input_schema: { type: 'object', properties: { month: { type: 'string' }, propertyId: { type: 'string' } } } },
   { name: 'rent_status', description: "This month's rent: who is late past grace, how much, how many days; plus each lease's back rent.", input_schema: { type: 'object', properties: {} } },
   { name: 'pay_plan', description: "Balances and where to pay from. Every checking and savings account: its balance (and the day the bank last reported it), money already pending out of it, what it can spare, the payments planned from it and what is left after. The payments due in the next N days (default 14): amount, due date, the one account each comes from (never split) and why, how to pay. When an account's payments go past what it can spare: by how much, and how to make it up — cash, checks on hand and app balances deposited first, a transfer from another account only for what those cannot cover, and anything still short. Cash, checks on hand and Venmo / Cash App / PayPal / Apple Cash balances (the Cash, checks & apps page — money to deposit before it can pay a lender), and where to deposit them. Pass only to plan just some payments (lender, provider or property names — e.g. the mortgages the owner listed), and choices for the owner's picks ({payment: 'Sample Servicing', account: '1111'}) — followed even if they leave an account short, and the rest planned around them. Use it for any question about balances, cash, which account pays what, or where to deposit.", input_schema: { type: 'object', properties: {
     days: { type: 'number' }, cushion: { type: 'number', description: 'Dollars to leave untouched in each account' },
@@ -251,6 +253,12 @@ export async function runReadTool(userId: string, name: string, input: any, toda
     case 'loan_tracker': {
       const t = await trackerMonth(userId, ym(input.month) ?? today.slice(0, 7), today);
       return { month: t.month, totals: t.totals, loans: t.rows.map(r => ({ loanId: r.loanId, lender: r.lender, property: r.property, owed: r.expected, paid: r.paid, remaining: r.remaining, due: r.dueDate, status: r.status, how: r.paymentMethods, instructions: r.paymentInstructions })) };
+    }
+    case 'forecast': {
+      const asked = ym(input.month), now = today.slice(0, 7);
+      // A month that has ended is not forecast; its actuals are in the other tools.
+      const f = await buildForecast(userId, { from: asked && asked > now ? asked : now, propertyId: typeof input.propertyId === 'string' && input.propertyId ? input.propertyId : undefined, report: true });
+      return forecastSummary(f);
     }
     case 'rent_status': {
       const late = await lateLeases(userId);

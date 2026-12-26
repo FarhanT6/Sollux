@@ -52,3 +52,19 @@ test('property tax and insurance by the months each covers, and what is missing 
   assert.equal(cash.sections.find((x: any) => x.key === 'INSURANCE')?.how ?? 'actual', 'actual');
   assert.deepEqual(cash.coverable.sort(), ['INSURANCE', 'PROPERTY_TAX']);
 });
+
+test('January to June is the 2nd installment with its late penalty, to the cent; left out with the late fees', { skip }, async () => {
+  const { db } = api;
+  const p = await db.property.create({ data: { userId: (await db.user.findFirstOrThrow()).id, address: '1210 Elm Grove Ln', city: 'Imperial', state: 'CA', zip: '92251', type: 'LAND' } as any });
+  const day = (d: string) => new Date(`${d}T12:00:00Z`);
+  await db.taxAssessment.create({ data: { propertyId: p.id, taxYear: `${y - 1}-${y}`, status: 'DELINQUENT', annualTaxAmount: 621.18, installment1Amount: 310.59, installment2Amount: 310.59, installment1Delinquent: day(`${y - 1}-12-10`), installment2Delinquent: day(`${y}-04-10`), penaltiesOwed: 72.1, balanceOwed: 693.28, lookedUpAt: day(`${y}-12-20`) } });
+  const next = await db.taxAssessment.create({ data: { propertyId: p.id, taxYear: `${y}-${y + 1}`, status: 'UNPAID', annualTaxAmount: 683.12, installment1Amount: 341.56, installment2Amount: 341.56, installment1Delinquent: day(`${y}-12-10`), installment2Delinquent: day(`${y + 1}-04-10`) } });
+  const amounts = async () => (await get(`/pnl/statement/${p.id}?from=${y}-01&to=${y}-12&basis=billed`)).sections.find((x: any) => x.key === 'PROPERTY_TAX').lines.map((l: any) => l.amount);
+  assert.deepEqual(await amounts(), [351.64, 341.56]);
+  // Paid late and logged: what was paid, the processor's fee included.
+  await db.propertyTaxPayment.create({ data: { userId: (await db.user.findFirstOrThrow()).id, propertyId: p.id, groupId: 'g1', kind: 'INSTALLMENT', taxYear: next.taxYear, taxAssessmentId: next.id, installment: 1, amount: 375.71, fee: 1.5, date: day(`${y}-12-22`) } as any });
+  assert.deepEqual(await amounts(), [351.64, 377.21]);
+  const s = await get(`/pnl/statement/${p.id}?from=${y}-01&to=${y}-12&basis=billed`);
+  await fetch(`${api.url}/api/pnl/statement/${p.id}/picks`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...s.picks, noFees: true }) });
+  assert.deepEqual(await amounts(), [310.59, 341.56]);
+});
