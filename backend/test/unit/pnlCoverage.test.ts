@@ -40,6 +40,35 @@ test('calendar 2026: half of 2025-26 and half of 2026-27; a missing year estimat
   assert.equal(bought.gaps[0].period, 'Mar – Jun 2026');
 });
 
+test('each half of a tax year is its installment to the cent, with the late penalty and cost on it', () => {
+  // 2025-26's 2nd installment went unpaid: $310.59 + $31.05 + $10.00. 2026-27's 1st is $341.56.
+  const r = taxCoverage([
+    { id: 'a', taxYear: '2025-2026', annual: 621.18, installments: [310.59, 310.59], penalties: [31.05, 41.05] },
+    { id: 'b', taxYear: '2026-2027', annual: 683.12, installments: [341.56, 341.56], penalties: [0, 0] },
+  ], YEAR, { fiscal: true, capPct: 2 });
+  assert.deepEqual(r.lines.map(l => sum(l.months)), [351.64, 341.56]);
+  assert.deepEqual(r.lines[0].charges!.map(c => [c.label, c.total, !!c.fee]), [['Tax', 310.59, false], ['Late penalties and costs', 41.05, true]]);
+  assert.match(r.lines[0].sub!, /Jan – Jun 2026 only, 6 of its 12 months · \$621\.18 for the tax year, \$41\.05 late penalties in these months/);
+  assert.equal(r.lines[1].charges, undefined);
+  // Left out with the late fees, the installment is its own figure.
+  const raw: PnlRaw = { months: YEAR, sections: [{ key: 'PROPERTY_TAX', label: 'Property tax', kind: 'expense', lines: [] }], covered: { PROPERTY_TAX: r.lines }, defaultCount: { PROPERTY_TAX: 'covered' } };
+  assert.equal(applyPicks(raw, DEFAULT_PICKS).sections[0].total, 693.2);
+  assert.equal(applyPicks(raw, { ...DEFAULT_PICKS, noFees: true }).sections[0].total, 652.15);
+  // A year billed once, whose twelfth is not a whole cent: two calendar years of it add up to it.
+  const once = [{ id: 'c', taxYear: '2025-2026', annual: 1000 }];
+  const before = taxCoverage(once, YEAR.map(m => m.replace('2026', '2025')), { fiscal: true, capPct: 2 }), after = taxCoverage(once, YEAR, { fiscal: true, capPct: 2 });
+  const own = (c: typeof before) => sum(c.lines.find(l => !l.missing)!.months);
+  assert.equal(own(before) + own(after), 1000);
+});
+
+test('a premium whose days are not whole cents adds up to the premium over its term', () => {
+  const months = [...YEAR, ...YEAR.map(m => m.replace('2026', '2027'))];
+  const r = insuranceCoverage([{ key: 'p', label: 'Harbor Mutual', from: '2026-05-15', to: '2027-05-15', premium: 1234.56, financeCharge: 98.76, stands: [] }], months, {});
+  const line = r.lines.find(l => !l.missing)!;
+  assert.deepEqual(line.charges!.map(c => c.total), [1234.56, 98.76]);
+  assert.equal(sum(line.months), 1333.32);
+});
+
 test("a policy's premium by the day of its term, its finance charge on its own, and the days before it estimated", () => {
   const r = insuranceCoverage([{ key: 'p1', label: 'Harbor Mutual', from: '2026-05-15', to: '2027-05-15', premium: 730, financeCharge: 73, stands: ['account:x'] }], YEAR, {});
   const line = r.lines.find(l => !l.missing)!;
