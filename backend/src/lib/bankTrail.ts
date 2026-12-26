@@ -492,7 +492,9 @@ export function placeLines(lines: BankLineIn[], records: RecordIn[], known: Know
   for (const l of lines) {
     const p = placed.get(l.id);
     const learned = !l.ownerKind && !p ? known.learned?.get(payeeKey(l)) : undefined;
-    if (l.ownerKind && (!p || p.how === 'pair')) put(l, { group: l.ownerKind, what: l.ownerNote || payeeName(l), recorded: null, how: 'you', names: [payeeName(l)] });
+    // Said to be living costs before those were split up: which of them, the line's own words say.
+    const vague = l.ownerKind === 'Living costs' ? groupFromWords(l, known).group : null;
+    if (l.ownerKind && (!p || p.how === 'pair')) put(l, { group: vague && categoryOf(vague) === 'Living costs' ? vague : l.ownerKind, what: l.ownerNote || payeeName(l), recorded: null, how: 'you', names: [payeeName(l)] });
     else if (p) continue;
     else if (learned && isChoice(learned, l.out)) put(l, { group: learned, what: payeeName(l), recorded: null, how: 'learned' });
     else put(l, { ...groupFromWords(l, known), recorded: null, how: 'words' });

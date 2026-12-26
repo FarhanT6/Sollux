@@ -11,7 +11,7 @@ import {
   placeLines, accountBalances, summarizeTrail, kindOfGroup, FROM_CASH, TO_CASH,
   type BankLineIn, type DirectLink, type Known, type TrailLine, type AccountTrail, type TrailSummary, type LineKind,
 } from '../lib/bankTrail';
-import { OUT_CHOICES, IN_CHOICES, OUT_CATEGORIES, IN_CATEGORIES, isChoice, type Category } from '../lib/spendCategories';
+import { OUT_CHOICES, IN_CHOICES, OUT_CATEGORIES, IN_CATEGORIES, isChoice, subOf, type Category } from '../lib/spendCategories';
 import { mixedPayee, payeeKey, payeeName } from '../lib/lineWords';
 import { billGroup } from '../lib/moneyFlow';
 import { refreshBankLines, type BankFeedNote } from './bankLines';
@@ -133,7 +133,8 @@ async function namesOf(userId: string): Promise<Names> {
     const line = { name: l.name, merchant: l.merchantName, check: l.checkNumber };
     if (!(l.ownerAll ?? !mixedPayee(line))) continue;
     const key = payeeKey(line);
-    if (key && !learned.has(key)) learned.set(key, l.ownerKind!);
+    // "Living costs" from before it had subcategories says less than the shop's own name does.
+    if (key && !learned.has(key) && l.ownerKind !== 'Living costs') learned.set(key, subOf(l.ownerKind!, payeeName(line)));
   }
   const places = [...new Set(props.flatMap(p => [p.city, p.county]).filter((x): x is string => !!x))];
   const seen = new Set<string>();

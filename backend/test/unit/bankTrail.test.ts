@@ -261,3 +261,10 @@ test('a debit that names the manager who collects the loans is a loan payment, i
   assert.equal(near.recorded, 'loanpay:9');
   assert.match(near.note!, /Logged as \$5,116\.67 — the bank took \$5,170\.30/);
 });
+
+test('labels from before the categories were split still count: living costs by the shop, insurance by the company', () => {
+  const coffee = line({ amount: 6, out: true, name: 'CORNER COFFEE VISTA CA 12/18', ownerKind: 'Living costs' });
+  const zelle = line({ amount: 60, out: true, name: 'Zelle to Pat Quinn on 12/10 Ref # AB12', ownerKind: 'Living costs' });
+  const health = line({ amount: 300, out: true, name: 'BLUE SHIELD CA PREMIUM', ownerKind: 'Insurance' });
+  assert.deepEqual(placeLines([coffee, zelle, health], [], known()).lines.map(l => [l.main, l.group]), [['Living costs', 'Coffee'], ['Living costs', 'Miscellaneous'], ['Insurance', 'Health insurance']]);
+});
