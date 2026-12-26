@@ -1,14 +1,15 @@
 import { Fragment, useEffect, useState } from 'react';
-import { getMoneyByMonth, type MoneyByMonthT, type MonthRowT } from '../../api/client';
+import { getMoneyByMonth, type MonthCategoryT, type MoneyByMonthT, type MonthRowT } from '../../api/client';
 import { fmtMoney } from '../../lib/money';
 import { fmtDate } from '../../lib/date';
 import { describeApiError } from '../../lib/apiError';
 import { useDataRefresh } from '../../lib/dataChanged';
 
 /**
- * Paid each month (Where it went → Month by month): what went to utilities, insurance, card payments, loans, property
- * tax and the one-time costs each month, each kind with its companies — from the records, and the bank lines with no
- * record in Sollux, so a month reads whole where a payment was never logged (services/moneyFlow.ts moneyByMonth).
+ * Paid each month (Where it went → Month by month): what went to loans, bills, insurance, property tax, projects, living
+ * costs… each month — the Bank check's own categories, each opening to its subcategories and those to their companies —
+ * from the records, and the bank lines with no record in Sollux, so a month reads whole where a payment was never
+ * logged (services/moneyFlow.ts moneyByMonth).
  */
 
 const card = { background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.06)' };
@@ -20,7 +21,7 @@ export default function PaidByMonth() {
   const [data, setData] = useState<MoneyByMonthT | null>(null);
   const [err, setErr] = useState('');
   const [open, setOpen] = useState<Record<string, boolean>>({});
-  const [pick, setPick] = useState<{ group: string | null; month: string; what?: string } | null>(null);
+  const [pick, setPick] = useState<{ category: string | null; group: string | null; month: string; what?: string } | null>(null);
   const load = () => getMoneyByMonth(count).then(d => { setData(d); setErr(''); }).catch(e => setErr(describeApiError(e, 'Could not work out the months.')));
   useEffect(() => { setData(null); void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [count]);
   useDataRefresh(load);
@@ -28,42 +29,57 @@ export default function PaidByMonth() {
   if (err) return <p className="text-sm text-red-400">{err}</p>;
   if (!data) return <p className="text-sm text-gray-500">Adding up the months…</p>;
   const months = data.months;
-  const regular = data.rows.filter(r => r.kind === 'regular');
-  const oneTime = data.rows.filter(r => r.kind === 'oneTime');
-  const picked = pick ? data.lines.filter(l => l.date.startsWith(pick.month) && (!pick.group || l.group === pick.group) && (!pick.what || l.what.trim().toLowerCase() === pick.what.trim().toLowerCase())) : [];
+  const subsOf = new Map(data.categories.map(c => [c.name, new Set(c.subs.map(x => x.group))]));
+  const picked = pick ? data.lines.filter(l => l.date.startsWith(pick.month) && (!pick.category || subsOf.get(pick.category)?.has(l.group)) && (!pick.group || l.group === pick.group)
+    && (!pick.what || l.what.trim().toLowerCase() === pick.what.trim().toLowerCase())) : [];
   const anyBank = Object.values(data.totals.bankOnly).some(v => v > 0);
 
   const head = 'px-2 py-1.5 text-right font-normal whitespace-nowrap';
   const sticky = 'sticky left-0 z-10';
   const stickyBg = { background: '#1e1e1e' };
-  const row = (r: MonthRowT) => {
-    const isOpen = !!open[r.group];
+  const figures = (x: { byMonth: Record<string, number>; bankOnly?: Record<string, number>; total: number }, tone: string, on: (m: string) => void, size = 'py-1.5') => (
+    <>
+      {months.map(m => (
+        <td key={m} className={`px-2 ${size} text-right tabular-nums`}>
+          <button onClick={() => on(m)} className={x.byMonth[m] ? `${tone} hover:text-amber-300` : 'text-gray-600'}>
+            {cell(x.byMonth[m])}{(x.bankOnly?.[m] ?? 0) > 0 && <span className="text-amber-400" title={`${fmtMoney(x.bankOnly![m])} of it only the bank shows`}>*</span>}
+          </button>
+        </td>
+      ))}
+      <td className={`px-2 ${size} text-right tabular-nums ${tone}`}>{fmtMoney(x.total)}</td>
+    </>
+  );
+  const subRow = (c: MonthCategoryT, r: MonthRowT) => {
+    const key = `${c.name}:${r.group}`;
+    const isOpen = !!open[key];
     return (
-      <Fragment key={r.group}>
-        <tr style={{ borderTop: '1px solid rgba(255,255,255,0.05)' }}>
-          <td className={`${sticky} px-2 py-1.5 text-left`} style={stickyBg}>
-            <button onClick={() => setOpen(o => ({ ...o, [r.group]: !isOpen }))} className="text-gray-200 text-left whitespace-nowrap">{isOpen ? '▾' : '▸'} {r.group}</button>
+      <Fragment key={key}>
+        <tr className="text-[13px]">
+          <td className={`${sticky} pl-5 pr-2 py-1 text-left`} style={stickyBg}>
+            <button onClick={() => setOpen(o => ({ ...o, [key]: !isOpen }))} className="text-gray-300 text-left whitespace-nowrap">{isOpen ? '▾' : '▸'} {r.group}</button>
           </td>
-          {months.map(m => (
-            <td key={m} className="px-2 py-1.5 text-right tabular-nums">
-              <button onClick={() => setPick({ group: r.group, month: m })} className={`${r.byMonth[m] ? 'text-gray-100 hover:text-amber-300' : 'text-gray-600'} ${pick?.group === r.group && pick.month === m && !pick.what ? 'text-amber-300' : ''}`}>
-                {cell(r.byMonth[m])}{r.bankOnly[m] > 0 && <span className="text-amber-400" title={`${fmtMoney(r.bankOnly[m])} of it only the bank shows`}>*</span>}
-              </button>
-            </td>
-          ))}
-          <td className="px-2 py-1.5 text-right tabular-nums text-white">{fmtMoney(r.total)}</td>
+          {figures(r, 'text-gray-300', m => setPick({ category: c.name, group: r.group, month: m }), 'py-1')}
         </tr>
         {isOpen && r.items.map(it => (
           <tr key={it.what} className="text-xs">
-            <td className={`${sticky} pl-6 pr-2 py-1 text-left text-gray-500 max-w-[220px] truncate`} style={stickyBg} title={it.what}>{it.what}</td>
-            {months.map(m => (
-              <td key={m} className="px-2 py-1 text-right tabular-nums">
-                <button onClick={() => setPick({ group: r.group, month: m, what: it.what })} className={it.byMonth[m] ? 'text-gray-400 hover:text-amber-300' : 'text-gray-700'}>{cell(it.byMonth[m])}</button>
-              </td>
-            ))}
-            <td className="px-2 py-1 text-right tabular-nums text-gray-400">{fmtMoney(it.total)}</td>
+            <td className={`${sticky} pl-9 pr-2 py-1 text-left text-gray-500 max-w-[220px] truncate`} style={stickyBg} title={it.what}>{it.what}</td>
+            {figures(it, 'text-gray-400', m => setPick({ category: c.name, group: r.group, month: m, what: it.what }), 'py-1')}
           </tr>
         ))}
+      </Fragment>
+    );
+  };
+  const row = (c: MonthCategoryT) => {
+    const isOpen = !!open[c.name];
+    return (
+      <Fragment key={c.name}>
+        <tr style={{ borderTop: '1px solid rgba(255,255,255,0.05)' }}>
+          <td className={`${sticky} px-2 py-1.5 text-left`} style={stickyBg}>
+            <button onClick={() => setOpen(o => ({ ...o, [c.name]: !isOpen }))} className="text-gray-100 text-left whitespace-nowrap">{isOpen ? '▾' : '▸'} {c.name}</button>
+          </td>
+          {figures(c, 'text-gray-100', m => setPick({ category: c.name, group: null, month: m }))}
+        </tr>
+        {isOpen && c.subs.map(r => subRow(c, r))}
       </Fragment>
     );
   };
@@ -72,7 +88,7 @@ export default function PaidByMonth() {
       <td className={`${sticky} px-2 py-1.5 text-left ${strong ? 'text-white' : 'text-gray-400'}`} style={stickyBg}>{label}</td>
       {months.map(m => (
         <td key={m} className="px-2 py-1.5 text-right tabular-nums">
-          <button onClick={() => setPick({ group: null, month: m })} className={strong ? 'text-white hover:text-amber-300' : 'text-gray-300 hover:text-amber-300'}>{cell(by[m])}</button>
+          <button onClick={() => setPick({ category: null, group: null, month: m })} className={strong ? 'text-white hover:text-amber-300' : 'text-gray-300 hover:text-amber-300'}>{cell(by[m])}</button>
         </td>
       ))}
       <td className={`px-2 py-1.5 text-right tabular-nums ${strong ? 'text-white' : 'text-gray-300'}`}>{fmtMoney(months.reduce((t, m) => t + (by[m] ?? 0), 0))}</td>
@@ -91,7 +107,7 @@ export default function PaidByMonth() {
       </div>
 
       <div className="rounded-xl py-2" style={card}>
-        {data.rows.length === 0 ? <p className="text-sm text-gray-500 px-4 py-2">Nothing paid in these months yet.</p> : (
+        {data.categories.length === 0 ? <p className="text-sm text-gray-500 px-4 py-2">Nothing paid in these months yet.</p> : (
           <div className="overflow-x-auto">
             <table className="text-sm w-full">
               <thead>
@@ -102,20 +118,9 @@ export default function PaidByMonth() {
                 </tr>
               </thead>
               <tbody>
-                {regular.length > 0 && (
-                  <>
-                    <tr><td className={`${sticky} px-2 pt-2 pb-1 text-[11px] uppercase tracking-wide text-gray-500 whitespace-nowrap`} style={stickyBg}>Regular — every month</td><td colSpan={months.length + 1} /></tr>
-                    {regular.map(row)}
-                    {total('Regular costs', data.totals.regular)}
-                  </>
-                )}
-                {oneTime.length > 0 && (
-                  <>
-                    <tr><td className={`${sticky} px-2 pt-3 pb-1 text-[11px] uppercase tracking-wide text-gray-500 whitespace-nowrap`} style={stickyBg}>One-time and everything else</td><td colSpan={months.length + 1} /></tr>
-                    {oneTime.map(row)}
-                    {total('One-time costs', data.totals.oneTime)}
-                  </>
-                )}
+                {data.categories.map(row)}
+                {total('Regular costs (loans, bills, insurance, cards)', data.totals.regular)}
+                {total('One-time and everyday', data.totals.oneTime)}
                 {total('All paid out', data.totals.all, true)}
               </tbody>
             </table>
@@ -126,7 +131,7 @@ export default function PaidByMonth() {
       {pick && (
         <div className="rounded-xl p-4" style={card}>
           <div className="flex items-start justify-between gap-2 mb-2">
-            <p className="text-sm font-semibold text-white">{pick.what ?? pick.group ?? 'Everything'} · {fmtDate(`${pick.month}-01`, 'MMMM yyyy')} · {fmtMoney(picked.reduce((t, l) => t + l.amount, 0))}</p>
+            <p className="text-sm font-semibold text-white">{pick.what ?? pick.group ?? pick.category ?? 'Everything'} · {fmtDate(`${pick.month}-01`, 'MMMM yyyy')} · {fmtMoney(picked.reduce((t, l) => t + l.amount, 0))}</p>
             <button onClick={() => setPick(null)} className="text-gray-500 hover:text-white text-sm" aria-label="Close">✕</button>
           </div>
           {picked.length === 0 ? <p className="text-xs text-gray-500">Nothing paid.</p> : (

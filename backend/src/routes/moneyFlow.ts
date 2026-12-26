@@ -6,7 +6,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { attachDbUser } from '../middleware/requireAuth';
 import { moneyFlow, moneyByMonth, addPlanned, updatePlanned, deletePlanned, payPlanned, FlowError } from '../services/moneyFlow';
-import { bankTrail, labelBankLine } from '../services/bankTrail';
+import { bankTrail, isThisRecord, labelBankLines, notThisRecord, setLeftOut, BankCheckError } from '../services/bankTrail';
 
 const router = Router();
 router.use(attachDbUser);
@@ -14,7 +14,7 @@ router.use(attachDbUser);
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const fail = (res: any, next: any, err: unknown) => {
   if (err instanceof z.ZodError) return res.status(400).json({ error: 'Give the amount, the date and what it is for.' });
-  if (err instanceof FlowError) return res.status(err.status).json({ error: err.message });
+  if (err instanceof FlowError || err instanceof BankCheckError) return res.status(err.status).json({ error: err.message });
   next(err);
 };
 
@@ -37,17 +37,38 @@ router.get('/bank', async (req, res, next) => {
   } catch (err) { fail(res, next, err); }
 });
 
-// What the owner says a bank line was.
+// What the owner says a bank line was — one, or several ticked together.
+const Label = z.object({ kind: z.string().max(60).nullable().optional(), note: z.string().max(300).nullable().optional(), all: z.boolean().nullable().optional(), projectId: z.string().nullable().optional() });
 router.patch('/bank-lines/:id', async (req, res, next) => {
   try {
-    const d = z.object({ kind: z.string().max(60).nullable().optional(), note: z.string().max(300).nullable().optional() }).parse(req.body);
-    const row = await labelBankLine(req.dbUserId!, req.params.id, d);
-    if (!row) return res.status(404).json({ error: 'Not found.' });
+    const n = await labelBankLines(req.dbUserId!, [req.params.id], Label.parse(req.body));
+    if (!n) return res.status(404).json({ error: 'Not found.' });
     res.json({ ok: true });
-  } catch (err: any) {
-    if (err?.status === 400) return res.status(400).json({ error: err.message });
-    fail(res, next, err);
-  }
+  } catch (err) { fail(res, next, err); }
+});
+router.post('/bank-lines/label', async (req, res, next) => {
+  try {
+    const { ids, ...d } = Label.extend({ ids: z.array(z.string()).min(1).max(500) }).parse(req.body);
+    res.json({ labelled: await labelBankLines(req.dbUserId!, ids, d) });
+  } catch (err) { fail(res, next, err); }
+});
+// A line matched to a record it is not; takeOff also removes the loan payment Sollux logged from it, and keep says it is that payment after all.
+router.post('/bank-lines/:id/not-record', async (req, res, next) => {
+  try {
+    const d = z.object({ ref: z.string().min(3).max(120), takeOff: z.boolean().optional(), keep: z.boolean().optional() }).parse(req.body);
+    const r = d.keep ? await isThisRecord(req.dbUserId!, req.params.id, d.ref) : await notThisRecord(req.dbUserId!, req.params.id, d.ref, d.takeOff);
+    if (!r) return res.status(404).json({ error: 'Not found.' });
+    res.json(r);
+  } catch (err) { fail(res, next, err); }
+});
+// Leave an account out of the bank check, or put it back.
+router.put('/bank-accounts/:id/left-out', async (req, res, next) => {
+  try {
+    const { leftOut } = z.object({ leftOut: z.boolean() }).parse(req.body);
+    const r = await setLeftOut(req.dbUserId!, req.params.id, leftOut);
+    if (!r) return res.status(404).json({ error: 'Account not found.' });
+    res.json(r);
+  } catch (err) { fail(res, next, err); }
 });
 
 // Paid each month: utilities, insurance, card payments, loans… by month, from the records and the bank.

@@ -109,7 +109,7 @@ export default function HowPaidPanel({ loan, onSave }: { loan: Loan; onSave: (l:
             <div><span className={label}>Lender's bank (for deposits / transfers)</span><input className={input} value={form.payeeBankName} onChange={set('payeeBankName')} placeholder="Chase" /></div>
             <div><span className={label}>Lender's account — last 4 only</span><input className={input} maxLength={4} value={form.payeeAccountLast4} onChange={set('payeeAccountLast4')} /></div>
             <div className="md:col-span-2"><span className={label}>Mail checks to</span><input className={input} value={form.mailingAddress} onChange={set('mailingAddress')} /></div>
-            <div className="md:col-span-2"><span className={label}>Instructions</span><textarea rows={2} className={input} value={form.paymentInstructions} onChange={set('paymentInstructions')} placeholder="e.g. Make checks payable to …; Monty deducts from the payout" /></div>
+            <div className="md:col-span-2"><span className={label}>Instructions</span><textarea rows={2} className={input} value={form.paymentInstructions} onChange={set('paymentInstructions')} placeholder="e.g. Make checks payable to …; The manager deducts from the payout" /></div>
           </div>
           {err && <p className="text-xs text-red-400">{err}</p>}
           <div className="flex justify-end gap-2">

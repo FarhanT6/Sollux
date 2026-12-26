@@ -66,7 +66,7 @@ export default function MoneyFlowPage() {
 
   const load = () => {
     // What the bank shows went out with no record here: the summary points at the bank check when there is any.
-    getBankTrail(from, to).then(b => setBankGap({ unrecorded: b.summary.outUnrecorded.total, connected: b.connected })).catch(() => setBankGap(null));
+    getBankTrail(from, to).then(b => setBankGap({ unrecorded: b.summary.outUnrecorded, connected: b.connected })).catch(() => setBankGap(null));
     return getMoneyFlow(from, to, start || null).then(d => { setData(d); setErr(''); }).catch(e => setErr(describeApiError(e, 'Could not work it out.')));
   };
   useEffect(() => { if (view === 'summary') void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [from, to, start, view]);

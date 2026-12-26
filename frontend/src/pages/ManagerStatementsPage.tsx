@@ -154,7 +154,7 @@ export default function ManagerStatementsPage({ initialFile }: { /** Handed over
     .sort((a, b) => String(b.receivedAt ?? b.statementDate).localeCompare(String(a.receivedAt ?? a.statementDate)))) {
     if (!newestOf.has(s.profileId)) newestOf.set(s.profileId, s.id);
   }
-  // A manager whose name is what another's statements are headed with ("Pacific Coast Executive Realty" for Monty James's): one manager.
+  // A manager whose name is what another's statements are headed with ("Bayline Executive Realty" for Sam Rivera's): one manager.
   const sameAs = profiles.flatMap(p => {
     const other = (list ?? []).find(s => s.profileId !== p.id && s.source === 'email' && String(s.draftJson?.manager ?? '').trim().toLowerCase() === p.name.trim().toLowerCase());
     return other ? [{ from: p, intoId: other.profileId, intoName: other.profile?.name ?? 'the other manager' }] : [];

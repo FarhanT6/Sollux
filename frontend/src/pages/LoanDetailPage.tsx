@@ -344,7 +344,7 @@ function EditModal({ loan, properties, onClose, onSave }: {
           <div className="grid grid-cols-2 gap-3">
             <div className="col-span-2">
               <label className="block text-xs text-gray-500 mb-1">Lender / name</label>
-              <input value={form.lender} onChange={f('lender')} className="input-dark w-full text-sm" placeholder="e.g. Monty James" />
+              <input value={form.lender} onChange={f('lender')} className="input-dark w-full text-sm" placeholder="e.g. Harbor Home Loans" />
             </div>
             <div>
               <label className="block text-xs text-gray-500 mb-1">Loan type</label>

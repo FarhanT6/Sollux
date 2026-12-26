@@ -11,6 +11,7 @@ import {
   summarizeFlow, billGroup, expenseGroup, walletSpendGroup, isPaymentEcho, monthsBack, paidByMonth,
   type FlowIn, type FlowOut, type FlowSummary, type FlowKind, type MonthLine,
 } from '../lib/moneyFlow';
+import { subOf } from '../lib/spendCategories';
 
 const DAY = 86_400_000;
 const iso = (d: Date) => d.toISOString().slice(0, 10);
@@ -215,7 +216,7 @@ export async function moneyByMonth(userId: string, count: number, through?: stri
   const { bankTrail } = await import('./bankTrail');
   const [flow, trail] = await Promise.all([moneyFlow(userId, from, to), bankTrail(userId, from, to)]);
   const lines: MonthLine[] = [
-    ...flow.outs.map(o => ({ ...o, source: 'sollux' as const })),
+    ...flow.outs.map(o => ({ ...o, group: subOf(o.group, `${o.what} ${o.how ?? ''}`), source: 'sollux' as const })),
     ...trail.lines
       .filter(l => l.out && !l.recorded && l.kind !== 'move' && l.kind !== 'in')
       .map(l => ({ date: l.date, amount: l.amount, what: l.what, group: l.group, kind: l.kind as FlowKind, for: l.accountName, how: 'From the bank — not in Sollux', source: 'bank' as const, ref: `bank:${l.id}` })),

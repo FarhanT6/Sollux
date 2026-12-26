@@ -8,8 +8,16 @@
  * within a dollar of the monthly payment, one loan only) are logged on their
  * own; anything less waits under Finances → Loans → Payments to check. A payment already
  * logged by hand for that loan within five days is linked, not doubled.
+ *
+ * The amount from the loan's own account is not enough when the line says it was something else
+ * (lib/lineWords.ts couldBe): a $500 purchase at a hardware store and a $1,000 payment to a credit card were
+ * logged as the payments of loans of those amounts.
  */
 import { db } from '../config/db';
+import { couldBe, isPerson, isPurchase, saysNothing, telling, whatItIs, type LineText } from '../lib/lineWords';
+
+/** How a payment made from a bank line begins its note (the bank check offers to take a wrong one off by it). */
+export const FROM_BANK = 'From the bank: ';
 
 const DAY = 86400000;
 const STOP = new Set(['the', 'of', 'and', 'trust', 'trustee', 'family', 'living', 'revocable', 'inc', 'llc', 'corp', 'co', 'services', 'service',
@@ -19,10 +27,17 @@ const words = (s: string) => s.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s
 export interface LoanCandidate {
   loanId: string; lender: string; propertyId: string | null; expected: number; diff: number;
   nameHit: boolean; fromAccount: boolean; dueDay: number | null; paymentMethods: string[];
+  /** From the loan's own account for its payment, on a line that does not name the lender: logged on its own only when
+   *  the line says it is a loan or the amount is one few payments share, else a person decides. */
+  plain?: boolean;
 }
 
-export async function findLoanCandidates(name: string, amount: number, userId: string, bankAccountId: string | null): Promise<LoanCandidate[]> {
-  const tx = new Set(words(name));
+export async function findLoanCandidates(name: string, amount: number, userId: string, bankAccountId: string | null, line: Partial<LineText> = {}): Promise<LoanCandidate[]> {
+  const text: LineText = { ...line, name: line.name || name };
+  const tx = new Set(words(`${name} ${text.name}`));
+  const is = whatItIs(text);
+  // A purchase at a shop pays no loan, whatever word of its name a lender shares.
+  if (isPurchase(text) && is.sub !== 'Mortgages & loans' && is.sub !== 'Student loans') return [];
   const loans = await db.loan.findMany({
     where: { userId, isActive: true },
     select: { id: true, lender: true, propertyId: true, monthlyPayment: true, escrowAmount: true, dueDay: true, paymentMethods: true, payFromBankAccountId: true },
@@ -33,9 +48,11 @@ export async function findLoanCandidates(name: string, amount: number, userId: s
     const nameHit = words(l.lender).some(w => tx.has(w));
     const fromAccount = !!bankAccountId && l.payFromBankAccountId === bankAccountId;
     const diff = Math.abs(expected - amount);
-    // The lender's name, or the loan's own pay-from account with the exact payment.
-    if (nameHit || (fromAccount && expected > 0 && diff <= 1)) {
-      out.push({ loanId: l.id, lender: l.lender, propertyId: l.propertyId, expected, diff, nameHit, fromAccount, dueDay: l.dueDay, paymentMethods: l.paymentMethods });
+    // The lender's name, or the loan's own pay-from account with the exact payment — on a line that could be it.
+    const possible = nameHit || couldBe(text, { names: [l.lender], category: 'Mortgages & loans', amount });
+    if (possible && (nameHit || (fromAccount && expected > 0 && diff <= 1))) {
+      const plain = !nameHit && !(is.sure && !saysNothing(is)) && (isPerson(text) || !telling(amount));
+      out.push({ loanId: l.id, lender: l.lender, propertyId: l.propertyId, expected, diff, nameHit, fromAccount, dueDay: l.dueDay, paymentMethods: l.paymentMethods, ...(plain ? { plain } : {}) });
     }
   }
   return out.sort((a, b) => Number(b.nameHit) - Number(a.nameHit) || a.diff - b.diff);
@@ -44,7 +61,7 @@ export async function findLoanCandidates(name: string, amount: number, userId: s
 /** The one loan a debit is surely for, or null when a person should decide. */
 export function confidentLoan(cands: LoanCandidate[]): LoanCandidate | null {
   const exact = cands.filter(c => c.expected > 0 && c.diff <= 1 && (c.nameHit || c.fromAccount));
-  return exact.length === 1 ? exact[0] : null;
+  return exact.length === 1 && !exact[0].plain ? exact[0] : null;
 }
 
 /** The month a payment covers: the month whose due date it lands nearest. YYYY-MM. */
@@ -91,7 +108,7 @@ export async function logLoanPaymentFromTransaction(tx: { id: string; name: stri
     data: {
       loanId, date: tx.date, amount, billAmount: expected > 0 ? expected : null, status: 'PAID',
       periodDate: new Date(`${period}-01T00:00:00.000Z`), method: methodFor(tx.name, loan.paymentMethods),
-      notes: opts.notes ?? `From the bank: "${tx.name}"`,
+      notes: opts.notes ?? `${FROM_BANK}"${tx.name}"`,
     },
   });
   return p.id;
