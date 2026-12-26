@@ -3656,6 +3656,8 @@ export async function applyPolicyDocument(utilityAccountId: string, ex: Extracte
       : await db.statement.create({ data: { utilityAccountId, ...data }, select: { id: true } });
     rowIds.push({ idx: i, id: row.id, due: due.toISOString().slice(0, 10), amount: rowTotal });
     filed++;
+    // A term already paid for is a bill a month, each with its share of the premium; one still to pay stays one bill until it is.
+    if (termBill) { const { spreadTermPremium } = await import('./termPremium'); filed += Math.max(0, (await spreadTermPremium(row.id)) - 1); }
   }
 
   // The ledger's payments, each against the installment it settled: the

@@ -146,3 +146,35 @@ export function monthlyEquivalent(cost: number, start: Date | null, end: Date | 
   const months = start && end ? Math.max(1, Math.round((end.getTime() - start.getTime()) / (86400000 * 30.4375))) : 12;
   return r2(cost / months);
 }
+
+export interface TermShare {
+  /** The month of the term it is for: from its first day up to the next one's. */
+  from: string;
+  to: string;
+  amount: number;
+  /** Each part of the premium, its share of this month. */
+  lines: PremiumLine[];
+}
+
+/** The same day `n` months on, the month's last day when it has no such day (Jan 31 → Feb 28). */
+function monthsOn(day: string, n: number): string {
+  const [y, m, d] = day.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m - 1 + n + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m - 1 + n, Math.min(d, last))).toISOString().slice(0, 10);
+}
+
+/**
+ * A term's premium as its months: May 16 to May 16 is twelve, each with its share of the premium, every tax and every
+ * fee, adding up to the term's cost to the cent (the last month takes the odd cents). Paid once, it is what the cover
+ * cost every month of the term — as one bill in its first month, a year's insurance read as May's and the next year
+ * showed none.
+ */
+export function termShares(lines: PremiumLine[], start: string, end: string | null): TermShare[] {
+  const whole = end && end > start ? (Date.parse(end) - Date.parse(start)) / 86_400_000 : 365;
+  const n = Math.max(1, Math.min(36, Math.round(whole / 30.4375)));
+  const each = lines.map(l => ({ label: l.label, part: r2(l.amount / n), amount: l.amount }));
+  return Array.from({ length: n }, (_, i) => {
+    const mine = each.map(l => ({ label: l.label, amount: i < n - 1 ? l.part : r2(l.amount - l.part * (n - 1)) }));
+    return { from: monthsOn(start, i), to: i === n - 1 && end && end > start ? end : monthsOn(start, i + 1), amount: r2(mine.reduce((t, l) => t + l.amount, 0)), lines: mine };
+  });
+}

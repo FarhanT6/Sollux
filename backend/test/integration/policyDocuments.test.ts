@@ -64,11 +64,11 @@ test('a premium finance account made a loan is put back as insurance, its policy
   assert.deepEqual(await premiumFinanceAsInsurance(), { moved: 0, policies: 0 });
 });
 
-test('an earlier term on a financed account: kept as its history, the term billed as the term', { skip }, async () => {
+test('an earlier term on a financed account: kept as its history, its premium a bill a month of the term', { skip }, async () => {
   const { db } = api;
   const { applyPolicyDocument } = await import('../../src/services/pdfImportService');
   const filed = await applyPolicyDocument(ids.finance, policyDoc(), 'docs/earlier-term.pdf');
-  assert.equal(filed, 1);
+  assert.equal(filed, 12);
   // The financed term stays the account's; the document's term is history on it.
   const current = await db.insurancePolicy.findUnique({ where: { utilityAccountId: ids.finance } });
   assert.equal(current!.effectiveDate!.toISOString().slice(0, 10), '2026-05-15');
@@ -83,19 +83,24 @@ test('an earlier term on a financed account: kept as its history, the term bille
   assert.equal(Number(past!.deductible), 1000);
   assert.equal((past!.premiumLinesJson as any[]).length, 5);
   assert.equal(past!.documentUrl, 'docs/earlier-term.pdf');
-  // One bill for the term: its whole cost, over the term, part by part.
-  const bill = await db.statement.findFirst({ where: { utilityAccountId: ids.finance, isScheduled: true } });
-  assert.equal(Number(bill!.amountDue), 1504.43);
-  assert.equal(bill!.billingPeriodStart!.toISOString().slice(0, 10), '2025-05-16');
-  assert.equal(bill!.billingPeriodEnd!.toISOString().slice(0, 10), '2026-05-16');
-  assert.equal(bill!.dueDate!.toISOString().slice(0, 10), '2025-05-16');
-  const raw = bill!.rawDataJson as any;
-  assert.deepEqual(raw.termPremium, { start: '2025-05-16', end: '2026-05-16' });
-  assert.equal(raw.chargeBreakdown['Agency fee'], 75);
-  assert.equal(raw.chargeBreakdown['Surplus Lines Tax'], 37.2);
-  // Read again: the same bill, the same history policy.
+  // Long paid for: a bill a month of the term, each its share of every part, adding up to the term's cost.
+  const bills = await db.statement.findMany({ where: { utilityAccountId: ids.finance, isScheduled: true }, orderBy: { statementDate: 'asc' } });
+  const iso = (d: Date | null) => d!.toISOString().slice(0, 10);
+  assert.equal(bills.length, 12);
+  assert.equal(Math.round(bills.reduce((t, b) => t + Number(b.amountDue), 0) * 100), 150443);
+  assert.deepEqual([iso(bills[0].billingPeriodStart), iso(bills[0].billingPeriodEnd), iso(bills[11].billingPeriodStart), iso(bills[11].billingPeriodEnd)], ['2025-05-16', '2025-06-16', '2026-04-16', '2026-05-16']);
+  const raw = bills[8].rawDataJson as any;
+  assert.deepEqual(raw.termPremium, { start: '2025-05-16', end: '2026-05-16', share: 9, of: 12, total: 1504.43 });
+  assert.deepEqual([raw.chargeBreakdown['Agency fee'], raw.chargeBreakdown['Surplus Lines Tax']], [6.25, 3.1]);
+  assert.ok(bills.every(b => Number(b.amountPaid) === Number(b.amountDue)));
+  // The next year's costs have January to May of it, billed or paid.
+  const { buildLedger } = await import('../../src/lib/costLedger');
+  const { lines } = await buildLedger(ids.user, '2026-01', '2026-04', ids.property);
+  const line = lines.find(l => l.key === `account:${ids.finance}`)!;
+  assert.deepEqual([line.months['2026-02'].charged, line.months['2026-02'].paid], [Number(bills[9].amountDue), Number(bills[9].amountDue)]);
+  // Read again: the same bills, the same history policy.
   await applyPolicyDocument(ids.finance, policyDoc(), 'docs/earlier-term.pdf');
-  assert.equal(await db.statement.count({ where: { utilityAccountId: ids.finance, isScheduled: true } }), 1);
+  assert.equal(await db.statement.count({ where: { utilityAccountId: ids.finance, isScheduled: true } }), 12);
   assert.equal(await db.insurancePolicy.count({ where: { accountRef: ids.finance, utilityAccountId: null } }), 1);
 });
 
@@ -130,4 +135,25 @@ test('a policy with no term yet takes the document; the Documents tab lists the 
   assert.deepEqual(listed.map(f => f.kind), ['document']);
   assert.match(listed[0].detail!, /Sample Mutual policy SMU5550001/);
   assert.equal(listed[0].readable, false);
+});
+
+test('a term premium still to pay is one bill; paid, it is a bill a month and one payment in parts', { skip }, async () => {
+  const { db } = api;
+  const { spreadPaidTerms, dropSharesFor } = await import('../../src/services/termPremium');
+  const acct = await db.utilityAccount.create({ data: { propertyId: ids.property, providerName: 'Sample Annual Mutual', providerSlug: 'gmail-fallback', category: 'INSURANCE' } });
+  const soon = new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10);
+  const end = `${Number(soon.slice(0, 4)) + 1}${soon.slice(4)}`;
+  const bill = await db.statement.create({ data: { utilityAccountId: acct.id, statementDate: day(soon), dueDate: day(soon), amountDue: 1200, balance: 1200, isScheduled: true, sourceType: 'MANUAL', rawDataJson: { scheduled: true, chargeBreakdown: { Premium: 1200 }, termPremium: { start: soon, end } } } as any });
+  assert.equal(await spreadPaidTerms({ utilityAccountId: acct.id }), 0);
+  assert.equal(await db.statement.count({ where: { utilityAccountId: acct.id } }), 1);
+  await db.payment.create({ data: { utilityAccountId: acct.id, statementId: bill.id, amount: 1200, paymentDate: day(soon), status: 'PAID' } as any });
+  assert.equal(await spreadPaidTerms({ utilityAccountId: acct.id }), 1);
+  const rows = await db.statement.findMany({ where: { utilityAccountId: acct.id }, include: { payments: true } });
+  assert.equal(rows.length, 12);
+  assert.ok(rows.every(r => Number(r.amountDue) === 100 && r.payments.length === 1 && Number(r.payments[0].amount) === 100));
+  assert.equal(new Set(rows.map(r => r.payments[0].splitGroupId)).size, 1);
+  // The insurer's own bill for the whole term comes: it stands for them all, the payment on it.
+  const real = await db.statement.create({ data: { utilityAccountId: acct.id, statementDate: day(soon), dueDate: day(soon), amountDue: 1200, balance: 1200, sourceType: 'MANUAL' } as any });
+  assert.equal(await dropSharesFor(real.id), 12);
+  assert.equal(await db.payment.count({ where: { statementId: real.id } }), 12);
 });

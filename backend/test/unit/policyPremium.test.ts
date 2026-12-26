@@ -63,3 +63,15 @@ test('what the term costs in all, and a month of it', () => {
   assert.equal(termCost({ termPremium: 900 }), 900);
   assert.equal(monthlyEquivalent(1504.43, new Date('2026-05-16'), new Date('2027-05-16')), 125.37);
 });
+
+test('a term premium by month: each part its share, adding up to the cent, the days of the term', async () => {
+  const { termShares } = await import('../../src/lib/policyPremium');
+  const lines = [{ label: 'Premium', amount: 1240 }, { label: 'Surplus Lines Tax', amount: 37.2 }, { label: 'Stamping Fee', amount: 2.23 }, { label: 'Policy Fee', amount: 150 }, { label: 'Agency fee', amount: 75 }];
+  const s = termShares(lines, '2025-05-16', '2026-05-16');
+  assert.equal(s.length, 12);
+  assert.deepEqual([s[0].from, s[0].to, s[11].from, s[11].to], ['2025-05-16', '2025-06-16', '2026-04-16', '2026-05-16']);
+  assert.equal(Math.round(s.reduce((t, x) => t + x.amount, 0) * 100), 150443);
+  for (const l of lines) assert.equal(Math.round(s.reduce((t, x) => t + x.lines.find(y => y.label === l.label)!.amount, 0) * 100), Math.round(l.amount * 100));
+  assert.equal(termShares([{ label: 'Premium', amount: 600 }], '2026-01-31', '2026-07-31').length, 6);
+  assert.equal(termShares([{ label: 'Premium', amount: 600 }], '2026-01-31', '2026-07-31')[1].from, '2026-02-28');
+});
