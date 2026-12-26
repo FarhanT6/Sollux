@@ -16,7 +16,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
-import { clearNoticeAlert, resolveIfPaid, coveringPlan } from '../services/noticeTracker';
+import { clearNoticeAlert, resolveIfPaid, coveringPlan, retireReplaced, REOPENED } from '../services/noticeTracker';
 import { downPaymentDue } from '../lib/planDownPayment';
 import { noticeAccountKind, pastDueSince, ownSender } from '../lib/noticeFacts';
 import { getSignedDocumentUrl } from '../services/s3Service';
@@ -27,6 +27,8 @@ router.use(attachDbUser);
 router.get('/', async (req, res, next) => {
   try {
     const status = String(req.query.status ?? 'OPEN').toUpperCase();
+    // An account's older notice goes once a newer one has replaced it: only the newest is listed.
+    await retireReplaced(req.dbUserId!).catch(() => 0);
     const notices = await db.serviceNotice.findMany({
       where: { userId: req.dbUserId!, ...(status === 'ALL' ? {} : { status }) },
       orderBy: [{ cutoffDate: 'asc' }, { noticeDate: 'desc' }],
@@ -104,7 +106,7 @@ router.post('/:id/reopen', async (req, res, next) => {
   try {
     const n = await owned(req.params.id, req.dbUserId!);
     if (!n) return res.status(404).json({ error: 'Not found' });
-    await db.serviceNotice.update({ where: { id: n.id }, data: { status: 'OPEN', resolvedAt: null, resolvedReason: null } });
+    await db.serviceNotice.update({ where: { id: n.id }, data: { status: 'OPEN', resolvedAt: null, resolvedReason: REOPENED } });
     res.json({ ok: true });
   } catch (err) { next(err); }
 });
@@ -118,6 +120,7 @@ router.patch('/:id', async (req, res, next) => {
     if (!acct) return res.status(404).json({ error: 'Account not found' });
     await db.serviceNotice.update({ where: { id: n.id }, data: { utilityAccountId } });
     await resolveIfPaid(n.id);
+    await retireReplaced(req.dbUserId!);
     res.json({ ok: true });
   } catch (err) { next(err); }
 });

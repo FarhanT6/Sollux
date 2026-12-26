@@ -9,11 +9,12 @@
  *  - alerts the owner the moment it arrives (in Sollux, by email and text);
  *  - is reminded about daily as the cut-off nears or passes;
  *  - closes itself once payments on the account since the notice cover what
- *    it demands, or a reinstatement notice arrives, or the owner marks it.
+ *    it demands, a newer notice on the account takes its place, a
+ *    reinstatement notice arrives, or the owner marks it.
  */
 import { db } from '../config/db';
 import { downPaymentDue } from '../lib/planDownPayment';
-import { ownSender, TENANT_NOTICE, noticeAccountKind } from '../lib/noticeFacts';
+import { ownSender, TENANT_NOTICE, noticeAccountKind, replacedNotices } from '../lib/noticeFacts';
 import type { ExtractedBillData } from './pdfImportService';
 import { emailConfigured, smsConfigured, sendAlertEmail, sendAlertSMS } from './notificationService';
 
@@ -102,16 +103,39 @@ export async function recordNotice(userId: string, utilityAccountId: string | nu
   const notice = await db.serviceNotice.create({
     data: { userId, utilityAccountId, kind, provider, accountLast4: last4, noticeDate, cutoffDate, amountDemanded: amount, summary, pdfS3Key: opts.pdfS3Key ?? null, source: opts.source ?? null },
   });
+  // The account's earlier notice is replaced by this one — or this is the earlier one, read late.
+  await retireReplaced(userId).catch(err => console.warn('[Notices] replaced ones not closed:', err instanceof Error ? err.message : err));
   // What the notice demands is the account's balance on its date: fees charged since the last bill show up against it.
   if (utilityAccountId) await import('./carriedFees').then(m => m.settleCarriedFees(utilityAccountId)).catch(() => null);
   // A shut-off notice while an arrangement stands: the provider may have cancelled it (services/planCheck.ts).
   if (utilityAccountId && !opts.quiet) await import('./planCheck').then(m => m.settlePlanCheck(utilityAccountId)).catch(() => null);
   // Already covered by payments made since the notice: nothing to alert about.
   if (await resolveIfPaid(notice.id)) return db.serviceNotice.findUniqueOrThrow({ where: { id: notice.id } });
-  // An old notice found again (services/noticesAsBills.ts) is history, not news.
-  if (opts.quiet) return notice;
+  // An old notice found again (services/noticesAsBills.ts) is history, not news; so is one a newer one replaced.
+  const now = await db.serviceNotice.findUniqueOrThrow({ where: { id: notice.id } });
+  if (opts.quiet || now.status !== 'OPEN') return now;
   await alertOwner(notice.id, 'new').catch(err => console.warn('[Notices] alert failed:', err instanceof Error ? err.message : err));
   return notice;
+}
+
+/** How a notice the owner opened again is marked, so it is not closed again by a newer one. */
+export const REOPENED = 'Reopened';
+
+/** Close the open notices a newer one on the same account has replaced (lib/noticeFacts.ts replacedNotices). */
+export async function retireReplaced(userId: string): Promise<number> {
+  const open = await db.serviceNotice.findMany({
+    where: { userId, status: 'OPEN' },
+    select: { id: true, utilityAccountId: true, provider: true, accountLast4: true, kind: true, noticeDate: true, cutoffDate: true, createdAt: true, resolvedReason: true },
+  });
+  let n = 0;
+  for (const { id, by } of replacedNotices(open)) {
+    if (open.find(o => o.id === id)?.resolvedReason === REOPENED) continue;
+    const said = `Replaced by the newer notice of ${fmt(by.noticeDate)}${by.cutoffDate ? ` (${fmt(by.cutoffDate)})` : ''}`;
+    await db.serviceNotice.update({ where: { id }, data: { status: 'RESOLVED', resolvedAt: new Date(), resolvedReason: said } });
+    await clearNoticeAlert(id);
+    n++;
+  }
+  return n;
 }
 
 /** Closes a notice when payments on its account since the notice cover what it demands. */
@@ -217,8 +241,9 @@ async function alertOwner(noticeId: string, reason: 'new' | 'reminder') {
  * and after it has passed.
  */
 export async function runNoticeReminders(): Promise<{ resolved: number; reminded: number }> {
-  const open = await db.serviceNotice.findMany({ where: { status: 'OPEN' } });
   let resolved = 0, reminded = 0;
+  for (const u of await db.serviceNotice.findMany({ where: { status: 'OPEN' }, select: { userId: true }, distinct: ['userId'] })) resolved += await retireReplaced(u.userId).catch(() => 0);
+  const open = await db.serviceNotice.findMany({ where: { status: 'OPEN' } });
   const startOfDay = new Date(); startOfDay.setUTCHours(0, 0, 0, 0);
   for (const n of open) {
     if (await resolveIfPaid(n.id)) { resolved++; continue; }

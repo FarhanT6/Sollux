@@ -1069,6 +1069,18 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'An installment on one bill was missed and a disconnection notice came after it. The account\'s balance asks whether the provider cancelled the arrangement, with what showed it (It was cancelled / It\'s still on), and there is an alert and a to-do. Marked cancelled — or on its own when a notice says so — the balance reads "Payment arrangement cancelled by … — the $450.00 it deferred is past due again", Owed now and the pay planner ask for all of it, the shut-off notice is no longer read as answered by the plan, and Reinstated? puts it back. The SDG&E Apartments account at the storefront shows one already cancelled.',
       `${P.orchard.nickname} → Harbor Light & Power; Home → To do`);
   }
+  // A second shut-off letter on one account: it replaces the first, whose date has passed.
+  {
+    const water = await db.serviceNotice.findFirst({ where: { userId, status: 'OPEN', kind: 'DISCONNECTION', provider: 'City of Imperial', utilityAccountId: { not: null } } });
+    if (water) {
+      await db.serviceNotice.create({ data: { userId, utilityAccountId: water.utilityAccountId, kind: 'DISCONNECTION', provider: water.provider, accountLast4: water.accountLast4, noticeDate: addDays(water.noticeDate, -16), cutoffDate: addDays(TODAY, -4), amountDemanded: water.amountDemanded, summary: 'First notice: past due, service may be shut off.', status: 'OPEN', source: 'email' } });
+      await import('../services/noticeTracker').then(m => m.retireReplaced(userId));
+      c.bump('serviceNotices');
+      scn('notice-replaced', 'Two shut-off notices for one account',
+        'The City of Imperial sent a first notice, whose date passed four days ago, and then a second with a later date. Only the second is listed as urgent: the first closed itself (“Replaced by the newer notice of …”), with its alert and its to-do. A past-due reminder never replaces a shut-off notice, and another account of the same company keeps its own.',
+        'Home → Overview, the urgent notices');
+    }
+  }
   // ── 29f-4. Credits a hauler promised: one on the bill since, one waiting for the next ────────────────
   // The owner called about a contamination charge and an overage charge: both were waived, to show on later bills.
   // The first is on the bill filed since (an "Account adjustment" line); the second is still waiting, so it is left
@@ -1379,6 +1391,19 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
         'Money → Where it went → Bank check reads every line of the connected accounts: Operating Checking’s balance at the start of the period and now, and what went out in one list of main categories — loans, bills, insurance, taxes, property work, projects and money abroad, card payments, living costs — each opening to its subcategories and their lines, with its total, its share, who most of it went to and how much of it Sollux has no record of (●; All / Not in Sollux / In Sollux). Debit card purchases are what the shop is — coffee, groceries, a Patreon membership, parking — never a card payment; a grill in Oceanside is not the City of Oceanside’s water bill, and Imperial County is property tax. Check #2208 is Valley Mortgage’s payment, cashed nine days after it was logged, and check #2187 to the seller note is listed as not cashed yet; check #2209 is exactly Pacific Crest Bank’s monthly payment with none logged, and says so; the manager’s payout is its statement. A Lowe’s purchase Sollux had logged as the seller note’s payment is pointed out, with Take that payment off. TapTap Send is sorted by what each was for — the project, family, a wedding — and Amazon line by line, while every Zelle to Sam R follows what the owner said once (Projects). Tick several lines to say what they were together; Checks you wrote lists each check and what it paid; By account leaves an account out. The transfer to Reserve Savings is money moved between the owner’s accounts and is left out. Month by month has the same categories by month, the bank-only lines included (marked *).',
         'Money → Where it went → Bank check (This month or Last 3 months); Month by month');
     }
+  }
+
+  // One tax year written two ways: a county lookup's "2026-27" and a bill's "2026-2027" are one column on Taxes.
+  {
+    const t = await db.taxAssessment.findFirst({ where: { property: { userId, nickname: 'Sandpiper House' } }, orderBy: { taxYear: 'desc' } });
+    const two = t?.taxYear.match(/^(\d{4})-(\d{2})$/);
+    if (t && two) await db.taxAssessment.update({ where: { id: t.id }, data: { taxYear: `${two[1]}-${two[1].slice(0, 2)}${two[2]}` } });
+    // The lot's parcel is still to be picked, so its newest bill is not here yet.
+    const lotYear = await db.taxAssessment.findFirst({ where: { propertyId: P.lot.id }, orderBy: { taxYear: 'desc' } });
+    if (lotYear) await db.taxAssessment.delete({ where: { id: lotYear.id } });
+    scn('tax-list', 'Property tax for every property, opened in place',
+      'Money → Taxes has one row a property — the newest tax year, the one before, and what there is to pay — with what is past due first; Sandpiper House’s bill says “2026-2027” and the others “2026-27”, one column. A property opens right under its row: its parcel and county lookup, this year’s installments, the years left unpaid, every year on file (each opens and is edited where it is tapped) and its payments. The four figures filter the list, By due date lists what to pay day by day, and properties with no bill of the newest year (Ocotillo Lot) sit together at the end — not a sold one.',
+      'Money → Taxes');
   }
 
   scn('everyday', 'Everyday situations across the portfolio',

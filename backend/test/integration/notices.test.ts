@@ -76,6 +76,25 @@ test("a landlord's 3-day notice to a tenant is never recorded as a notice to the
   assert.equal(await api.db.serviceNotice.count(), before);
 });
 
+test('a second shut-off notice on the account replaces the first; one read late is history; one opened again stays', { skip }, async () => {
+  const { recordNotice } = await import('../../src/services/noticeTracker');
+  const { db } = api;
+  const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+  const acct = (await db.utilityAccount.create({ data: { propertyId: ids.p, providerName: 'Sample Electric', providerSlug: 'gmail-fallback', category: 'ELECTRIC', accountNumber: '****4411' } })).id;
+  const shutoff = (sent: number, cutoff: number, owed: number) => ({ ...blank, providerName: 'Sample Electric', statementDate: day(sent), penaltyDate: day(cutoff), previousBalance: owed, alerts: ['Service will be disconnected'] }) as any;
+  const first = await recordNotice(ids.me, acct, shutoff(-16, -2, 930), { quiet: true });
+  const final = await recordNotice(ids.me, acct, shutoff(-5, 5, 730), { quiet: true });
+  const listed = async () => ((await (await send('GET', '/service-notices')).json()) as any[]).filter(x => x.utilityAccountId === acct).map(x => x.id);
+  assert.deepEqual(await listed(), [final!.id]);
+  assert.match((await db.serviceNotice.findUniqueOrThrow({ where: { id: first!.id } })).resolvedReason ?? '', /^Replaced by the newer notice of /);
+  // An even earlier letter read after them: kept, closed, never news.
+  const late = await recordNotice(ids.me, acct, shutoff(-30, -20, 500));
+  assert.deepEqual([late!.status, late!.alertedAt], ['RESOLVED', null]);
+  // The owner opens the first again: it stays.
+  assert.equal((await send('POST', `/service-notices/${first!.id}/reopen`)).status, 200);
+  assert.deepEqual((await listed()).sort(), [first!.id, final!.id].sort());
+});
+
 test("another owner's notice cannot be read or opened", { skip }, async () => {
   const them = await api.db.user.create({ data: { email: 'someone-else@example.com', clerkUserId: 'user_other', fullName: 'Other Owner' } as any });
   const theirs = await api.db.serviceNotice.create({ data: { userId: them.id, kind: 'PAST_DUE', provider: 'Theirs', noticeDate: d('2026-12-01'), pdfS3Key: 'x/notices/theirs.pdf' } });
