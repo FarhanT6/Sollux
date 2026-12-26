@@ -273,7 +273,7 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     await db.utilityAccount.update({ where: { id: a.id }, data: { autopay: true, autopaySince: made[0].dueDate, autopayBankAccountId: B.operating.id } });
     await settleAutopay(a.id, { today: TODAY });
     scn('autopay-carried', 'Autopay turned on after the bills it was meant to pay',
-      'Coastline Wireless was put on autopay from two bills back, but its newest bill still carries both as $365.80 past due — the carrier did not take them. Sollux leaves them owed, and Autopay… lists each under "Not recorded" with why (the bill that still carries it); a bill the owner had marked unpaid or whose autopay payment they deleted has "Autopay paid it — record it".',
+      'Coastline Wireless was put on autopay from two bills back, but its newest bill still carries both as $365.80 past due — the carrier did not take them. Sollux leaves them owed, and says why on the account page itself — each bill\'s Autopay tag reads "not recorded" with the reason, and once the newest bill\'s day has passed the balance says it is not recorded and why, instead of "Autopay takes it …" — and Autopay… lists each under "Not recorded" with why (the bill that still carries it); a bill the owner had marked unpaid, whose autopay payment was deleted, or whose record was set aside for a payment that no longer pays it has "Autopay paid it — record it". A payment logged as pending never takes autopay\'s place.',
       `${P.storefront.nickname} → Coastline Wireless Business → More… → Autopay…`);
   }
 
@@ -1549,6 +1549,23 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     scn('notices-by-kind', 'Notices said the way their debt works',
       `Harborline Mortgage Servicing's notice reads "Missed mortgage payment · N days late · foreclosure can't start until it is over 120 days late" — not "Past due · no cut-off date stated". A notice whose sender was read as "${P.storefront.address} LLC" (the building's own company, the addressee) says so, opens to what it says and the notice itself, and Put it on an account files it on the right one; nothing was alerted in the owner's name.`,
       'Overview → Needs attention (tap a notice)');
+  }
+
+  // ── 38. Rent at what the tenants are likely to pay, not the rent roll ─────────────────────────────
+  // The projection counted every tenant paying in full, which is not what comes in: one tenant has an eviction
+  // filed and pays nothing, others have not paid this month. Now each is counted at what they are likely to pay,
+  // from their last six months, and the owner's own figure for one of them stands over what the record says.
+  {
+    const l = c.leases.find(x => x.spec.p.id === P.imperial.id && (x.spec.status ?? 'ACTIVE') === 'ACTIVE');
+    if (l) {
+      const next = new Date(Date.UTC(TODAY.getUTCFullYear(), TODAY.getUTCMonth() + 1, 1));
+      const figure = Math.round(l.spec.rent / 2);
+      await db.rentExpectation.create({ data: { leaseId: l.id, periodDate: next, amount: figure, note: 'Hours cut at work: half now, the rest when the overtime starts' } });
+      c.bump('rentExpectations');
+      scn('rent-likely', 'Rent at what the tenants are likely to pay, not the rent roll',
+        `Next month's rent reads as likely, under the rent roll: the tenant with an eviction filed counts as nothing, tenants who missed this month at what their record says, and ${l.tenants[0]?.fullName ?? 'one tenant'} at the owner's own ${money(figure)} for the month, with its note. Each says why; clicking a cost shows each bill's expected figure and how it was worked out; Month by month shows how far off the same forecast was over the last six months beside the rent roll.`,
+        'Money → Finances → P&L → What to expect; Rent & tenants → Tenants & rent → Forecast');
+    }
   }
 
   return out;

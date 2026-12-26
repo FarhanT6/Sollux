@@ -80,6 +80,22 @@ function monthsInRange(range: DateRange): number {
   return n;
 }
 
+/** The one lease in force on each unit in the month starting `m`. */
+export function inForceByUnit<L extends Pick<LeaseLike, 'unitId' | 'startDate' | 'endDate' | 'status'>>(leases: L[], m: Date): Map<string, L> {
+  const monthEnd = new Date(Date.UTC(m.getUTCFullYear(), m.getUTCMonth() + 1, 1));
+  const perUnit = new Map<string, L>();
+  for (const l of leases) {
+    if (l.status === 'PENDING') continue;
+    if (l.startDate && l.startDate >= monthEnd) continue;
+    const inForce = l.status === 'ACTIVE' ? true : (l.endDate != null && l.endDate >= m);
+    if (!inForce) continue;
+    const cur = perUnit.get(l.unitId);
+    // Active beats ended; among equals the later start is the current one.
+    if (!cur || (l.status === 'ACTIVE' && cur.status !== 'ACTIVE') || (l.status === cur.status && (l.startDate?.getTime() ?? 0) > (cur.startDate?.getTime() ?? 0))) perUnit.set(l.unitId, l);
+  }
+  return perUnit;
+}
+
 /** `project` counts months still to come too (an expectation, not income), for a budget. */
 export function scheduledRent(leases: LeaseLike[], range: DateRange, project = false): number {
   const now = new Date();
@@ -88,18 +104,7 @@ export function scheduledRent(leases: LeaseLike[], range: DateRange, project = f
 
   let total = 0;
   for (let m = new Date(Date.UTC(range.start.getUTCFullYear(), range.start.getUTCMonth(), 1)); m < stop; m = new Date(Date.UTC(m.getUTCFullYear(), m.getUTCMonth() + 1, 1))) {
-    const monthEnd = new Date(Date.UTC(m.getUTCFullYear(), m.getUTCMonth() + 1, 1));
-    const perUnit = new Map<string, LeaseLike>();
-    for (const l of leases) {
-      if (l.status === 'PENDING') continue;
-      if (l.startDate && l.startDate >= monthEnd) continue;
-      const inForce = l.status === 'ACTIVE' ? true : (l.endDate != null && l.endDate >= m);
-      if (!inForce) continue;
-      const cur = perUnit.get(l.unitId);
-      // Active beats ended; among equals the later start is the current one.
-      if (!cur || (l.status === 'ACTIVE' && cur.status !== 'ACTIVE') || (l.status === cur.status && (l.startDate?.getTime() ?? 0) > (cur.startDate?.getTime() ?? 0))) perUnit.set(l.unitId, l);
-    }
-    for (const l of perUnit.values()) total += monthRentDue(l, m);
+    for (const l of inForceByUnit(leases, m).values()) total += monthRentDue(l, m);
   }
   return total;
 }

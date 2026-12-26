@@ -14,7 +14,7 @@ import { scrapeQueue } from '../workers/queues';
 import { syncLoanFromComponents } from '../services/loanComponents';
 import { markEscrowedStatements, unmarkEscrowedStatements } from '../services/escrow';
 import { dropStatementTwins } from '../services/statementPaymentTwins';
-import { settleAutopay, reviewAutopay } from '../services/autopay';
+import { reviewAutopay } from '../services/autopay';
 import { syncRunStatus, CUT_OFF_MS } from '../lib/syncRun';
 import { laddersFor } from '../services/fetchLadder';
 import { latestOutcomes } from '../services/fetchOutcomes';
@@ -398,8 +398,12 @@ router.get('/:id', async (req, res, next) => {
     // A bill's "Payments Received" copy of a payment the owner logged by hand goes (statementPaymentTwins.ts).
     const own = await db.utilityAccount.findFirst({ where: { id: req.params.id, property: { userId: req.dbUserId! } }, select: { id: true } });
     if (own) await dropStatementTwins(own.id).catch(() => {});
-    // On autopay: a bill whose autopay day has come is recorded paid before the page shows it (services/autopay.ts).
-    if (own) await settleAutopay(own.id).catch(() => []);
+    // On autopay: a bill whose autopay day has come is recorded paid before the page shows it (services/autopay.ts),
+    // and each one it leaves is said with why, so the page can say why a bill on autopay reads unpaid.
+    const autopaySkipped = own ? (await reviewAutopay(own.id).catch(err => {
+      console.warn('[Autopay] account page:', err instanceof Error ? err.message : err);
+      return { lines: [], skipped: [] };
+    })).skipped.filter(k => k.reason !== 'covered' && k.reason !== 'marked-paid') : [];
     // A payment arrangement the provider may have cancelled (an installment missed, a shut-off notice since): marked
     // when a notice said so, else asked about once (services/planCheck.ts) — before the plan is read for the page.
     const planChecks = own ? await import('../services/planCheck') : null;
@@ -451,7 +455,7 @@ router.get('/:id', async (req, res, next) => {
     const fetchLadder = (await laddersFor(req.dbUserId!, [account.id]).catch(() => new Map())).get(account.id) ?? null;
     const lastOutcome = (await latestOutcomes([account.id]).catch(() => new Map())).get(account.id) ?? null;
     const planCheck = planChecks ? await planChecks.planCheckFor(account.id).catch(() => null) : null;
-    res.json({ ...rest, payments, hasCredentials: !!usernameEnc, website: websiteFor(account), ...lookupInfo({ ...account, usernameEnc }), nextFetch, fetchLadder, lastOutcome, planCheck });
+    res.json({ ...rest, payments, hasCredentials: !!usernameEnc, website: websiteFor(account), ...lookupInfo({ ...account, usernameEnc }), nextFetch, fetchLadder, lastOutcome, planCheck, autopaySkipped });
   } catch (err) { next(err); }
 });
 

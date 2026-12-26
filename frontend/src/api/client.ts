@@ -1577,14 +1577,48 @@ export const getCosts = (from: string, to: string, propertyId?: string) =>
   api.get<CostLedger>('/costs', { params: { from, to, propertyId } }).then(r => r.data);
 
 // The Finances overview: rent against costs by type, NOI, loans and cash flow, per property and month, actual beside expected.
-export interface OverviewCell { expected: number; charged: number; paid: number }
-export interface OverviewMonth { rent: { expected: number; received: number }; types: Partial<Record<CostType, OverviewCell>> }
+/** `outlook` is what the month comes to: charged once it has ended, expected ahead, this month what is billed with the rest expected. */
+export interface OverviewCell { expected: number; charged: number; paid: number; outlook: number }
+/** `expected` is the rent roll; `likely`, from this month on, what the tenants are likely to pay. */
+export interface OverviewMonth { rent: { expected: number; received: number; likely: number | null }; types: Partial<Record<CostType, OverviewCell>> }
 export interface FinanceOverview {
   year: number; months: string[]; thisMonth: string;
   properties: { id: string; name: string; sold: boolean; months: Record<string, OverviewMonth> }[];
 }
 export const getFinanceOverview = (year: number, propertyId?: string) =>
   api.get<FinanceOverview>('/finance/overview', { params: { year, propertyId } }).then(r => r.data);
+
+// The forecast (services/forecast.ts): what each tenant is likely to pay, what each cost is expected to be, and how close both have been.
+export interface RentForecast {
+  month: string; due: number; received: number; likely: number; rent: number; back: number; owed: number;
+  status: 'IN' | 'FULL' | 'PART' | 'NONE';
+  basis: 'RECORD' | 'NEW' | 'NO_RECORD' | 'STOPPED' | 'EVICTION' | 'OWNER';
+  why: string;
+}
+export interface TenantForecast {
+  leaseId: string; tenant: string; tenantId: string | null; unit: string | null; propertyId: string; property: string;
+  months: Record<string, RentForecast>;
+  record: { month: string; due: number; paid: number; state: 'full' | 'part' | 'none' }[];
+  figures: { month: string | null; amount: number; note: string | null }[];
+}
+export interface CostForecast {
+  key: string; propertyId: string; type: CostType; source: CostLine['source']; label: string; sub: string | null; link: string | null;
+  months: Record<string, { expected: number; charged: number; paid: number; outlook: number; how: string }>;
+  usual: { low: number; typical: number; high: number; months: number } | null;
+  history: { month: string; charged: number }[];
+}
+export interface ForecastReportMonth { month: string; rent: { forecast: number; roll: number; actual: number }; costs: Partial<Record<CostType, { expected: number; actual: number }>> }
+export interface Forecast {
+  today: string; thisMonth: string; months: string[];
+  properties: { id: string; name: string; sold: boolean }[];
+  tenants: TenantForecast[]; costs: CostForecast[];
+  report: { rentMonths: string[]; properties: Record<string, ForecastReportMonth[]> } | null;
+}
+export const getForecast = (from: string, opts: { count?: number; propertyId?: string; report?: boolean } = {}) =>
+  api.get<Forecast>('/finance/forecast', { params: { from, count: opts.count, propertyId: opts.propertyId, report: opts.report ? 1 : undefined } }).then(r => r.data);
+/** The owner's own figure for a tenant: `month` null = every month; `amount` null goes back to their record. */
+export const setRentFigure = (leaseId: string, data: { month: string | null; amount: number | null; note?: string | null }) =>
+  api.put<{ ok: true }>(`/finance/forecast/rent/${leaseId}`, data).then(r => r.data);
 
 // Price changes: rent, each bill, insurance and property tax over time (services/priceChanges.ts).
 export type PriceKind = 'rent' | 'bill' | 'insurance' | 'tax';
@@ -1749,7 +1783,7 @@ export interface AutopayLine { statementId: string; dueDate: string; date: strin
  */
 export interface AutopaySkip {
   statementId: string; dueDate: string; amount: number;
-  reason: 'marked-paid' | 'marked-unpaid' | 'removed' | 'carried' | 'covered';
+  reason: 'marked-paid' | 'marked-unpaid' | 'removed' | 'replaced' | 'returned' | 'no-amount' | 'carried' | 'covered';
   carriedBy?: { statementId: string; statementDate: string; pastDue: number };
 }
 /** `force`: bills the owner says autopay paid although they marked them unpaid or deleted the record. */
