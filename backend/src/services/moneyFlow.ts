@@ -8,8 +8,8 @@
  */
 import { db } from '../config/db';
 import {
-  summarizeFlow, billGroup, expenseGroup, walletSpendGroup, isPaymentEcho,
-  type FlowIn, type FlowOut, type FlowSummary,
+  summarizeFlow, billGroup, expenseGroup, walletSpendGroup, isPaymentEcho, monthsBack, paidByMonth,
+  type FlowIn, type FlowOut, type FlowSummary, type FlowKind, type MonthLine,
 } from '../lib/moneyFlow';
 
 const DAY = 86_400_000;
@@ -192,4 +192,29 @@ export async function payPlanned(userId: string, id: string, d: { date: string; 
     paidRef = `expense:${e.id}`;
   }
   return db.plannedSpend.update({ where: { id }, data: { paidAt: date, paidRef } });
+}
+
+/**
+ * Paid each month (Where it went → Month by month): the records' costs, and the bank lines with no record in Sollux
+ * named by what they look like — so a month's utilities, insurance and card payments read whole even where a payment
+ * was never logged. The bank keeps about 90 days of lines unless more was asked for when it was linked.
+ */
+export async function moneyByMonth(userId: string, count: number, through?: string | null) {
+  const today = new Date().toISOString().slice(0, 10);
+  const last = through && /^\d{4}-\d{2}$/.test(through) && through <= today.slice(0, 7) ? through : today.slice(0, 7);
+  const months = monthsBack(last, Math.min(24, Math.max(1, count)));
+  const from = `${months[0]}-01`;
+  const [ly, lm] = last.split('-').map(Number);
+  const monthEnd = new Date(Date.UTC(ly, lm, 0)).toISOString().slice(0, 10);
+  const to = monthEnd < today ? monthEnd : today;
+  const { bankTrail } = await import('./bankTrail');
+  const [flow, trail] = await Promise.all([moneyFlow(userId, from, to), bankTrail(userId, from, to)]);
+  const lines: MonthLine[] = [
+    ...flow.outs.map(o => ({ ...o, source: 'sollux' as const })),
+    ...trail.lines
+      .filter(l => l.out && !l.recorded && l.kind !== 'move' && l.kind !== 'in')
+      .map(l => ({ date: l.date, amount: l.amount, what: l.what, group: l.group, kind: l.kind as FlowKind, for: l.accountName, how: 'From the bank — not in Sollux', source: 'bank' as const, ref: `bank:${l.id}` })),
+  ].sort((a, b) => b.date.localeCompare(a.date));
+  const firsts = trail.accounts.map(a => a.firstLine).filter((d): d is string => !!d).sort();
+  return { months, from, to, ...paidByMonth(lines, months), lines, connected: trail.connected, bankFrom: firsts[0] ?? null };
 }

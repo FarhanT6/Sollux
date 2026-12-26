@@ -5,7 +5,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { attachDbUser } from '../middleware/requireAuth';
-import { moneyFlow, addPlanned, updatePlanned, deletePlanned, payPlanned, FlowError } from '../services/moneyFlow';
+import { moneyFlow, moneyByMonth, addPlanned, updatePlanned, deletePlanned, payPlanned, FlowError } from '../services/moneyFlow';
+import { bankTrail, labelBankLine } from '../services/bankTrail';
 
 const router = Router();
 router.use(attachDbUser);
@@ -23,6 +24,37 @@ router.get('/', async (req, res, next) => {
     const to = day.parse(req.query.to);
     if (to < from) return res.status(400).json({ error: 'The end is before the start.' });
     res.json(await moneyFlow(req.dbUserId!, from, to, typeof req.query.start === 'string' ? req.query.start : null));
+  } catch (err) { fail(res, next, err); }
+});
+
+// The bank check: each connected account's balance at the start and end, and every line placed (services/bankTrail.ts).
+router.get('/bank', async (req, res, next) => {
+  try {
+    const from = day.parse(req.query.from);
+    const to = day.parse(req.query.to);
+    if (to < from) return res.status(400).json({ error: 'The end is before the start.' });
+    res.json(await bankTrail(req.dbUserId!, from, to, { refresh: req.query.refresh === '1' }));
+  } catch (err) { fail(res, next, err); }
+});
+
+// What the owner says a bank line was.
+router.patch('/bank-lines/:id', async (req, res, next) => {
+  try {
+    const d = z.object({ kind: z.string().max(60).nullable().optional(), note: z.string().max(300).nullable().optional() }).parse(req.body);
+    const row = await labelBankLine(req.dbUserId!, req.params.id, d);
+    if (!row) return res.status(404).json({ error: 'Not found.' });
+    res.json({ ok: true });
+  } catch (err: any) {
+    if (err?.status === 400) return res.status(400).json({ error: err.message });
+    fail(res, next, err);
+  }
+});
+
+// Paid each month: utilities, insurance, card payments, loans… by month, from the records and the bank.
+router.get('/months', async (req, res, next) => {
+  try {
+    const count = Math.round(Number(req.query.months ?? 6)) || 6;
+    res.json(await moneyByMonth(req.dbUserId!, count, typeof req.query.through === 'string' ? req.query.through : null));
   } catch (err) { fail(res, next, err); }
 });
 

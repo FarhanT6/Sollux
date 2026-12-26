@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import BankCheck from '../components/money/BankCheck';
+import PaidByMonth from '../components/money/PaidByMonth';
 import {
-  getMoneyFlow, getProperties, getProjects, createExpense, createTransfer, createOtherIncome,
+  getMoneyFlow, getBankTrail, getProperties, getProjects, createExpense, createTransfer, createOtherIncome,
   addPlannedSpend, deletePlannedSpend, payPlannedSpend,
   type MoneyFlowT, type FlowOut, type FlowIn, type PlannedSpendT,
 } from '../api/client';
@@ -44,7 +46,14 @@ const INCOME_KINDS: [string, string][] = [
   ['LAUNDRY', 'Laundry'], ['GOVERNMENT_BENEFIT', 'Government benefit'], ['SECURITY_DEPOSIT', 'Security deposit collected'], ['DEPOSIT_REFUND_IN', 'Deposit returned to me'],
 ];
 
+type View = 'summary' | 'months' | 'bank';
+const VIEWS: [View, string][] = [['summary', 'Summary'], ['months', 'Month by month'], ['bank', 'Bank check']];
+
 export default function MoneyFlowPage() {
+  const [params, setParams] = useSearchParams();
+  const view: View = (VIEWS.find(([v]) => v === params.get('view'))?.[0]) ?? 'summary';
+  const setView = (v: View) => setParams(p => { const n = new URLSearchParams(p); if (v === 'summary') n.delete('view'); else n.set('view', v); return n; }, { replace: true });
+  const [bankGap, setBankGap] = useState<{ unrecorded: number; connected: boolean } | null>(null);
   const [preset, setPreset] = useState<Preset>('this-month');
   const [[from, to], setRange] = useState<[string, string]>(rangeOf('this-month'));
   const [start, setStart] = useState<string>('');
@@ -55,9 +64,13 @@ export default function MoneyFlowPage() {
   const [paying, setPaying] = useState<PlannedSpendT | null>(null);
   const [open, setOpen] = useState<Record<string, boolean>>({});
 
-  const load = () => getMoneyFlow(from, to, start || null).then(d => { setData(d); setErr(''); }).catch(e => setErr(describeApiError(e, 'Could not work it out.')));
-  useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [from, to, start]);
-  useDataRefresh(load);
+  const load = () => {
+    // What the bank shows went out with no record here: the summary points at the bank check when there is any.
+    getBankTrail(from, to).then(b => setBankGap({ unrecorded: b.summary.outUnrecorded.total, connected: b.connected })).catch(() => setBankGap(null));
+    return getMoneyFlow(from, to, start || null).then(d => { setData(d); setErr(''); }).catch(e => setErr(describeApiError(e, 'Could not work it out.')));
+  };
+  useEffect(() => { if (view === 'summary') void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [from, to, start, view]);
+  useDataRefresh(() => { if (view === 'summary') void load(); });
 
   function pick(p: Preset) { setPreset(p); setStart(''); if (p !== 'custom') setRange(rangeOf(p)); }
   function startFrom(id: string) {
@@ -83,7 +96,15 @@ export default function MoneyFlowPage() {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 mb-4">
+      <div className="flex gap-1 mb-4 border-b border-white/10 overflow-x-auto">
+        {VIEWS.map(([v, label]) => (
+          <button key={v} onClick={() => setView(v)} className={`px-3 py-2 text-sm whitespace-nowrap -mb-px border-b-2 ${view === v ? 'border-amber-400 text-white' : 'border-transparent text-gray-400 hover:text-white'}`}>{label}</button>
+        ))}
+      </div>
+
+      {view === 'months' && <PaidByMonth />}
+
+      {view !== 'months' && <div className="flex flex-wrap items-center gap-2 mb-4">
         <div className="flex rounded-lg overflow-hidden border border-white/10 text-xs">
           {PRESETS.map(([p, label]) => (
             <button key={p} onClick={() => pick(p)} className={`px-3 py-1.5 ${preset === p && !start ? 'bg-amber-500/20 text-amber-300' : 'text-gray-400 hover:text-white'}`}>{label}</button>
@@ -96,7 +117,7 @@ export default function MoneyFlowPage() {
             <input type="date" className="input-dark text-xs" value={to} onChange={e => setRange([from, e.target.value])} />
           </div>
         )}
-        {(d?.sums.length ?? 0) > 0 && (
+        {view === 'summary' && (d?.sums.length ?? 0) > 0 && (
           <label className="flex items-center gap-2 text-xs text-gray-400">
             Start from money that came in
             <select className="input-dark text-xs max-w-[260px]" value={start} onChange={e => (e.target.value ? startFrom(e.target.value) : pick('this-month'))}>
@@ -105,12 +126,21 @@ export default function MoneyFlowPage() {
             </select>
           </label>
         )}
-      </div>
-      {err && <p className="text-sm text-red-400 mb-3">{err}</p>}
-      {!d && !err && <p className="text-sm text-gray-500">Working it out…</p>}
+      </div>}
 
-      {d && (
+      {view === 'bank' && <BankCheck from={from} to={to} />}
+
+      {view === 'summary' && err && <p className="text-sm text-red-400 mb-3">{err}</p>}
+      {view === 'summary' && !d && !err && <p className="text-sm text-gray-500">Working it out…</p>}
+
+      {view === 'summary' && d && (
         <>
+          {bankGap?.connected && bankGap.unrecorded > 0.005 && (
+            <button onClick={() => setView('bank')} className="w-full text-left rounded-xl px-4 py-3 mb-4 text-sm" style={{ ...card, border: '1px solid rgba(245,166,35,0.35)' }}>
+              <span className="text-gray-300">Your bank shows </span><span className="text-amber-300 font-semibold">{fmtMoney(bankGap.unrecorded)}</span>
+              <span className="text-gray-300"> went out in these dates with no record in Sollux — not counted below. </span><span className="text-amber-400">See the bank check →</span>
+            </button>
+          )}
           {d.fromSum && (
             <div className="rounded-xl p-4 mb-4" style={{ ...card, border: '1px solid rgba(245,166,35,0.35)' }}>
               <p className="text-sm text-gray-300 mb-2">Of the <span className="text-white font-semibold">{fmtMoney(d.fromSum.amount)}</span> that came in {fmtDate(d.fromSum.date)} ({d.fromSum.what}):</p>
@@ -179,7 +209,7 @@ export default function MoneyFlowPage() {
           </div>
           <p className="text-xs text-gray-600 mt-5 max-w-3xl">
             Built from what is in Sollux: rent and income logged, bills and loans paid, card payments, property tax payments, expenses, cash and app spending, and money sent to projects.
-            Money that left your bank or cards with no record here is not counted — add it as a one-time cost.
+            Money that left your bank with no record here is not counted — the Bank check lists it from your bank's own lines.
           </p>
         </>
       )}

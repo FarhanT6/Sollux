@@ -1283,6 +1283,60 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'Money → Where it went → Start from money that came in: $60,000 · Check from the land sale');
   }
 
+  // ── The bank check: every line of the operating account, squared against its balance, and what left with no record ──
+  // Lines built from the demo's own records (rent into the account, bills and loans paid from it, the land-sale check,
+  // the demolition, the TapTap transfer), plus what Sollux has no record of: card payments, Zelle to someone, a check,
+  // cash taken out, shopping, a tax payment, a wire the owner said was for the project, a transfer to savings.
+  {
+    const operating = await db.bankAccount.findFirst({ where: { userId, name: 'Operating Checking' } });
+    const reserve = await db.bankAccount.findFirst({ where: { userId, name: 'Reserve Savings' } });
+    if (operating && reserve) {
+      const since = addDays(TODAY, -75);
+      let k = 0;
+      const made: { bankAccountId: string; amount: number }[] = [];
+      const line = async (acct: { id: string }, date: Date, amount: number, name: string, extra: Record<string, unknown> = {}) => {
+        if (date > TODAY) return;
+        await db.bankLine.create({ data: { userId, bankAccountId: acct.id, plaidTransactionId: `demo-${userId}-bl-${++k}`, date: new Date(`${ymd(date)}T00:00:00.000Z`), amount, name, ...extra } });
+        if (!extra.pending) made.push({ bankAccountId: acct.id, amount });
+      };
+      const rent = await db.rentPayment.findMany({ where: { bankAccountId: operating.id, status: 'RECEIVED', OR: [{ paidDate: { gte: since } }, { depositedAt: { gte: since } }] }, select: { amount: true, paidDate: true, depositedAt: true, method: true } });
+      for (const r of rent) await line(operating, r.depositedAt ?? r.paidDate, -Number(r.amount), r.method === 'ZELLE' ? 'ZELLE FROM A TENANT (demo)' : r.depositedAt ? 'MOBILE DEPOSIT' : 'ACH CREDIT RENT (demo)');
+      const bills = await db.payment.findMany({ where: { bankAccountId: operating.id, status: 'PAID', splitGroupId: null, paymentDate: { gte: since, lte: TODAY } }, select: { amount: true, feeAmount: true, paymentDate: true, utilityAccount: { select: { providerName: true } } } });
+      for (const b of bills) await line(operating, b.paymentDate, r2(Number(b.amount) + Number(b.feeAmount ?? 0)), `${b.utilityAccount.providerName.toUpperCase()} BILL PAY`);
+      const loanPays = await db.loanPayment.findMany({ where: { date: { gte: since, lte: TODAY }, method: { not: 'CHECK' }, loan: { userId, utilityAccountId: null, payFromBankAccountId: operating.id } }, select: { amount: true, date: true, loan: { select: { lender: true } } } });
+      for (const l of loanPays) await line(operating, l.date, Number(l.amount), `${l.loan.lender.replace(/\(.*\)/, '').trim().toUpperCase()} ONLINE PMT`);
+      await line(operating, addDays(TODAY, -19), -60_000, 'MOBILE DEPOSIT');
+      await line(operating, addDays(TODAY, -11), 4_500, 'DESERT DEMOLITION CO');
+      await line(operating, addDays(TODAY, -9), 8_004.99, 'TAPTAP SEND*TRANSFER');
+      // Not in Sollux.
+      await line(operating, addDays(TODAY, -15), 2_412.55, 'CHASE CREDIT CRD AUTOPAY', { category: 'LOAN_PAYMENTS', detailedCategory: 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' });
+      await line(operating, addDays(TODAY, -45), 1_986.1, 'CHASE CREDIT CRD AUTOPAY', { category: 'LOAN_PAYMENTS', detailedCategory: 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' });
+      await line(operating, addDays(TODAY, -18), 1_500, 'Zelle payment to Sam R (demo)', { category: 'TRANSFER_OUT' });
+      await line(operating, addDays(TODAY, -48), 1_500, 'Zelle payment to Sam R (demo)', { category: 'TRANSFER_OUT' });
+      await line(operating, addDays(TODAY, -25), 3_200, 'CHECK 2207', { checkNumber: '2207' });
+      await line(operating, addDays(TODAY, -10), 600, 'ATM WITHDRAWAL 1200 ELM GROVE LN', { category: 'TRANSFER_OUT', detailedCategory: 'TRANSFER_OUT_WITHDRAWAL' });
+      await line(operating, addDays(TODAY, -7), 412.18, 'COSTCO WHSE #0482', { merchantName: 'Costco', category: 'GENERAL_MERCHANDISE' });
+      await line(operating, addDays(TODAY, -13), 154.22, 'TRADER JOES #188', { merchantName: "Trader Joe's", category: 'FOOD_AND_DRINK' });
+      await line(operating, addDays(TODAY, -5), 68.4, 'SHELL OIL 5744', { merchantName: 'Shell', category: 'TRANSPORTATION' });
+      await line(operating, addDays(TODAY, -30), 4_000, 'IRS USATAXPYMT', { category: 'GOVERNMENT_AND_NON_PROFIT', detailedCategory: 'GOVERNMENT_AND_NON_PROFIT_TAX_PAYMENT' });
+      await line(operating, addDays(TODAY, -35), 3_000, 'WIRE TYPE:INTL OUT (demo)', { ownerKind: 'Projects', ownerNote: 'Through the site manager — first floor columns' });
+      await line(operating, addDays(TODAY, -2), 15, 'MONTHLY SERVICE FEE', { category: 'BANK_FEES' });
+      await line(operating, addDays(TODAY, -16), 5_000, 'ONLINE TRANSFER TO SAV ...9150', { category: 'TRANSFER_OUT' });
+      await line(reserve, addDays(TODAY, -16), -5_000, 'ONLINE TRANSFER FROM CHK ...4821', { category: 'TRANSFER_IN' });
+      await line(reserve, addDays(TODAY, -1), -3.12, 'INTEREST PAYMENT', { category: 'INCOME', detailedCategory: 'INCOME_INTEREST_EARNED' });
+      await line(operating, TODAY, 120, 'VERIZON WIRELESS', { pending: true });
+      // Balances that square with the lines: the operating account started the window with $24,000, savings with $56,000.
+      const net = (id: string) => r2(made.filter(m => m.bankAccountId === id).reduce((t, m) => t - m.amount, 0));
+      for (const [acct, startWith] of [[operating, 24_000], [reserve, 56_000]] as const) {
+        const latest = await db.bankBalance.findFirst({ where: { bankAccountId: acct.id }, orderBy: { asOfDate: 'desc' } });
+        if (latest) await db.bankBalance.update({ where: { id: latest.id }, data: { balance: r2(startWith + net(acct.id)) } });
+      }
+      scn('bank-check', 'Where the money went, by the bank’s own lines',
+        'Money → Where it went → Bank check reads every line of the connected accounts: Operating Checking’s balance at the start of the period and now, everything in and out, and what went out split into what Sollux has a record of (rent, bills and loans paid, the demolition, the TapTap transfer) and what it has not — card payments, Zelle to someone, check #2207, cash taken out, shopping and gas, a tax payment — grouped, each with What was it? (the wire is marked Projects by the owner). The transfer to Reserve Savings is money moved between the owner’s accounts and is left out. Month by month lists what was paid toward utilities, insurance, cards, loans and the one-time costs each month, the bank-only lines included (marked *).',
+        'Money → Where it went → Bank check (This month or Last 3 months); Month by month');
+    }
+  }
+
   scn('everyday', 'Everyday situations across the portfolio',
     'Net-metering true-up (home SDG&E), escrowed home insurance and Seaview property tax, a premium-financed policy, a payment arrangement, a tenant falling behind with a 3-day notice and an eviction case, Section 8, a commercial NNN tenant, a pending lease, a vacant house in turnover, a property-tax default, insurance claims, code citations, repairs with messages, a project abroad, tax forms.',
     'Throughout');
