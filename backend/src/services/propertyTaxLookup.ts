@@ -29,7 +29,7 @@ import { BaseScraperProvider } from '../scrapers/base';
 import { connectorFor, filesUrlFor } from './connector';
 import { meteredCreate, paramsFor, PRIMARY_MODEL } from '../ai/models';
 import { withAiContext, costOf, checkBudget } from '../ai/meter';
-import { startUrlFor, siteNoteFor, cleanReport, sameStreetAddress, sameTaxYear, mergeBillYears, directPagesFor, gatherDirectPages, rangeSearchNote, type LookupReport } from '../lib/taxLookupReport';
+import { startUrlFor, siteNoteFor, cleanReport, sameStreetAddress, sameTaxYear, billYearOf, mergeBillYears, directPagesFor, gatherDirectPages, rangeSearchNote, type LookupReport } from '../lib/taxLookupReport';
 import { parseMptsDetails, parseMptsBill, mptsReport, fiscalLabel } from '../lib/mptsPage';
 import { homeToday } from '../lib/rentDueState';
 import { SANDIEGO_ADDRAPN, inSanDiegoCounty, streetParts, pickFields, whereFor, candidatesFrom, addressLabel, nearbyWhere, nearbyCandidates } from '../lib/sanGisParcels';
@@ -459,12 +459,22 @@ export async function readTaxesDirect(p: Prop, say: (t: string) => void, cancell
       const buf = Buffer.from(await res.arrayBuffer().catch(() => new ArrayBuffer(0)));
       return buf.subarray(0, 5).toString('latin1') === '%PDF-' ? buf : null;
     };
+    const { layoutText } = await import('./pdfForms');
     const bills: { taxYear: string; pdf: Buffer }[] = [];
     for (const y of parsed.slice(0, 8)) {
       if (await cancelled()) break;
-      const url = y.details.billPdf ?? y.page.billPdf;
-      const pdf = url ? await getPdf(url) : null;
-      if (pdf) bills.push({ taxYear: fiscalLabel(y.details.fy), pdf });
+      const year = fiscalLabel(y.details.fy);
+      // The bill the year's page links, else the year's original: kept only when its heading names that year. Asked for
+      // without its roll year, a year left unpaid came back as this year's reprint ("2026 - 2027 PROPERTY TAX BILL"),
+      // and every earlier year's Bill opened that.
+      for (const url of [...new Set([y.details.billPdf, y.page.billPdf].filter((u): u is string => !!u))]) {
+        const pdf = await getPdf(url);
+        if (!pdf) continue;
+        const named = billYearOf(await layoutText(pdf).catch(() => ''));
+        if (named && !sameTaxYear(named, year)) { console.log(`[TaxLookup] ${p.id}: the ${year} bill link gave a bill headed ${named} — not kept`); continue; }
+        bills.push({ taxYear: year, pdf });
+        break;
+      }
     }
     console.log(`[TaxLookup] ${p.id}: read ${parsed.length} year(s) from the county's pages in code · ${bills.length} bill PDF(s)`);
     return { ok: true, report: coded, steps: 0, costUsd: 0, bills };
@@ -861,10 +871,6 @@ function present<T extends Record<string, unknown>>(o: T): Partial<T> {
 }
 
 /**
- * Put each downloaded tax bill PDF on its tax year (the year's "bill" in Sollux, read through a signed URL)
- * — only on a year on file that has none, so a bill the owner uploaded is never replaced. How many were put.
- */
-/**
  * The tax bill PDFs a lookup downloaded, read with the same reader as + Year → upload (documentReader `tax_bill`): the
  * year each is for (it goes on that year, whatever year the agent called it) and its figures. Copies of one bill — a
  * county site that builds a fresh PDF on each click — are read once, by their text without the time it was printed.
@@ -902,15 +908,28 @@ async function readLookupBills(p: Prop, bills: { taxYear: string; pdf: Buffer }[
   return { reads, bills: kept, costUsd: Number(spent?._sum.costUsd ?? 0) };
 }
 
-export async function saveBillPdfs(userId: string, propertyId: string, bills: { taxYear: string; pdf: Buffer }[]): Promise<number> {
+/**
+ * Put each downloaded tax bill PDF on its tax year (the year's "bill" in Sollux, read through a signed URL) — only on a
+ * year on file that has none, so a bill the owner uploaded is never replaced, and only a bill whose heading names that
+ * year or none (lib/taxLookupReport.ts `billYearOf`): one headed with another year — this year's bill clicked for an
+ * earlier one, a county's reprint of an unpaid year — is not that year's statement. How many were put. `io` is a
+ * test's stand-in for storage and the PDF's text.
+ */
+export async function saveBillPdfs(userId: string, propertyId: string, bills: { taxYear: string; pdf: Buffer }[],
+  io: { upload: (key: string, pdf: Buffer) => Promise<unknown>; text: (pdf: Buffer) => Promise<string> } = {
+    upload: (key, pdf) => uploadDocument(key, pdf, 'application/pdf'),
+    text: async pdf => (await import('./pdfForms')).layoutText(pdf),
+  }): Promise<number> {
   const years = await db.taxAssessment.findMany({ where: { propertyId }, select: { id: true, taxYear: true, documentS3Key: true } });
   let put = 0;
   for (const b of bills) {
     const y = years.find(x => sameTaxYear(x.taxYear, b.taxYear));
     if (!y || y.documentS3Key) continue;
+    const named = billYearOf(await io.text(b.pdf).catch(() => ''));
+    if (named && !sameTaxYear(named, b.taxYear)) { console.log(`[TaxLookup] ${propertyId}: a bill headed ${named} was not put on ${b.taxYear}`); continue; }
     const key = `${userId}/taxes/${propertyId}/${Date.now()}_county-bill-${b.taxYear.replace(/[^0-9A-Za-z-]/g, '_')}.pdf`;
     try {
-      await uploadDocument(key, b.pdf, 'application/pdf');
+      await io.upload(key, b.pdf);
       await db.taxAssessment.update({ where: { id: y.id }, data: { documentS3Key: key } });
       y.documentS3Key = key;
       put++;

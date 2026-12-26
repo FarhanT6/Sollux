@@ -1,4 +1,4 @@
-import { mptsBillUrl } from './mptsPage';
+import { mptsBillUrl, mptsOriginalBillUrl } from './mptsPage';
 
 /**
  * The pure half of a property-tax lookup (services/propertyTaxLookup.ts):
@@ -45,10 +45,11 @@ export function directPagesFor(state: string | null | undefined, county: string 
   const { main } = mptsPages(code, apn, today);
   if (!main) return null;
   const now = taxYearStart(today);
-  // Each year's bill too: a year left unpaid (moved to the delinquent roll) links none, but its original bill is still there.
+  // Each year's bill too: a year left unpaid (moved to the delinquent roll) links none, but its original bill is still
+  // there, on that year's own roll — the PDF kept is that one, never this year's reprint of it.
   return Array.from({ length: years }, (_, i) => ({
     fy: now - i, url: main.replace(`/${now}/0000`, `/${now - i}/0000`),
-    bill: mptsBillUrl(code, apn, now - i, true), billPdf: mptsBillUrl(code, apn, now - i),
+    bill: mptsBillUrl(code, apn, now - i, true), billPdf: i === 0 ? mptsBillUrl(code, apn, now) : mptsOriginalBillUrl(code, apn, now - i),
   }));
 }
 
@@ -165,6 +166,27 @@ export function sameTaxYear(a: string, b: string): boolean {
   const first = (s: string) => (s.match(/(19|20)\d{2}/) ?? [])[0];
   const x = first(a), y = first(b);
   return x != null && x === y;
+}
+
+/**
+ * The tax year a bill names in its heading — "2025 - 2026 PROPERTY TAX BILL", "2025-26 ANNUAL SECURED PROPERTY TAX
+ * BILL", "FISCAL YEAR JULY 1, 2025 - JUNE 30, 2026" — as "2025-2026"; null when it names none plainly (a picture of a
+ * page, a bill that prints only its stub's year). The heading, not a stub's "TAX YEAR": a county's reprint of an
+ * unpaid year is headed with the year it was reprinted on, and is not that year's statement.
+ */
+export function billYearOf(text: string): string | null {
+  const t = text.replace(/\s+/g, ' ');
+  const pair = (a: string, b: string): string | null => {
+    const y = Number(a);
+    let z = Number(b);
+    if (b.length === 2) { z += y - (y % 100); if (z <= y) z += 100; }
+    return z === y + 1 ? `${y}-${z}` : null;
+  };
+  const heading = t.match(/\b((?:19|20)\d{2})\s*[-–—/]\s*((?:19|20)\d{2}|\d{2})\s+(?:[A-Z]+\s+){0,3}?TAX\s+(?:BILL|STATEMENT)\b/i);
+  const fromHeading = heading ? pair(heading[1], heading[2]) : null;
+  if (fromHeading) return fromHeading;
+  const fiscal = t.match(/\bFISCAL\s+YEAR\s+(?:JULY\s+1,?\s*)?((?:19|20)\d{2})\s*(?:[-–—/]|TO|THROUGH)\s*(?:JUNE\s+30,?\s*)?((?:19|20)\d{2}|\d{2})\b/i);
+  return fiscal ? pair(fiscal[1], fiscal[2]) : null;
 }
 
 export interface LookupYear {
