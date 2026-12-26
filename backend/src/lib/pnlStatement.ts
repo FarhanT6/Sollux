@@ -1,4 +1,4 @@
-import type { CoverGap } from './pnlCoverage';
+import { periodWords, type CoverGap } from './pnlCoverage';
 
 /**
  * A property's profit and loss statement with the owner's picks (services/pnlStatement.ts gathers the figures):
@@ -13,8 +13,9 @@ import type { CoverGap } from './pnlCoverage';
  * that way. A line's figure can be set by hand (a month or in all), the owner can add lines of their own (landscaping,
  * a one-time repair, laundry income), and a lender's adjustments (vacancy, management, reserves) can be put on.
  *
- * The files are for lenders and buyers: lines are named without tenants' names, and nothing in them says what the
- * owner left out — only how the figures were counted. Pure, so the arithmetic is tested without a database.
+ * The files are for lenders and buyers: a line is named for what it is (Trash, Electricity, Insurance, the months of a
+ * tax year it counts), never for a tenant, the company that bills it or an account's number, and nothing in them says
+ * what the owner left out. Pure, so the arithmetic is tested without a database.
  */
 
 export type Basis = 'paid' | 'billed';
@@ -27,7 +28,7 @@ export type CountHow = 'actual' | 'month' | 'average' | 'covered';
 export type Per = 'month' | 'total';
 export type FileStyle = 'plain' | 'branded' | 'summary';
 export type FileDetail = 'lines' | 'summary';
-export type FileColumns = 'total' | 'monthly' | 'months';
+export type FileColumns = 'total' | 'monthly' | 'months' | 'both';
 
 export interface PnlCharge {
   key: string; label: string; months: Record<string, number>; total: number; bills: number;
@@ -103,7 +104,10 @@ export interface PnlPicks {
   style: FileStyle;
   /** The files: every line, or totals by kind (rent as one line, utilities by kind, each other section as one). */
   detail: FileDetail;
-  /** The files: the total, a month and the total with each line's share of income, or a column per month (a T-12). */
+  /**
+   * The files: the whole period with a month of it beside (÷ 12 for a year), those with each line's share of income,
+   * a column per month (a T-12), or the first with the column-per-month pages after it.
+   */
   columns: FileColumns;
 }
 
@@ -193,7 +197,7 @@ export function cleanPicks(v: unknown): PnlPicks {
     adjust: { vacancyPct: pct(adj.vacancyPct), managementPct: pct(adj.managementPct), reservesPerUnit: reserves != null && reserves > 0 ? reserves : null },
     style: o.style === 'branded' || o.style === 'summary' ? o.style : 'plain',
     detail: o.detail === 'summary' ? 'summary' : 'lines',
-    columns: o.columns === 'monthly' || o.columns === 'months' ? o.columns : 'total',
+    columns: o.columns === 'monthly' || o.columns === 'months' || o.columns === 'both' ? o.columns : 'total',
   };
 }
 
@@ -402,10 +406,23 @@ export type PickedStatement = ReturnType<typeof applyPicks>;
 export interface FileLine { label: string; months: Record<string, number>; amount: number }
 export interface FileSection { key: string; label: string; kind: 'income' | 'expense'; lines: FileLine[]; months: Record<string, number>; total: number }
 
-/** A line's name in the files: its name, an account's last 4 — never a lease's status or a tenant. */
-export function fileLabel(l: Pick<PnlLine, 'label' | 'sub'>): string {
-  const last4 = /••\d{4}/.exec(l.sub ?? '')?.[0];
-  return last4 ? `${l.label} (${last4})` : l.label;
+/**
+ * A line's name in the files, and whether lines of that name are one: a utility by its kind (two electric accounts are
+ * Electricity), a policy or its premium finance company as Insurance, dues as HOA — never the company or an account
+ * number. A tax year that only part of falls in the statement names the months it counts, so a 2026 statement does not
+ * read as all of 2025-26 and 2026-27.
+ */
+export function fileLabel(section: string, l: Pick<PickedLine, 'key' | 'label' | 'kind' | 'countedBy' | 'counted' | 'missing'>): { name: string; merge: boolean } {
+  const plain = l.label.replace(/\s*\(?••\d{2,4}\)?/g, '').trim();
+  if (l.countedBy === 'added' || l.countedBy === 'adjust') return { name: l.label, merge: false };
+  if (section === 'UTILITIES' && l.kind) return { name: KIND_LABELS[l.kind] ?? 'Other utilities', merge: true };
+  if (section === 'INSURANCE' || section === 'HOA') return { name: SECTION_LABELS[section], merge: true };
+  if (section === 'PROPERTY_TAX') {
+    if (l.key.startsWith('account:')) return { name: SECTION_LABELS.PROPERTY_TAX, merge: true };
+    const months = Object.keys(l.counted).filter(m => Math.abs(l.counted[m]) > 0.004).sort();
+    if (l.countedBy === 'covered' && months.length > 0 && months.length < 12) return { name: `${plain.replace(/ \(estimated\)$/, '')} (${periodWords(months)} only${l.missing ? ', estimated' : ''})`, merge: false };
+  }
+  return { name: plain, merge: false };
 }
 
 /**
@@ -419,59 +436,32 @@ export function fileSections(s: PickedStatement & { basis?: Basis }): FileSectio
     const shown = sec.lines.filter(l => l.included && (Math.abs(l.amount) > 0.004 || Object.values(l.counted).some(v => Math.abs(v) > 0.004)));
     const reimbOffset = sec.key === 'REIMBURSEMENTS' && s.picks.reimbursements === 'offset';
     if (!sec.included || reimbOffset) continue;
-    let lines: FileLine[];
-    if (s.picks.detail === 'lines') {
-      lines = shown.map(l => ({ label: fileLabel(l), months: l.counted, amount: l.amount }));
-    } else {
-      const groups = new Map<string, FileLine>();
-      const into = (label: string, l: PickedLine) => {
-        const g = groups.get(label) ?? { label, months: zero(), amount: 0 };
-        for (const m of s.months) g.months[m] = Math.round((g.months[m] + (l.counted[m] ?? 0)) * 100) / 100;
-        g.amount = Math.round((g.amount + l.amount) * 100) / 100;
-        groups.set(label, g);
-      };
-      for (const l of shown) {
-        if (l.countedBy === 'added' || l.countedBy === 'adjust') into(l.label, l);
-        else if (sec.key === 'RENT') into(s.basis === 'paid' && sec.how === 'actual' ? 'Rent collected' : 'Rent', l);
-        else if (sec.key === 'UTILITIES') into(l.kind && KIND_LABELS[l.kind] ? KIND_LABELS[l.kind] : 'Other utilities', l);
-        else into(sec.label, l);
-      }
-      lines = [...groups.values()];
+    // Every line under its file name, or totals by kind; lines of one kind are added up.
+    const nameOf = (l: PickedLine): { name: string; merge: boolean } => {
+      const f = fileLabel(sec.key, l);
+      if (s.picks.detail === 'lines') return f;
+      if (l.countedBy === 'added' || l.countedBy === 'adjust') return { name: f.name, merge: true };
+      if (sec.key === 'UTILITIES') return { name: l.kind ? f.name : 'Other utilities', merge: true };
+      if (sec.key === 'RENT') return { name: s.basis === 'paid' && sec.how === 'actual' ? 'Rent collected' : 'Rent', merge: true };
+      return { name: sec.label, merge: true };
+    };
+    const lines: FileLine[] = [];
+    const groups = new Map<string, FileLine>();
+    for (const l of shown) {
+      const { name, merge } = nameOf(l);
+      let g = merge ? groups.get(name) : undefined;
+      if (!g) { g = { label: name, months: zero(), amount: 0 }; lines.push(g); if (merge) groups.set(name, g); }
+      for (const m of s.months) g.months[m] = r2(g.months[m] + (l.counted[m] ?? 0));
+      g.amount = r2(g.amount + l.amount);
     }
+    // Months no policy on file covers are estimated: said where the policies are one line.
+    const insured = sec.key === 'INSURANCE' ? groups.get(SECTION_LABELS.INSURANCE) : undefined;
+    if (insured && shown.some(l => l.missing && l.countedBy === 'covered')) insured.label = 'Insurance (part estimated)';
     const offsetLine = sec.key === 'UTILITIES' && s.offset && Math.abs(s.offset.total) > 0.004
       ? [{ label: 'Less: paid back by tenants', months: Object.fromEntries(s.months.map(m => [m, -(s.offset!.months[m] ?? 0)])), amount: -s.offset.total }] : [];
     if (!lines.length && !offsetLine.length) continue;
     out.push({ key: sec.key, label: sec.label, kind: sec.kind, lines: [...lines, ...offsetLine], months: sec.months, total: sec.total });
   }
-  return out;
-}
-
-const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-export const longMonth = (m: string) => `${MONTH_NAMES[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}`;
-
-/** How the figures were counted, for the files' notes — never what the owner left out. */
-export function methodNotes(s: PickedStatement): string[] {
-  const out: string[] = [];
-  const n = s.months.length;
-  const shown = s.sections.filter(x => x.included && x.lines.some(l => l.included));
-  const byHow = (how: CountHow, rent: boolean) => shown.filter(x => x.how === how && (x.key === 'RENT') === rent).map(x => x.label.toLowerCase());
-  const list = (a: string[]) => (a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}` : a[0]);
-  const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
-  const verb = (a: string[]) => (a.length > 1 || /s$/.test(a[0]) ? 'are' : 'is');
-  if (byHow('month', true).length) out.push(`Rent is the ${longMonth(s.countMonth)} rent roll × ${n}.`);
-  if (byHow('average', true).length) out.push(`Rent is the average month collected × ${n}.`);
-  const month = byHow('month', false), avg = byHow('average', false);
-  if (month.length) out.push(`${cap(list(month))} ${verb(month)} ${longMonth(s.countMonth)}’s × ${n}.`);
-  if (avg.length) out.push(`${cap(list(avg))} ${verb(avg)} the average month × ${n}.`);
-  if (s.picks.spread && shown.some(x => SPREADABLE.has(x.key) && x.how === 'actual')) out.push('Property tax and insurance are spread evenly over the months.');
-  const cov = shown.filter(x => x.how === 'covered');
-  if (cov.length) {
-    out.push(`${cap(list(cov.map(x => x.label.toLowerCase())))} ${verb(cov.map(x => x.label.toLowerCase()))} counted by the months each ${cov.length > 1 ? 'tax year and policy covers' : cov[0].key === 'INSURANCE' ? 'policy covers' : 'tax year covers'}.`);
-    if (cov.some(x => x.lines.some(l => l.included && l.missing && l.countedBy === 'covered'))) out.push('Months that no tax year or policy on file covers are estimated from the nearest one.');
-  }
-  if (s.picks.reimbursements === 'offset' && s.offset && Math.abs(s.offset.total) > 0.004) out.push('Utilities are shown net of what tenants pay back.');
-  if (!s.picks.debtService && !s.picks.capital) out.push('Net operating income is before debt service and capital improvements.');
-  else if (!s.picks.debtService) out.push('Net operating income is before debt service.');
   return out;
 }
 

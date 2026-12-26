@@ -125,9 +125,9 @@ test('counted from one month, a figure set by hand, a line of the owner’s own,
   assert.ok((await pdf.arrayBuffer()).byteLength > 1000);
   const csv = await (await fetch(`${api.url}/api/pnl/statement/${ids.p}.csv?${q}&basis=paid`)).text();
   assert.match(csv, /^Projected operating statement\n/);
-  assert.match(csv, /\n,Rent,1550\.00,1550\.00,3100\.00\n/);
+  assert.match(csv, /\n,Rent,1550\.00,1550\.00,3100\.00,1550\.00\n/);
   assert.match(csv, /Utilities,Water,100\.00,100\.00,200\.00/);
-  assert.match(csv, /Note,Rent is the [A-Z][a-z]+ \d{4} rent roll × 2\./);
+  assert.doesNotMatch(csv, /Note,/);
   // Paid back, left out with the bills it pays.
   await put({ reimbursements: 'neither' });
   s = await get(`/pnl/statement/${ids.p}?${q}&basis=paid`);

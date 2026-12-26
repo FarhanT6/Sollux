@@ -42,6 +42,8 @@ const PREFS = 'sollux:pnl-statement';
 const loadPrefs = (): { preset: Preset; basis: PnlBasis } => {
   try { return { preset: 'ytd', basis: 'paid', ...JSON.parse(localStorage.getItem(PREFS) ?? '{}') }; } catch { return { preset: 'ytd', basis: 'paid' }; }
 };
+/** What a utility is in the files (they name no company). */
+const UTILITY_KIND: Record<string, string> = { WATER: 'Water', SEWER: 'Sewer', TRASH: 'Trash', ELECTRIC: 'Electricity', GAS: 'Gas', SOLAR: 'Solar', INTERNET: 'Internet', PHONE: 'Phone' };
 const LEFT_OUT: Record<string, string> = {
   owner: 'left out', 'debt-service': 'debt service left out', capital: 'capital left out', reimbursements: '', escrow: 'in the loan payment',
 };
@@ -183,16 +185,18 @@ export default function PnlStatementPage() {
   const cm = s?.countMonth ?? '';
 
   const columns = s?.picks.columns ?? 'total';
-  const cols = columns === 'months' && !phone && s ? s.months : [];
-  const monthly = columns === 'monthly';
+  const cols = (columns === 'months' || columns === 'both') && !phone && s ? s.months : [];
+  // A month of the period beside it (÷ 12 for a year), unless each month has its own column.
+  const perMonth = !cols.length && n > 1;
+  const shareOf = columns === 'monthly';
   const cell = 'py-1.5 px-2 text-right whitespace-nowrap tabular-nums';
-  const span = cols.length + (monthly ? 3 : 1) + 1;
+  const span = cols.length + 2 + (perMonth ? 1 : 0) + (shareOf ? 1 : 0);
   const pctOf = (v: number) => (s && Math.abs(s.totals.income) > 0.004 ? `${((v / s.totals.income) * 100).toFixed(1)}%` : '');
   const figureCells = (months: Record<string, number> | null, total: number, tone: string, extra = '') => [
     ...cols.map(m => <td key={m} className={`${cell} ${tone} ${extra}`}>{months?.[m] ? fmtMoney(months[m]) : '—'}</td>),
-    ...(monthly ? [<td key="mo" className={`${cell} ${tone} ${extra}`}>{fmtMoney(total / Math.max(1, n))}</td>] : []),
     <td key="tot" className={`${cell} ${tone} ${extra}`}>{fmtMoney(total)}</td>,
-    ...(monthly ? [<td key="pct" className={`${cell} text-gray-500 ${extra}`}>{pctOf(total)}</td>] : []),
+    ...(perMonth ? [<td key="mo" className={`${cell} ${tone} ${extra} opacity-70`}>{fmtMoney(total / n)}</td>] : []),
+    ...(shareOf ? [<td key="pct" className={`${cell} text-gray-500 ${extra}`}>{pctOf(total)}</td>] : []),
   ];
 
   const tag = (l: PnlLineView, sec: PnlSectionView) => {
@@ -224,6 +228,7 @@ export default function PnlStatementPage() {
               disabled={l.leftOutBy === 'debt-service' || l.leftOutBy === 'capital' || l.leftOutBy === 'escrow' || (l.leftOutBy === 'reimbursements' && s.picks.reimbursements !== 'income' && s.picks.reimbursements !== 'offset')} />
             <span className={off ? 'text-gray-600 line-through' : 'text-gray-200'} title={l.who ? `On the lease: ${l.who} (not on the PDF or CSV)` : undefined}>
               {l.link ? <Link to={l.link} className="hover:text-amber-400" onClick={e => e.stopPropagation()}>{l.label}</Link> : l.label}
+              {sec.key === 'UTILITIES' && l.kind && UTILITY_KIND[l.kind] && <span className="text-gray-500 no-underline"> · {UTILITY_KIND[l.kind]}</span>}
               {l.sub && <span className="text-gray-500 no-underline"> · {l.sub}</span>}
               {off && l.leftOutBy && LEFT_OUT[l.leftOutBy] && <span className="text-[10px] text-gray-500 ml-1.5 no-underline">({LEFT_OUT[l.leftOutBy]})</span>}
               {off && l.leftOutBy === 'reimbursements' && sec.key === 'UTILITIES' && <span className="text-[10px] text-gray-500 ml-1.5 no-underline">(tenants pay it back)</span>}
@@ -381,8 +386,9 @@ export default function PnlStatementPage() {
         </div>
         {s && (
           <div className="flex rounded-lg overflow-hidden border border-white/10 text-xs">
-            {([['total', 'Total'], ['monthly', 'A month & total'], ...(phone ? [] : [['months', 'Each month']])] as const).map(([v, label]) => (
-              <button key={v} onClick={() => void pick({ ...s.picks, columns: v as PnlPicks['columns'] })} className={seg(columns === v)} title="On the page and in the PDF">{label}</button>
+            {([['total', 'Total & per month', 'The whole period, and a month of it beside (a year ÷ 12)'], ['monthly', '+ % of income', 'The same, with each line’s share of the income'],
+              ['months', 'Each month', 'A column for each month and the total'], ['both', 'Both', 'The PDF has the total and per month first, then a page with every month']] as const).map(([v, label, hint]) => (
+              <button key={v} onClick={() => void pick({ ...s.picks, columns: v })} className={seg(columns === v)} title={`${hint} — on the page and in the PDF`}>{label}</button>
             ))}
           </div>
         )}
@@ -478,7 +484,7 @@ export default function PnlStatementPage() {
               </div>
               <div className="border-t border-white/5 pt-3">
                 <p className="text-gray-200">The PDF and CSV</p>
-                <p className="text-xs text-gray-500 mb-2">For a lender or buyer: units, never tenants’ names, and nothing about what you left out — only how it was counted.</p>
+                <p className="text-xs text-gray-500 mb-2">For a lender or buyer: units, never tenants’ names; Trash, Electricity, Insurance instead of companies and account numbers; nothing about what you left out.</p>
                 <div className="flex flex-wrap gap-2 text-xs">
                   <div className="flex rounded-lg overflow-hidden border border-white/10">
                     <button onClick={() => void pick({ ...s.picks, style: 'plain' })} className={seg(s.picks.style === 'plain')}>Plain</button>
@@ -540,9 +546,9 @@ export default function PnlStatementPage() {
                 <tr className="text-xs text-gray-500 border-b border-white/10">
                   <th className="text-left py-2 pl-2 font-normal">{s.property.name} · {basis === 'paid' ? 'cash basis' : 'billed basis'}</th>
                   {cols.map(m => <th key={m} className="py-2 px-2 text-right font-normal whitespace-nowrap">{monthLabel(m)}</th>)}
-                  {monthly && <th className="py-2 px-2 text-right font-normal">A month</th>}
-                  <th className="py-2 px-2 text-right font-normal">{n === 12 && (monthly || cols.length) ? 'A year' : 'Total'}</th>
-                  {monthly && <th className="py-2 px-2 text-right font-normal">% of income</th>}
+                  <th className="py-2 px-2 text-right font-normal">{range.from.endsWith('-01') && range.to === `${range.from.slice(0, 4)}-12` ? range.from.slice(0, 4) : n === 12 ? '12 months' : 'Total'}</th>
+                  {perMonth && <th className="py-2 px-2 text-right font-normal">Per month</th>}
+                  {shareOf && <th className="py-2 px-2 text-right font-normal">% of income</th>}
                 </tr>
               </thead>
               <tbody>
