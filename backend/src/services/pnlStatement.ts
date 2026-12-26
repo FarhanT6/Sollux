@@ -15,8 +15,9 @@
  *
  * The picks are kept per property (`app_settings` `pnl-picks:<userId>:<propertyId>`), so the statement opens the way
  * it was left. PDF and CSV are the same statement as files, made for a lender or buyer: units, never tenants' names;
- * how the figures were counted, never what the owner left out; plain or on the Sollux letterhead; the total, a month
- * and a year with each line's share of income, or a column per month (a T-12).
+ * what each cost is, never who bills it or an account's number; nothing about what the owner left out; plain or on the
+ * Sollux letterhead; the period with a month of it beside, those with each line's share of income, a column per month
+ * (a T-12), or the first with the months after it.
  */
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import { db } from '../config/db';
@@ -25,11 +26,11 @@ import { typeOfAccount, operatingCharge, monthsBetween } from '../lib/costTypes'
 import { billMonthsFor } from './billMonths';
 import { monthRentDue } from '../lib/rentDue';
 import {
-  applyPicks, chargeKey, cleanPicks, DEFAULT_PICKS, EXPENSE_ORDER, INCOME_ORDER, SECTION_LABELS, fileSections, methodNotes, statementTitle,
+  applyPicks, chargeKey, cleanPicks, DEFAULT_PICKS, EXPENSE_ORDER, INCOME_ORDER, SECTION_LABELS, fileSections, statementTitle,
   type Basis, type PnlCharge, type PnlLine, type PnlPicks, type PnlRaw, type PnlSection, type FileSection,
 } from '../lib/pnlStatement';
 import { printable, wrap } from './rentLedger';
-import { designPnlPdf } from './pnlPdfDesign';
+import { designPnlPdf, figureHeads, type DesignInput } from './pnlPdfDesign';
 import { taxCoverage, insuranceCoverage, taxYearMonths, type PolicyTermIn } from '../lib/pnlCoverage';
 import { assessmentCap, annualFromPolicy } from '../lib/propertyOutlook';
 
@@ -341,7 +342,7 @@ const DAY = 86_400_000;
 const POLICY_KIND: Record<string, string> = { PROPERTY: 'Property', LIABILITY: 'Liability', FLOOD: 'Flood', EARTHQUAKE: 'Earthquake', UMBRELLA: 'Umbrella', WIND: 'Wind', OTHER: 'Other' };
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 const yearOn = (d: Date) => new Date(Date.UTC(d.getUTCFullYear() + 1, d.getUTCMonth(), d.getUTCDate()));
-/** A premium finance agreement's charge, as its loan's notes print it ("finance charge $97.80 over the term"). */
+/** A premium finance agreement's charge, as its loan's notes print it ("finance charge $212.40 over the term"). */
 const financeChargeOf = (notes: string | null | undefined) => { const m = String(notes ?? '').match(/finance charge\s*(?:of\s*)?\$\s?([\d,]+(?:\.\d{1,2})?)/i); return m ? Number(m[1].replace(/,/g, '')) : null; };
 
 /**
@@ -406,7 +407,7 @@ export async function pnlStatement(userId: string, propertyId: string, from: str
   return { property, from, to, basis, ...applyPicks(raw, p) };
 }
 
-// ── Files: what a lender or buyer reads — units, not tenants; how it was counted, not what was left out ──
+// ── Files: what a lender or buyer reads — units, not tenants; what each cost is, not who bills it or what was left out ──
 
 const money = (n: number, cents = true) => `${n < -0.004 ? '-' : ''}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0 })}`;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -458,8 +459,19 @@ export async function pnlPdf(s: Statement): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const regular = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
-  // A column per month (a T-12) when there are twelve or fewer; else a month's figure and the total.
-  const columns = s.picks.columns === 'months' && s.months.length > 12 ? 'monthly' : s.picks.columns;
+  for (const columns of partsShown(s)) plainPart(s, doc, regular, bold, columns);
+  return doc.save();
+}
+
+/** What the file shows, in order: the period's figures, a column per month (twelve at most), or one after the other. */
+function partsShown(s: Statement): ('total' | 'monthly' | 'months')[] {
+  const c = s.picks.columns;
+  const byMonth = s.months.length > 1 && s.months.length <= 12;
+  if (c === 'both') return byMonth ? ['total', 'months'] : ['total'];
+  return [c === 'months' && !byMonth ? 'total' : c];
+}
+
+function plainPart(s: Statement, doc: PDFDocument, regular: PDFFont, bold: PDFFont, columns: 'total' | 'monthly' | 'months') {
   const landscape = columns === 'months';
   const W = landscape ? 792 : 612, H = landscape ? 612 : 792, M = landscape ? 36 : 54, AMT = W - M;
   const n = s.months.length;
@@ -469,11 +481,10 @@ export async function pnlPdf(s: Statement): Promise<Uint8Array> {
   const cols: Col[] = columns === 'months'
     ? [...s.months.map(m => ({ head: shortMonth(m), width: 0, value: (r: Row) => (r.months ? money(r.months[m] ?? 0, false) : '') })),
       { head: n === 12 ? 'T-12' : 'Total', width: 0, value: (r: Row) => (r.amount != null ? money(r.amount, false) : '') }]
-    : columns === 'monthly'
-      ? [{ head: 'A month', width: 78, value: (r: Row) => (r.amount != null ? money(r.amount / Math.max(1, n)) : '') },
-        { head: n === 12 ? 'A year' : `${n} months`, width: 88, value: (r: Row) => (r.amount != null ? money(r.amount) : '') },
-        { head: '% of income', width: 62, value: (r: Row) => (r.amount != null && Math.abs(income) > 0.004 && r.kind !== 'heading' ? `${((r.amount / income) * 100).toFixed(1)}%` : '') }]
-      : [{ head: '', width: 96, value: (r: Row) => (r.amount != null ? money(r.amount) : '') }];
+    : figureHeads(s, columns).map((head, i) => ({
+      head, width: i === 2 ? 62 : 88,
+      value: (r: Row) => (r.amount == null ? '' : i === 0 ? money(r.amount) : i === 1 ? money(r.amount / n) : Math.abs(income) > 0.004 && r.kind !== 'heading' ? `${((r.amount / income) * 100).toFixed(1)}%` : ''),
+    }));
   const labelW = landscape ? 150 : W - 2 * M - cols.reduce((t, c) => t + c.width, 0) - 8;
   if (landscape) { const each = (W - 2 * M - labelW) / cols.length; cols.forEach(c => { c.width = each; }); }
   const figSize = landscape ? 6.6 : 9.5;
@@ -495,7 +506,7 @@ export async function pnlPdf(s: Statement): Promise<Uint8Array> {
   text(metaLine, M, 9, regular, MUTED); y -= 22;
 
   const colHeads = () => {
-    if (columns === 'total') return;
+    if (cols.length === 1) return;
     let x = M + labelW;
     for (const c of cols) { x += c.width; right(c.head, x - 2, landscape ? 6.6 : 8, bold, MUTED); }
     page.drawLine({ start: { x: M, y: y - 4 }, end: { x: AMT, y: y - 4 }, thickness: 0.6, color: RULE });
@@ -536,30 +547,23 @@ export async function pnlPdf(s: Statement): Promise<Uint8Array> {
     y -= r.kind === 'grand' || r.kind === 'total' ? 9 : r.kind === 'subtotal' || r.kind === 'single' || endsSection ? 6 : 0;
   }
 
-  const notes = methodNotes(s);
-  if (notes.length) {
-    y -= 4; need(16 + notes.length * 12);
-    text('Notes', M, 9, bold, MUTED); y -= 12;
-    for (const note of notes) for (const ln of wrap(regular, note, 8.5, AMT - M)) { need(12); text(ln, M, 8.5, regular, MUTED); y -= 11; }
-  }
   y -= 6; need(12); text(`Prepared ${today()}.`, M, 8, regular, MUTED);
-  return doc.save();
 }
 
-/** The statement on the Sollux templates: the same rows, notes and title the plain file prints. */
+/** The statement on the Sollux templates: the same rows and title the plain file prints. */
 function designedPdf(s: Statement): Promise<Uint8Array> {
-  const columns = s.picks.columns === 'months' && s.months.length > 12 ? 'monthly' : s.picks.columns;
-  const layout = s.picks.style === 'summary' ? 'summary' : columns === 'months' ? 'months' : 'classic';
   const below = s.picks.debtService && s.picks.capital ? 'Financing and capital' : s.picks.debtService ? 'Financing' : s.picks.capital ? 'Capital spending' : '';
-  return designPnlPdf({
-    layout, columns: columns === 'monthly' ? 'monthly' : 'total',
-    title: statementTitle(s),
-    property: s.property,
+  const base = {
+    title: statementTitle(s), property: s.property,
     months: s.months, from: s.from, to: s.to, basis: s.basis,
     rows: fileRows(s), income: s.totals.income, noiMonths: s.totals.months.noi,
-    belowLabel: below || null,
-    notes: methodNotes(s), prepared: today(),
-  });
+    belowLabel: below || null, prepared: today(),
+  };
+  return designPnlPdf(partsShown(s).map((c): DesignInput => ({
+    ...base, columns: c === 'monthly' ? 'monthly' : 'total',
+    // The owner summary keeps its look whatever its columns; the months after it are the month-by-month table.
+    layout: s.picks.style === 'summary' && !(c === 'months' && s.picks.columns === 'both') ? 'summary' : c === 'months' ? 'months' : 'classic',
+  })));
 }
 
 /** The statement as a spreadsheet: one row per line (no tenants, nothing left out), a column per month and the total. */
@@ -569,17 +573,15 @@ export function pnlCsv(s: Statement): string {
   const rows: string[][] = [
     [statementTitle(s)], [s.property.name], ...(s.property.address && s.property.address !== s.property.name ? [[s.property.address]] : []),
     [`${periodWords(s.from, s.to)} · ${basisWords(s.basis)}`], [],
-    ['Section', 'Line', ...s.months.map(monthName), 'Total'],
+    ['Section', 'Line', ...s.months.map(monthName), 'Total', ...(s.months.length > 1 ? ['Per month'] : [])],
   ];
   let section = '';
   for (const r of fileRows(s)) {
     if (r.kind === 'heading') { section = ''; continue; }
     if (r.kind === 'section') { section = r.label; continue; }
-    rows.push([r.kind === 'line' || r.kind === 'subtotal' ? section : '', r.label, ...s.months.map(m => fig(r.months?.[m] ?? 0)), fig(r.amount ?? 0)]);
+    rows.push([r.kind === 'line' || r.kind === 'subtotal' ? section : '', r.label, ...s.months.map(m => fig(r.months?.[m] ?? 0)), fig(r.amount ?? 0), ...(s.months.length > 1 ? [fig((r.amount ?? 0) / s.months.length)] : [])]);
     if (r.kind === 'single' || r.kind === 'subtotal') section = '';
   }
-  const notes = methodNotes(s);
-  if (notes.length) { rows.push([]); for (const note of notes) rows.push(['Note', note]); }
   return rows.map(r => r.map(q).join(',')).join('\n') + '\n';
 }
 

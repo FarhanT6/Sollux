@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PDFDocument } from 'pdf-lib';
-import { designPnlPdf, periodLabel, type DesignInput, type DesignRow } from '../../src/services/pnlPdfDesign';
+import { designPnlPdf, figureHeads, periodLabel, type DesignInput, type DesignRow } from '../../src/services/pnlPdfDesign';
 
 const months = ['2026-07', '2026-08', '2026-09'];
 const by = (a: number, b: number, c: number) => ({ '2026-07': a, '2026-08': b, '2026-09': c });
@@ -28,9 +28,9 @@ const input = (layout: DesignInput['layout'], lines = 3, extra: Partial<DesignIn
   property: { name: '1200 Elm Grove Ln', address: '1200 Elm Grove Ln, Vista, CA', units: 3 },
   months, from: '2026-07', to: '2026-09', basis: 'paid', rows: rows(lines), income: 3000 * lines,
   noiMonths: by(1000 * lines - 100, 1000 * lines - 100, 1000 * lines - 100), belowLabel: 'Financing',
-  notes: ['Net operating income is before debt service and capital improvements.'], prepared: 'Dec 25, 2026', ...extra,
+  prepared: 'Dec 25, 2026', ...extra,
 });
-const pages = async (d: DesignInput) => (await PDFDocument.load(await designPnlPdf(d))).getPages();
+const pages = async (d: DesignInput) => (await PDFDocument.load(await designPnlPdf([d]))).getPages();
 
 test('the period as the templates name it', () => {
   assert.equal(periodLabel('2026-07', '2026-09'), 'Q3 2026');
@@ -38,6 +38,20 @@ test('the period as the templates name it', () => {
   assert.equal(periodLabel('2026-07', '2026-07'), 'July 2026');
   assert.equal(periodLabel('2026-02', '2026-04'), 'Feb 2026 – Apr 2026');
   assert.equal(periodLabel('2025-10', '2026-09'), 'Oct 2025 – Sep 2026');
+});
+
+test('the figure columns: the period with a month of it beside; one month has only its amount', () => {
+  assert.deepEqual(figureHeads({ months, from: '2026-07', to: '2026-09' }, 'total'), ['Q3 2026', 'Per month']);
+  const year = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`);
+  assert.deepEqual(figureHeads({ months: year, from: '2026-01', to: '2026-12' }, 'monthly'), ['2026', 'Per month', '% of income']);
+  assert.deepEqual(figureHeads({ months: year, from: '2025-10', to: '2026-09' }, 'total'), ['12 months', 'Per month']);
+  assert.deepEqual(figureHeads({ months: ['2026-07'], from: '2026-07', to: '2026-07' }, 'total'), ['Amount']);
+});
+
+test('an eight-unit statement stays on one page, its rows closer together; the months follow in the same file', async () => {
+  assert.equal((await pages(input('classic', 12))).length, 1);
+  const both = (await PDFDocument.load(await designPnlPdf([input('classic', 12), input('months', 12)]))).getPages();
+  assert.ok(both.length >= 2);
 });
 
 test('each layout draws on one letter page when it fits', async () => {
@@ -70,6 +84,6 @@ test('no income and nothing below net operating income still draws', async () =>
     { kind: 'grand', label: 'Net operating income', amount: 0, months: by(0, 0, 0) },
   ];
   for (const layout of ['classic', 'summary', 'months'] as const) {
-    assert.equal((await pages(input(layout, 0, { rows: bare, income: 0, noiMonths: by(0, 0, 0), belowLabel: null, notes: [] }))).length, 1, layout);
+    assert.equal((await pages(input(layout, 0, { rows: bare, income: 0, noiMonths: by(0, 0, 0), belowLabel: null }))).length, 1, layout);
   }
 });

@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyPicks, chargeKey, cleanPicks, DEFAULT_PICKS, fileSections, methodNotes, monthShare, statementTitle, type PnlRaw } from '../../src/lib/pnlStatement';
+import { applyPicks, chargeKey, cleanPicks, DEFAULT_PICKS, fileSections, monthShare, statementTitle, type PnlRaw } from '../../src/lib/pnlStatement';
 
 const m = (a: number, b: number) => ({ '2026-01': a, '2026-02': b });
 const raw: PnlRaw = {
@@ -164,14 +164,14 @@ test('a lender’s adjustments: vacancy of the rent, management of the income, r
   assert.equal(s.totals.operating, 2830 + 140.85 + 100);
 });
 
-test('the files: units, never tenants; nothing left out named; only how it was counted', () => {
+test('the files: units, never tenants; utilities by kind, never the company or an account number; nothing left out named', () => {
   const s = applyPicks(raw, { ...DEFAULT_PICKS, off: ['rent:b'], charges: { 'account:trash': ['contamination charge'] }, noFees: true, count: { RENT: 'month' }, countMonth: '2026-01' });
   const secs = fileSections({ ...s, basis: 'paid' });
-  const words = JSON.stringify(secs) + methodNotes(s).join(' ');
+  const words = JSON.stringify(secs);
   assert.doesNotMatch(words, /Jordan|Tomas|Rivera|Vela/);
   assert.doesNotMatch(words, /Space 2|[Cc]ontamination|[Ll]ate fee|left out/);
-  assert.deepEqual(secs.find(x => x.key === 'UTILITIES')!.lines.map(l => [l.label, l.amount]), [['Valley Disposal (••0934)', 760], ['City Water', 585]]);
-  assert.match(methodNotes(s).join(' '), /Rent is the January 2026 rent roll × 2\./);
+  assert.deepEqual(secs.find(x => x.key === 'UTILITIES')!.lines.map(l => [l.label, l.amount]), [['Trash', 760], ['Water', 585]]);
+  assert.doesNotMatch(words, /••|Valley Disposal/);
   // Totals by kind: rent as one line, utilities by kind, each other section as one.
   const sum = fileSections({ ...applyPicks(raw, { ...DEFAULT_PICKS, detail: 'summary', added: [{ id: 'l1', section: 'MAINTENANCE', label: 'Landscaping', amount: 10, per: 'month' }] }), basis: 'paid' });
   assert.deepEqual(sum.find(x => x.key === 'RENT')!.lines.map(l => [l.label, l.amount]), [['Rent collected', 2350]]);
@@ -191,4 +191,33 @@ test('one month of a bill not billed monthly: its share of its cycle', () => {
   assert.deepEqual(monthShare(of(Object.fromEntries(months.map((m, i) => [m, 50 + i]))), months, '2026-12'), { value: 61, cycle: 1 });
   // A quarterly bill picked in its quiet month.
   assert.deepEqual(monthShare(of({ '2026-03': 300, '2026-06': 330, '2026-09': 300, '2026-12': 360 }), months, '2026-11'), { value: 100, cycle: 3 });
+});
+
+test('the files: insurance as Insurance, two accounts of a kind as one line, a tax year with the months it counts', () => {
+  const year = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`);
+  const over = (a: number, b: number, v: number) => Object.fromEntries(year.map((x, i) => [x, i + 1 >= a && i + 1 <= b ? v : 0]));
+  const r: PnlRaw = {
+    months: year,
+    sections: [
+      { key: 'RENT', label: 'Rent', kind: 'income', lines: [{ key: 'rent:1', label: 'Space 1', months: over(1, 12, 1000) }] },
+      { key: 'UTILITIES', label: 'Utilities', kind: 'expense', lines: [
+        { key: 'account:e1', label: 'Desert Power', sub: '••1111', kind: 'ELECTRIC', months: over(1, 12, 100) },
+        { key: 'account:e2', label: 'Desert Power', sub: '••2222', kind: 'ELECTRIC', months: over(1, 12, 50) },
+      ] },
+      { key: 'INSURANCE', label: 'Insurance', kind: 'expense', lines: [] },
+      { key: 'PROPERTY_TAX', label: 'Property tax', kind: 'expense', lines: [] },
+      { key: 'DEBT_SERVICE', label: 'Debt service', kind: 'expense', lines: [{ key: 'loan:1', label: 'Example Bank (••1234)', months: over(1, 12, 10) }] },
+    ],
+    covered: {
+      INSURANCE: [{ key: 'cover:policy:a', label: 'Harbor Premium Finance', months: over(1, 5, 60) }, { key: 'cover:policy:b', label: 'Sample Surplus', months: over(6, 12, 70) }],
+      PROPERTY_TAX: [{ key: 'cover:tax:a', label: 'Tax year 2025-2026', months: over(1, 6, 50) }, { key: 'cover:tax-missing:2026-2027', label: 'Tax year 2026-2027 (estimated)', months: over(7, 12, 55), missing: true }],
+    },
+    defaultCount: { INSURANCE: 'covered', PROPERTY_TAX: 'covered' },
+  };
+  const secs = fileSections({ ...applyPicks(r, { ...DEFAULT_PICKS, debtService: true }), basis: 'billed' });
+  const of = (k: string) => secs.find(x => x.key === k)!.lines.map(l => [l.label, l.amount]);
+  assert.deepEqual(of('UTILITIES'), [['Electricity', 1800]]);
+  assert.deepEqual(of('INSURANCE'), [['Insurance', 790]]);
+  assert.deepEqual(of('PROPERTY_TAX'), [['Tax year 2025-2026 (Jan – Jun 2026 only)', 300], ['Tax year 2026-2027 (Jul – Dec 2026 only, estimated)', 330]]);
+  assert.deepEqual(of('DEBT_SERVICE'), [['Example Bank', 120]]);
 });
