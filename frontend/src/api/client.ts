@@ -859,7 +859,7 @@ export const payPlannedSpend = (id: string, d: { date: string; amount?: number; 
 export type BankLineKind = 'regular' | 'oneTime' | 'in' | 'move';
 export interface BankTrailLine {
   id: string; accountId: string; accountName: string; date: string; amount: number; out: boolean; name: string; merchant: string | null;
-  group: string; kind: BankLineKind; what: string; recorded: string | null; how: 'record' | 'linked' | 'pair' | 'you' | 'words';
+  group: string; kind: BankLineKind; what: string; recorded: string | null; how: 'record' | 'linked' | 'pair' | 'you' | 'learned' | 'words';
   ownerKind: string | null; ownerNote: string | null;
 }
 export interface BankGroupTotal { group: string; total: number; count: number }

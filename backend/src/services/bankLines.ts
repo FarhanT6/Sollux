@@ -74,7 +74,8 @@ async function fetchLines(accessToken: string, start: string, end: string): Prom
   const out: PlaidLine[] = [];
   let offset = 0;
   for (let page = 0; page < 40; page++) {
-    const resp = await plaidClient.transactionsGet({ access_token: accessToken, start_date: start, end_date: end, options: { count: 500, offset } });
+    // Plaid gives its spending categories on /transactions/get only when asked (the sync always gives them).
+    const resp = await plaidClient.transactionsGet({ access_token: accessToken, start_date: start, end_date: end, options: { count: 500, offset, include_personal_finance_category: true } });
     out.push(...(resp.data.transactions as unknown as PlaidLine[]));
     offset += resp.data.transactions.length;
     if (!resp.data.transactions.length || offset >= resp.data.total_transactions) break;
@@ -100,7 +101,8 @@ export async function refreshBankLines(userId: string, from: string, opts: { for
   const { decrypt } = await import('../crypto/encrypt');
   const notes: BankFeedNote[] = [];
   for (const item of items) {
-    const backKey = `bank-lines:from:${item.id}`;
+    // v2: the first backfill did not ask for Plaid's categories, so its lines are fetched again with them.
+    const backKey = `bank-lines:from:v2:${item.id}`;
     const recentKey = `bank-lines:recent:${item.id}`;
     const [back, recent] = await Promise.all([db.appSetting.findUnique({ where: { key: backKey } }), db.appSetting.findUnique({ where: { key: recentKey } })]);
     const needBack = !back || back.value > want;

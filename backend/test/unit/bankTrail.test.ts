@@ -1,7 +1,7 @@
 /** The bank check and paid each month: bank lines placed against records, own accounts paired, the rest named, balances squared. Made-up figures. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { placeLines, accountBalances, summarizeTrail, groupFromWords, nameFit, BETWEEN, TO_CASH, type BankLineIn, type RecordIn, type Known } from '../../src/lib/bankTrail';
+import { placeLines, accountBalances, summarizeTrail, groupFromWords, nameFit, payeeKey, stripLocation, BETWEEN, TO_CASH, type BankLineIn, type RecordIn, type Known } from '../../src/lib/bankTrail';
 import { paidByMonth, monthsBack, type MonthLine } from '../../src/lib/moneyFlow';
 
 let n = 0;
@@ -113,4 +113,43 @@ test('paid each month: each kind by month with its companies, and what only the 
   assert.deepEqual(r.rows[0].byMonth, { '2026-10': 0, '2026-11': 120, '2026-12': 215 });
   assert.deepEqual(r.rows[0].items.map(i => [i.what, i.total]), [['City Water', 255], ['Gas Co', 80]]);
   assert.deepEqual([r.totals.regular['2026-12'], r.totals.oneTime['2026-12'], r.totals.all['2026-12'], r.totals.bankOnly['2026-12']], [2615, 4500, 7115, 2400]);
+});
+
+test('a place in a shop\'s line is not the city\'s water bill; a payment to the county is property tax', () => {
+  const bills = [
+    { name: 'City of Seaport', group: 'Utilities', kind: 'regular' as const, what: 'City of Seaport' },
+    { name: 'City of Palmas', group: 'Utilities', kind: 'regular' as const, what: 'City of Palmas' },
+    { name: 'Palmas Irrigation District', group: 'Utilities', kind: 'regular' as const, what: 'Palmas Irrigation District' },
+    { name: 'San Diego Gas & Electric', group: 'Utilities', kind: 'regular' as const, what: 'San Diego Gas & Electric' },
+  ];
+  const k = known({ bills, places: ['Seaport', 'Palmas', 'San Diego'] });
+  const g = (name: string, extra: Partial<BankLineIn> = {}) => groupFromWords(line({ amount: 100, out: true, name, ...extra }), k);
+  assert.equal(stripLocation('TST*HARBOR GRILL Seaport CA 12/18'), 'TST*HARBOR GRILL');
+  assert.equal(stripLocation('EXPRESS FUEL SEAPORT CA 239442 12/18'), 'EXPRESS FUEL');
+  // Shops in the city, with and without Plaid's category.
+  assert.equal(g('TST*HARBOR GRILL Seaport CA 12/18', { merchant: 'Harbor Grill', category: 'FOOD_AND_DRINK' }).group, 'Living costs');
+  assert.equal(g('EXPRESS FUEL SEAPORT CA 239442 12/18', { merchant: 'Express Fuel' }).group, 'Living costs');
+  // A payment to the county: not the city's bill nor the irrigation district.
+  assert.equal(g('PALMAS COUNTY Palmas C 121126 Sam Owner', { merchant: 'Palmas County' }).group, 'Property tax');
+  // An online bill payment that only shares the city's name, with no account of its own here.
+  assert.equal(g('Seaport Terrac OnlinePay 564532 Sam Owner', { merchant: 'Seaport Terrac Onlinepay' }).group, 'Other bills');
+  // The bills themselves still match.
+  assert.deepEqual(g('CITY OF SEAPORT UTIL BILLPAY'), { group: 'Utilities', what: 'City of Seaport' });
+  assert.deepEqual(g('PALMAS IRRIGATION DIST'), { group: 'Utilities', what: 'Palmas Irrigation District' });
+  assert.deepEqual(g('SAN DIEGO GAS & ELEC WEB PMT'), { group: 'Utilities', what: 'San Diego Gas & Electric' });
+  assert.equal(nameFit('City of Seaport', 'SEAPORT TERRAC ONLINEPAY', new Set(['seaport'])), 0);
+  // A word the bank cut short still names the account: "TERRAC" is the HOA's "Terrace".
+  const hoa = known({ bills: [...bills, { name: 'Seaport Terrace HOA', group: 'HOA', kind: 'regular', what: 'Seaport Terrace HOA' }], places: ['Seaport'] });
+  assert.deepEqual(groupFromWords(line({ amount: 410, out: true, name: 'Seaport Terrac OnlinePay 564532 Sam Owner' }), hoa), { group: 'HOA', what: 'Seaport Terrace HOA' });
+});
+
+test('what the owner says of one line from a payee is said of the next from them', () => {
+  const a = line({ amount: 1500, out: true, name: 'Zelle payment to Sam R 8KX2AB' });
+  const b = line({ amount: 900, out: true, name: 'Zelle payment to Sam R 9QF1ZZ' });
+  const c = line({ amount: 50, out: true, name: 'Zelle payment to Pat Q 1AA2BB' });
+  assert.equal(payeeKey(a), payeeKey(b));
+  assert.notEqual(payeeKey(a), payeeKey(c));
+  assert.equal(payeeKey(line({ amount: 1, out: true, name: 'PALMAS COUNTY Palmas C 121126 Sam Owner' })), payeeKey(line({ amount: 2, out: true, name: 'PALMAS COUNTY Palmas C 121403 Sam Owner' })));
+  const { lines } = placeLines([b, c], [], known({ learned: new Map([[payeeKey(a), 'Projects']]) }));
+  assert.deepEqual(lines.map(l => [l.group, l.how]), [['Projects', 'learned'], ['Sent to people', 'words']]);
 });

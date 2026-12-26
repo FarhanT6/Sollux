@@ -6,7 +6,7 @@
  */
 import { db } from '../config/db';
 import {
-  placeLines, accountBalances, summarizeTrail, kindOfGroup, OUT_CHOICES, IN_CHOICES, FROM_CASH, TO_CASH,
+  placeLines, accountBalances, summarizeTrail, kindOfGroup, payeeKey, OUT_CHOICES, IN_CHOICES, FROM_CASH, TO_CASH,
   type BankLineIn, type RecordIn, type DirectLink, type Known, type TrailLine, type AccountTrail, type TrailSummary, type LineKind,
 } from '../lib/bankTrail';
 import { billGroup, expenseGroup } from '../lib/moneyFlow';
@@ -137,16 +137,25 @@ async function directLinks(userId: string, lineIds: string[]): Promise<Map<strin
   return map;
 }
 
-async function namesOf(userId: string): Promise<Pick<Known, 'bills' | 'lenders' | 'cards'>> {
-  const [accounts, loans, cards] = await Promise.all([
+async function namesOf(userId: string): Promise<Pick<Known, 'bills' | 'lenders' | 'cards' | 'places' | 'learned'>> {
+  const [accounts, loans, cards, props, said] = await Promise.all([
     db.utilityAccount.findMany({ where: { property: { userId } }, select: { providerName: true, category: true } }),
     db.loan.findMany({ where: { userId }, select: { lender: true } }),
     db.creditCard.findMany({ where: { userId }, select: { name: true, issuer: true, last4: true } }),
+    db.property.findMany({ where: { userId }, select: { city: true, county: true } }),
+    // What the owner said of each payee's lines, the latest first: the next line from them is the same.
+    db.bankLine.findMany({ where: { userId, ownerKind: { not: null } }, orderBy: { updatedAt: 'desc' }, select: { name: true, merchantName: true, ownerKind: true } }),
   ]);
+  const learned = new Map<string, string>();
+  for (const l of said) {
+    const key = payeeKey({ name: l.name, merchant: l.merchantName });
+    if (key && !learned.has(key)) learned.set(key, l.ownerKind!);
+  }
+  const places = [...new Set(props.flatMap(p => [p.city, p.county]).filter((x): x is string => !!x))];
   const seen = new Set<string>();
   const bills = accounts.filter(a => !seen.has(a.providerName) && seen.add(a.providerName)).map(a => ({ name: a.providerName, ...billGroup(a.category), what: a.providerName }));
   const lenders = [...new Set(loans.map(l => l.lender).filter(Boolean))].map(n => ({ name: n.replace(/\(.*\)/, '').trim(), what: n.replace(/\(.*\)/, '').trim() }));
-  return { bills, lenders, cards: cards.map(c => ({ name: `${c.issuer ?? ''} ${c.name}`.trim(), what: `${c.name}${c.last4 ? ` ····${c.last4}` : ''}` })) };
+  return { bills, lenders, places, learned, cards: cards.map(c => ({ name: `${c.issuer ?? ''} ${c.name}`.trim(), what: `${c.name}${c.last4 ? ` ····${c.last4}` : ''}` })) };
 }
 
 const accountLabel = (a: { name: string; nickname: string | null; last4: string | null; bank: string | null }) =>
