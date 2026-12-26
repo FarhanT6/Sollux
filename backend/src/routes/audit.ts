@@ -3,6 +3,7 @@ import { outcomeGroups } from '../services/fetchOutcomes';
 import { isPlatformAdmin } from '../lib/plans';
 import { workerStatus } from '../workers/heartbeat';
 import { connectionAudit } from '../services/connectorLog';
+import { readAwake } from '../services/apiAwake';
 import { syncFailureKind } from '../lib/syncFailure';
 import { timingSafeEqual } from 'crypto';
 import { db } from '../config/db';
@@ -204,10 +205,14 @@ router.get('/report', async (req, res, next) => {
       // The owners' connectors that kept dropping in the last day, as counts and reasons, and how often the API
       // itself started (a deploy, or a crash): drops that follow a start are the server's, not the computer's.
       connector: await connectionAudit(owners.map(o => o.id)).catch(() => null),
+      // The worker's pings that keep the API awake: when it last answered and the stretches it did not, with
+      // what it answered (a run of 503s is the server down or restarting over and over). No ping in 25 minutes
+      // means nothing keeps it awake and every open waits for it to start — a defect to file.
+      apiAwake: await readAwake().catch(() => null),
       // The one-time passes the workers run after a deploy: when each ran and what it changed. A pass
       // missing here never ran (the workers were down, or failed before it) — that is a defect.
       maintenance: Object.fromEntries((await db.appSetting.findMany({
-        where: { key: { in: ['text-recheck:v1', 'email-totals:split-v1', 'carried-fees:history-v3', 'carried-fees:history-v4', 'rent-paid-ahead-to-utilities:v1', 'confirmed-payments:dedupe-v1', 'page-saved:mark-v1', 'page-saved:mark-v2', 'page-saved:known-pdf-v1', 'bill-identity:v1', 'bill-identity:v2', 'late-notices:v1', 'late-notices:v2', 'balance-ledger:v1', 'figure-check:last'] } },
+        where: { key: { in: ['text-recheck:v1', 'email-totals:split-v1', 'carried-fees:history-v3', 'carried-fees:history-v4', 'rent-paid-ahead-to-utilities:v1', 'confirmed-payments:dedupe-v1', 'page-saved:mark-v1', 'page-saved:mark-v2', 'page-saved:known-pdf-v1', 'bill-identity:v1', 'bill-identity:v2', 'late-notices:v1', 'late-notices:v2', 'balance-ledger:v1', 'premium-finance-insurance:v1', 'figure-check:last'] } },
         select: { key: true, value: true },
       })).map(r => { let v: unknown = r.value; try { v = JSON.parse(r.value); } catch { /* as stored */ } return [r.key, v]; })),
       queuedFetchesWaiting: await db.syncJob.count({ where: { status: 'PENDING', startedAt: null, createdAt: { lt: new Date(Date.now() - 10 * 60_000) }, utilityAccountId: { in: (await db.utilityAccount.findMany({ where: mineAcct, select: { id: true } })).map(a => a.id) } } }),

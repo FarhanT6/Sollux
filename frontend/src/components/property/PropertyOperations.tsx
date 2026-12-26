@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getClickUpStatus, getClickUpTasks, createClickUpTask, closeClickUpTask, type ClickUpTask } from '../../api/client';
 import { EmptyState, Skeleton } from '../ui';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 /**
  * One property's operations, read from its ClickUp list. The list is created
@@ -32,6 +33,7 @@ export default function PropertyOperations({ propertyId }: { propertyId: string 
     } finally { setLoading(false); }
   }
   useEffect(() => { load(); }, [propertyId, showDone]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useDataRefresh(() => { void load(); });
 
   async function add() {
     if (!form.name.trim()) return;

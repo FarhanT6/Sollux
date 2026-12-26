@@ -4,6 +4,7 @@ import { getCarriedFees, scanCarriedFees, type CarriedFeeRow } from '../../api/c
 import { fmtMoney } from '../../lib/money';
 import { fmtDate } from '../../lib/date';
 import { describeApiError } from '../../lib/apiError';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 /**
  * Late fees no bill lists: a bill left unpaid, and the next one carrying in more than it asked
@@ -16,6 +17,7 @@ export default function CarriedFeesPanel({ propertyName }: { propertyName?: stri
   const [note, setNote] = useState<string | null>(null);
   const load = () => getCarriedFees().then(setData).catch(e => setNote(describeApiError(e, 'Could not load the late fees carried into later bills.')));
   useEffect(() => { void load(); }, []);
+  useDataRefresh(() => { void load(); });
 
   const rescan = async () => {
     setBusy(true); setNote(null);

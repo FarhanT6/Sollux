@@ -3,6 +3,7 @@ import { getRentPayments } from '../../api/client';
 import type { RentPayment } from '../../types';
 import { RENT_PAYMENT_METHOD_LABELS, creditLabel } from '../../types';
 import { fmtMoney } from '../../lib/money';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 const monthOf = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
 const day = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
@@ -14,6 +15,7 @@ export default function RentPaymentHistory({ leaseId, refreshKey = 0 }: { leaseI
   // A refresh keeps the list on screen until the new one arrives, so the page does not jump.
   useEffect(() => { getRentPayments({ leaseId }).then(setPayments).catch(() => setPayments(p => p ?? [])); }, [leaseId, refreshKey]);
   useEffect(() => { setPayments(null); }, [leaseId]);
+  useDataRefresh(() => { getRentPayments({ leaseId }).then(setPayments).catch(() => {}); });
 
   if (!payments) return <p className="text-xs text-gray-600">Loading payments…</p>;
   if (!payments.length) return <p className="text-xs text-gray-600">No payments logged for this lease yet.</p>;

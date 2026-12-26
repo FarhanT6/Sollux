@@ -19,6 +19,7 @@ import { STATUS_PILL, utilTone } from './PersonalPage';
 import { fmtMoney } from '../lib/money';
 import { fmtDate, todayISO } from '../lib/date';
 import BackLink from '../components/ui/BackLink';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * One credit card, in full: its position now, every term, statements,
@@ -57,6 +58,7 @@ function Transactions({ card, properties }: { card: CreditCardT; properties: Pro
   const [adding, setAdding] = useState<{ date: string; description: string; amount: string; category: string } | null>(null);
   async function load() { setRows(await getCardTransactions(card.id, { q: q || undefined, category: category || undefined, statementId: statementId || undefined })); }
   useEffect(() => { const t = setTimeout(() => void load(), 250); return () => clearTimeout(t); }, [q, category, statementId, card.id]);
+  useDataRefresh(() => { void load().catch(() => {}); });
   // A fee and the credit that gave it back ("PREVIOUS CYCLE LATE FEE" ↔ "Late Fee Credit",
   // "RETURNED CHECK CHG" ↔ "REFUND RETURN CK CHG"): same amount, the credit within four months after.
   const refunds = useMemo(() => {
@@ -181,6 +183,7 @@ export default function CreditCardPage() {
     catch (e: any) { setLoadError(e?.response?.status === 404 ? 'gone' : 'failed'); }
   }
   useEffect(() => { setCard(null); setLoadError(null); void load(); void getCreditCards().then(d => setCards(d.cards)); void getProperties().then(setProperties); void getBankAccounts().then((b: any) => setBanks(b)); }, [id]);
+  useDataRefresh(() => { void load(); });
   const spendingCats = useMemo(() => Object.entries(card?.spending?.byCategory ?? {}).sort((a, b) => b[1] - a[1]), [card]);
   const spendingMonths = useMemo(() => Object.entries(card?.spending?.byMonth ?? {}).sort((a, b) => a[0].localeCompare(b[0])).slice(-12), [card]);
   if (!card && loadError) return (

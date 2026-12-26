@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { downPaymentDue } from '../lib/planDownPayment';
+import { downPaymentDue, planInstallments } from '../lib/planDownPayment';
 import { recheckAccountNotices } from '../services/noticeTracker';
 import { nextBillExpected } from '../services/nextFetch';
 import { websiteFor, isLookupPage, isLookupAccount, lookupStartFor } from '../lib/providerDirectory';
@@ -7,6 +7,7 @@ import { allocateAccountPayments } from '../lib/paymentAllocation';
 import { submitPortalCode } from '../scrapers/portalAgent';
 import { z } from 'zod';
 import { db } from '../config/db';
+import { PREMIUM_FINANCE_COMPANIES } from '../services/pdfImportService';
 import { attachDbUser } from '../middleware/requireAuth';
 import { encryptOptional, decryptOptional } from '../crypto/encrypt';
 import { scrapeQueue } from '../workers/queues';
@@ -17,6 +18,7 @@ import { settleAutopay, reviewAutopay } from '../services/autopay';
 import { syncRunStatus, CUT_OFF_MS } from '../lib/syncRun';
 import { laddersFor } from '../services/fetchLadder';
 import { latestOutcomes } from '../services/fetchOutcomes';
+import { billMonthsFor, withBillMonth } from '../services/billMonths';
 
 const router = Router();
 router.use(attachDbUser);
@@ -60,6 +62,8 @@ async function syncInsurancePolicyForUtility(
   const frequency = account.billingCadence
     ? CADENCE_TO_PREMIUM_FREQUENCY[account.billingCadence]
     : undefined;
+  // A premium finance company's account number is its agreement's, never the policy's.
+  if (PREMIUM_FINANCE_COMPANIES.test(account.providerName)) opts = { ...opts, policyNumber: undefined };
 
   const existing = await db.insurancePolicy.findUnique({ where: { utilityAccountId: account.id } });
   if (existing) {
@@ -396,6 +400,10 @@ router.get('/:id', async (req, res, next) => {
     if (own) await dropStatementTwins(own.id).catch(() => {});
     // On autopay: a bill whose autopay day has come is recorded paid before the page shows it (services/autopay.ts).
     if (own) await settleAutopay(own.id).catch(() => []);
+    // A payment arrangement the provider may have cancelled (an installment missed, a shut-off notice since): marked
+    // when a notice said so, else asked about once (services/planCheck.ts) — before the plan is read for the page.
+    const planChecks = own ? await import('../services/planCheck') : null;
+    if (own) await planChecks!.settlePlanCheck(own.id).catch(() => null);
     const account = await db.utilityAccount.findFirst({
       where: { id: req.params.id, property: { userId: req.dbUserId! } },
       include: {
@@ -417,6 +425,8 @@ router.get('/:id', async (req, res, next) => {
         loan: { include: { components: { orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] } } },
         escrowLoan: { select: { id: true, lender: true, loanType: true, monthlyPayment: true, escrowAmount: true } },
         autopayBankAccount: { select: { id: true, name: true, last4: true } },
+        // Credits the provider promised (services/promisedCredits.ts): pending ones come off Owed now.
+        promisedCredits: { orderBy: [{ promisedOn: 'desc' }, { createdAt: 'desc' }] },
       },
     });
     if (!account) return res.status(404).json({ error: 'Not found' });
@@ -428,7 +438,10 @@ router.get('/:id', async (req, res, next) => {
       account.statements.filter(s => !s.isDownPayment).map(s => ({ id: s.id, utilityAccountId: s.utilityAccountId, statementDate: s.statementDate, billingPeriodEnd: s.billingPeriodEnd, amountDue: s.amountDue, pastDueCarried: s.pastDueCarried, penaltiesFees: s.penaltiesFees, paymentPlanAmount: s.paymentPlanAmount })),
       account.payments.map(p => ({ id: p.id, utilityAccountId: p.utilityAccountId, paymentDate: p.paymentDate, amount: p.amount, feeAmount: p.feeAmount, status: p.status, statementId: p.statementId, lateFeeAdded: p.lateFeeAdded, feesAddedJson: p.feesAddedJson })),
     );
-    const payments = rest.payments.map(p => ({ ...p, breakdown: breakdowns.get(p.id) ?? null }));
+    // Each bill's month (the month billed, two in one month told apart), on the bills and on the bill each payment was for.
+    const { of: monthOf } = await billMonthsFor([account.id]);
+    const payments = rest.payments.map(p => ({ ...p, breakdown: breakdowns.get(p.id) ?? null, ...((p as any).statement ? { statement: withBillMonth((p as any).statement, monthOf) } : {}) }));
+    (rest as any).statements = rest.statements.map(s => withBillMonth(s, monthOf));
     // The provider's website: the address the owner saved or a bill printed,
     // else the provider directory's.
     // When the schedule fetches next: the day its bills usually come out (services/nextFetch.ts).
@@ -437,7 +450,8 @@ router.get('/:id', async (req, res, next) => {
     // How its bills come in and what to fall back on (services/fetchLadder.ts), with the last fetch's outcome.
     const fetchLadder = (await laddersFor(req.dbUserId!, [account.id]).catch(() => new Map())).get(account.id) ?? null;
     const lastOutcome = (await latestOutcomes([account.id]).catch(() => new Map())).get(account.id) ?? null;
-    res.json({ ...rest, payments, hasCredentials: !!usernameEnc, website: websiteFor(account), ...lookupInfo({ ...account, usernameEnc }), nextFetch, fetchLadder, lastOutcome });
+    const planCheck = planChecks ? await planChecks.planCheckFor(account.id).catch(() => null) : null;
+    res.json({ ...rest, payments, hasCredentials: !!usernameEnc, website: websiteFor(account), ...lookupInfo({ ...account, usernameEnc }), nextFetch, fetchLadder, lastOutcome, planCheck });
   } catch (err) { next(err); }
 });
 
@@ -651,6 +665,8 @@ const PaymentPlanSchema = z.object({
   // Installments already made before the plan was entered here, so the
   // remaining balance starts where the arrangement actually stands.
   installmentsMade: z.number().int().min(0).optional(),
+  // Where the leftover goes when the amount is not a whole number of installments (lib/planDownPayment.ts planInstallments).
+  remainderOn: z.string().regex(/^(LAST|FIRST|OWN|\d{1,3})$/).optional().nullable(),
 });
 
 /** Verify the utility account belongs to the requesting user. */
@@ -687,7 +703,10 @@ router.post('/:id/payment-plan', async (req, res, next) => {
     const down = body.downPayment ?? 0;
     const downDue = down > 0 && body.downPaymentDue ? new Date(`${body.downPaymentDue.slice(0, 10)}T00:00:00.000Z`) : null;
     const downPaid = down <= 0 || !downDue || body.downPaymentPaid === true;
-    const remaining = Math.max(0, Number((body.totalAmount - (downPaid ? down : 0) - (body.installmentsMade ?? 0) * body.monthlyAmount).toFixed(2)));
+    // The installments already made, as the schedule has them (the first may carry the leftover).
+    const schedule = planInstallments({ totalAmount: body.totalAmount, downPayment: down, monthlyAmount: body.monthlyAmount, remainderOn: body.remainderOn ?? null });
+    const madeSum = schedule.slice(0, body.installmentsMade ?? 0).reduce((t, a) => t + a, 0);
+    const remaining = Math.max(0, Number((body.totalAmount - (downPaid ? down : 0) - madeSum).toFixed(2)));
     // Marked unpaid again: the payment that had paid it no longer did.
     if (!downPaid && existing?.downPaymentPaymentId) {
       await db.payment.updateMany({ where: { id: existing.downPaymentPaymentId, utilityAccountId: req.params.id }, data: { planApplied: null } });
@@ -703,6 +722,7 @@ router.post('/:id/payment-plan', async (req, res, next) => {
       downPaymentPaymentId: downDue && downPaid ? existing?.downPaymentPaymentId ?? null : null,
       startDate:        new Date(body.startDate),
       description:      body.description,
+      remainderOn:      body.remainderOn ?? null,
       status:           remaining <= 0 ? 'COMPLETED' as const : 'ACTIVE' as const,
       // Entered or edited: a plan in force (a cancelled one is reinstated from its card, not by editing).
       cancelledAt: null, cancelledBy: null, cancelReason: null,
@@ -715,6 +735,17 @@ router.post('/:id/payment-plan', async (req, res, next) => {
     // A shut-off notice the arrangement answers is closed (or opens again when it no longer does).
     await recheckAccountNotices(req.params.id).catch(() => {});
     res.json(plan);
+  } catch (err) { next(err); }
+});
+
+// POST /api/utilities/:id/payment-plan/still-on — the owner says the arrangement is still in force: the signs that it
+// was cancelled (services/planCheck.ts) are not asked about again; new ones are.
+router.post('/:id/payment-plan/still-on', async (req, res, next) => {
+  try {
+    const account = await requireOwnedAccount(req.params.id, req.dbUserId!);
+    if (!account) return res.status(404).json({ error: 'Not found' });
+    const ok = await (await import('../services/planCheck')).planStillOn(req.params.id);
+    res.json({ ok });
   } catch (err) { next(err); }
 });
 
@@ -741,6 +772,7 @@ router.patch('/:id/payment-plan', async (req, res, next) => {
           : { status: Number(plan.remainingBalance) <= 0.005 ? 'COMPLETED' : 'ACTIVE', cancelledAt: null, cancelledBy: null, cancelReason: null },
       });
       await recheckAccountNotices(req.params.id).catch(() => {});
+      await (await import('../services/planCheck')).closePlanQuestions(plan.id, cancel ? 'Marked cancelled' : 'Reinstated').catch(() => {});
       return res.json(updated);
     }
 
@@ -842,6 +874,51 @@ router.put('/:id/autopay', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// Credits the provider promised (a charge waived), checked against the next bill (services/promisedCredits.ts).
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).transform(v => new Date(`${v}T00:00:00Z`));
+const CreditSchema = z.object({
+  amount: z.number().positive().max(1_000_000),
+  reason: z.string().trim().min(1).max(200),
+  promisedOn: day,
+  expectedBy: day.nullable().optional(),
+  forStatementId: z.string().nullable().optional(),
+  reference: z.string().max(120).nullable().optional(),
+  notes: z.string().max(1000).nullable().optional(),
+});
+router.get('/:id/credits', async (req, res, next) => {
+  try {
+    const { listCredits } = await import('../services/promisedCredits');
+    res.json(await listCredits(req.dbUserId!, req.params.id));
+  } catch (err: any) { if (err?.status) return res.status(err.status).json({ error: err.message }); next(err); }
+});
+router.post('/:id/credits', async (req, res, next) => {
+  try {
+    const body = CreditSchema.parse(req.body);
+    const { addCredit, listCredits } = await import('../services/promisedCredits');
+    await addCredit(req.dbUserId!, req.params.id, body);
+    res.status(201).json(await listCredits(req.dbUserId!, req.params.id));
+  } catch (err: any) { if (err?.status) return res.status(err.status).json({ error: err.message }); next(err); }
+});
+router.patch('/:id/credits/:creditId', async (req, res, next) => {
+  try {
+    const body = CreditSchema.partial().extend({ status: z.enum(['PENDING', 'APPLIED', 'CANCELLED']).optional() }).parse(req.body);
+    const { updateCredit, listCredits } = await import('../services/promisedCredits');
+    const c = await db.promisedCredit.findFirst({ where: { id: req.params.creditId, utilityAccountId: req.params.id, userId: req.dbUserId! }, select: { id: true } });
+    if (!c) return res.status(404).json({ error: 'Credit not found' });
+    await updateCredit(req.dbUserId!, c.id, body);
+    res.json(await listCredits(req.dbUserId!, req.params.id));
+  } catch (err: any) { if (err?.status) return res.status(err.status).json({ error: err.message }); next(err); }
+});
+router.delete('/:id/credits/:creditId', async (req, res, next) => {
+  try {
+    const { deleteCredit, listCredits } = await import('../services/promisedCredits');
+    const c = await db.promisedCredit.findFirst({ where: { id: req.params.creditId, utilityAccountId: req.params.id, userId: req.dbUserId! }, select: { id: true } });
+    if (!c) return res.status(404).json({ error: 'Credit not found' });
+    await deleteCredit(req.dbUserId!, c.id);
+    res.json(await listCredits(req.dbUserId!, req.params.id));
+  } catch (err: any) { if (err?.status) return res.status(err.status).json({ error: err.message }); next(err); }
+});
+
 router.post('/:id/recheck', async (req, res, next) => {
   try {
     const { recheckAccount } = await import('../services/accountRecheck');
@@ -907,6 +984,35 @@ router.post('/:id/insurer-records/apply', async (req, res, next) => {
     const r = await (await import('../services/insurerLedger')).applyLineUp(req.dbUserId!, req.params.id, read, { installmentFee, insurer: account.providerName });
     res.json(r);
   } catch (err: any) { if (err?.status) return res.status(err.status).json({ error: err.message }); next(err); }
+});
+
+// POST /api/utilities/:id/provider-activity { files?: [{ fileData (base64), filename }], text?, owedNow? } — the
+// provider's account activity page read (one model call) and set against the bills and payments on file: a payment
+// put on a newer charge or not credited, a fee after it, payments either side lacks, and what each says is open
+// (services/providerActivity.ts). A payment on the wrong charge or not credited alerts the owner and makes a to-do.
+router.post('/:id/provider-activity', async (req, res, next) => {
+  try {
+    const { z } = await import('zod');
+    const { files, text, owedNow } = z.object({
+      files: z.array(z.object({ fileData: z.string().min(1), filename: z.string().max(200).default('page.png') })).max(8).default([]),
+      text: z.string().max(60_000).optional(),
+      owedNow: z.number().nullable().optional(),
+    }).parse(req.body);
+    if (!files.length && !text?.trim()) return res.status(400).json({ error: 'Upload the account activity page, or paste it.' });
+    const account = await db.utilityAccount.findFirst({ where: { id: req.params.id, property: { userId: req.dbUserId! } }, select: { providerName: true } });
+    if (!account) return res.status(404).json({ error: 'Utility account not found' });
+    const bufs = files.map(f => ({ buf: Buffer.from(f.fileData, 'base64'), name: f.filename }));
+    if (bufs.reduce((s, f) => s + f.buf.length, 0) > 20 * 1024 * 1024) return res.status(400).json({ error: 'Those files are over 20 MB together — send fewer or smaller screenshots.' });
+    const { detectContentType } = await import('../services/s3Service');
+    for (const f of bufs) if (!/^(application\/pdf|image\/)/.test(detectContentType(f.buf, f.name))) return res.status(400).json({ error: `${f.name}: send screenshots or a PDF of the page.` });
+    const svc = await import('../services/providerActivity');
+    const activity = await svc.readProviderActivity(account.providerName, { files: bufs, text });
+    const result = await svc.checkProviderActivity(req.dbUserId!, req.params.id, activity, { owedNow: owedNow ?? null });
+    res.json({ activity, ...result });
+  } catch (err: any) {
+    if (err?.status) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
 });
 
 // ── Loan linked to this utility account ──────────────────────────────────────

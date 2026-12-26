@@ -39,10 +39,12 @@ const ScanPage = lazyPage(() => import('./pages/ScanPage'));
 const LoanDetailPage = lazyPage(() => import('./pages/LoanDetailPage'));
 const NoticeDetailPage = lazyPage(() => import('./pages/NoticeDetailPage'));
 const RentLedgerPage = lazyPage(() => import('./pages/RentLedgerPage'));
+const PnlStatementPage = lazyPage(() => import('./pages/PnlStatementPage'));
 const TimelinePage = lazyPage(() => import('./pages/TimelinePage'), { prefetch: true });
 const TenantRoute = lazyPage(() => import('./pages/TenantDetailPage').then(m => ({ default: m.TenantRoute })));
 const ReimbursementInvoicePage = lazyPage(() => import('./pages/ReimbursementInvoicePage'));
 const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage'));
+const MoneyFlowPage = lazyPage(() => import('./pages/MoneyFlowPage'), { prefetch: true });
 const TaxesPage = lazyPage(() => import('./pages/TaxesPage'));
 const InsurancePage = lazyPage(() => import('./pages/InsurancePage'));
 const PriceChangesPage = lazyPage(() => import('./pages/PriceChangesPage'));
@@ -145,6 +147,7 @@ export default function App() {
           <Route path="taxes" element={<Section group="money"><TaxesPage /></Section>} />
           <Route path="insurance" element={<Section group="money"><InsurancePage /></Section>} />
           <Route path="price-changes" element={<Section group="money"><PriceChangesPage /></Section>} />
+          <Route path="money-flow" element={<Section group="money"><MoneyFlowPage /></Section>} />
           {/* On a computer, part of Finances → Costs; a phone keeps the page (from More). */}
           <Route path="operating-expenses" element={<Responsive phone={<OperatingExpensesPage />} desktop={<Navigate to="/finances?tab=costs&view=property" replace />} />} />
           <Route path="bills" element={<BillsPage />} />
@@ -164,6 +167,8 @@ export default function App() {
           {/* Tenants hub */}
           <Route path="tenants" element={<Section group="rent"><TenantsHubPage /></Section>} />
           <Route path="tenants/ledger/:leaseId" element={<RentLedgerPage />} />
+          <Route path="pnl" element={<PnlStatementPage />} />
+          <Route path="pnl/:propertyId" element={<PnlStatementPage />} />
           <Route path="tenants/:id" element={<TenantRoute />} />
           <Route path="timeline" element={<Section group="rent"><TimelinePage /></Section>} />
           <Route path="notices/:id" element={<NoticeDetailPage />} />

@@ -10,6 +10,7 @@ import { fmtMoney } from '../lib/money';
 import { fmtDate } from '../lib/date';
 import { describeApiError } from '../lib/apiError';
 import { CreditSnapshot, CardInsightList } from '../components/cards/CreditHealth';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Insights, by topic. Savings first: how much the owner can save a year and
@@ -65,6 +66,11 @@ export default function InsightsPage() {
   // Credit cards: payment history, utilization, and what the cards cost (services/cardHealthReport).
   const [credit, setCredit] = useState<CreditHealthT | null>(null);
   useEffect(() => { void getCreditHealth().then(setCredit).catch(() => {}); }, []);
+  useDataRefresh(() => {
+    void getCreditHealth().then(setCredit).catch(() => {});
+    getInsights().then(data => setInsights(data.filter(i => !i.isDismissed))).catch(() => {});
+    void loadSavings();
+  });
   const cardSavings = (credit?.insights ?? []).filter(i => (i.perYear ?? 0) > 0);
 
   const loadSavings = useCallback(() => getSavings().then(setSavings).catch(() => {}), []);

@@ -60,6 +60,8 @@ export interface WalletEntry {
   deposited?: { date: string; bankAccountName: string | null } | null;
   /** What money in or spending was for, and the property spending was for. */
   category?: string | null; categoryLabel?: string | null; propertyId?: string | null; propertyName?: string | null;
+  /** The owner's note of what it was for (a movement's own note; a rent payment's notes). */
+  note?: string | null;
   /** The day it counts by: its own date, or for a check's deposit the day the check came in. */
   countsFrom: string;
   /** In the balance: counted from the wallet's start date on. Before it, history only. */
@@ -105,7 +107,7 @@ export async function walletReport(userId: string) {
         return {
           id: `rent-${r.id}`, date: r.paidDate.toISOString().slice(0, 10), amount: Number(r.amount), kind: 'RENT', description: what(r),
           countsFrom: ymd(r.paidDate), counted: ymd(r.paidDate) >= start,
-          rentPaymentId: r.id, method: r.method, checkNumber: isCheck ? checkNumber(r.notes) : null,
+          rentPaymentId: r.id, method: r.method, checkNumber: isCheck ? checkNumber(r.notes) : null, note: r.notes?.trim() || null,
           deposited: dep ? { date: dep.toISOString().slice(0, 10), bankAccountName: bankName(r.bankAccountId) } : null,
         };
       }),
@@ -121,7 +123,7 @@ export async function walletReport(userId: string) {
         return {
           id: m.id, movementId: m.id, date: m.date.toISOString().slice(0, 10), amount: Number(m.amount), kind: isCheck && m.source === 'check-deposit' ? 'CHECK_DEPOSIT' : m.type,
           countsFrom: movementCountsFrom(m), counted: movementCountsFrom(m) >= start,
-          description: m.description ?? '', bankAccountId: m.bankAccountId, bankAccountName: bankName(m.bankAccountId), source: m.source,
+          description: m.description ?? '', note: m.note, bankAccountId: m.bankAccountId, bankAccountName: bankName(m.bankAccountId), source: m.source,
           category: m.category, categoryLabel: walletCategory(m.category)?.label ?? null, propertyId: m.propertyId, propertyName: propertyName(m.propertyId),
           ...(isCheck && m.type === 'OTHER_IN' ? { deposited: dep ? { date: dep.date.toISOString().slice(0, 10), bankAccountName: bankName(dep.bankAccountId) } : null } : {}),
         };
@@ -161,7 +163,7 @@ export async function startFresh(userId: string, date: Date, balances: { walletI
 /** Record money into or out of a wallet. Moving to another wallet records both sides. */
 export async function addMovement(userId: string, walletId: string, m: {
   date: Date; amount: number; type: typeof MOVEMENT_TYPES[number]; bankAccountId?: string | null; toWalletId?: string | null; description?: string | null;
-  source?: string | null; sourceRef?: string | null; category?: string | null; propertyId?: string | null;
+  source?: string | null; sourceRef?: string | null; category?: string | null; propertyId?: string | null; note?: string | null;
 }) {
   const w = await db.wallet.findFirst({ where: { id: walletId, userId } });
   if (!w) throw Object.assign(new Error('Wallet not found'), { status: 404 });
@@ -175,14 +177,14 @@ export async function addMovement(userId: string, walletId: string, m: {
     const to = m.toWalletId ? await db.wallet.findFirst({ where: { id: m.toWalletId, userId } }) : null;
     if (!to || to.id === w.id) throw Object.assign(new Error('Choose the wallet it went to'), { status: 400 });
     return db.$transaction(async tx => {
-      const a = await tx.walletMovement.create({ data: { walletId: w.id, date: m.date, amount, type: 'TO_WALLET', description: m.description ?? `To ${WALLET_LABEL[to.kind as WalletKind]}`, source: m.source ?? 'manual' } });
-      const b = await tx.walletMovement.create({ data: { walletId: to.id, date: m.date, amount: -amount, type: 'FROM_WALLET', pairId: a.id, description: m.description ?? `From ${WALLET_LABEL[w.kind as WalletKind]}`, source: m.source ?? 'manual' } });
+      const a = await tx.walletMovement.create({ data: { walletId: w.id, date: m.date, amount, type: 'TO_WALLET', description: m.description ?? `To ${WALLET_LABEL[to.kind as WalletKind]}`, note: m.note?.trim() || null, source: m.source ?? 'manual' } });
+      const b = await tx.walletMovement.create({ data: { walletId: to.id, date: m.date, amount: -amount, type: 'FROM_WALLET', pairId: a.id, description: m.description ?? `From ${WALLET_LABEL[w.kind as WalletKind]}`, note: m.note?.trim() || null, source: m.source ?? 'manual' } });
       return tx.walletMovement.update({ where: { id: a.id }, data: { pairId: b.id } });
     });
   }
   const created = await db.walletMovement.create({
     data: {
-      walletId: w.id, date: m.date, amount, type: m.type, bankAccountId: m.bankAccountId ?? null, description: m.description ?? null, source: m.source ?? 'manual', sourceRef: m.sourceRef ?? null,
+      walletId: w.id, date: m.date, amount, type: m.type, bankAccountId: m.bankAccountId ?? null, description: m.description ?? null, note: m.note?.trim() || null, source: m.source ?? 'manual', sourceRef: m.sourceRef ?? null,
       ...(m.type === 'OTHER_IN' || m.type === 'SPENT' ? { category: m.category ?? null, propertyId: m.type === 'SPENT' ? m.propertyId ?? null : null } : {}),
     },
   });
@@ -221,24 +223,55 @@ async function syncLinked(userId: string, id: string) {
 }
 
 /** An entry corrected: what it was for, the property, the wording, the date or amount (its direction stays). */
-export async function updateMovement(userId: string, id: string, patch: { category?: string | null; propertyId?: string | null; description?: string | null; date?: Date; amount?: number }) {
+export async function updateMovement(userId: string, id: string, patch: { category?: string | null; propertyId?: string | null; description?: string | null; note?: string | null; date?: Date; amount?: number; bankAccountId?: string | null }) {
   const m = await db.walletMovement.findFirst({ where: { id, wallet: { userId } } });
   if (!m) throw Object.assign(new Error('Not found'), { status: 404 });
   if (patch.category !== undefined && !fits(m.type, patch.category)) throw Object.assign(new Error('That category is not for this kind of entry'), { status: 400 });
   if (patch.propertyId && !(await db.property.findFirst({ where: { id: patch.propertyId, userId }, select: { id: true } }))) throw Object.assign(new Error('Property not found'), { status: 404 });
+  if (patch.bankAccountId && !(await db.bankAccount.findFirst({ where: { id: patch.bankAccountId, userId }, select: { id: true } }))) throw Object.assign(new Error('Bank account not found'), { status: 404 });
+  // Out-going kinds stay out and money in stays in, whatever sign was typed; a correction keeps the sign typed.
   const sign = Number(m.amount) < 0 ? -1 : 1;
-  await db.walletMovement.update({
-    where: { id: m.id },
-    data: {
-      ...(patch.category !== undefined ? { category: patch.category } : {}),
-      ...(patch.propertyId !== undefined && m.type === 'SPENT' ? { propertyId: patch.propertyId } : {}),
-      ...(patch.description !== undefined ? { description: patch.description } : {}),
-      ...(patch.date ? { date: patch.date } : {}),
-      // A paired move between wallets keeps both sides equal: its amount is not edited here.
-      ...(patch.amount != null && !m.pairId && m.type !== 'ADJUSTMENT' ? { amount: sign * Math.abs(patch.amount) } : {}),
-    },
+  const amount = patch.amount == null ? undefined : m.type === 'ADJUSTMENT' ? patch.amount : sign * Math.abs(patch.amount);
+  if (amount !== undefined && Math.abs(amount - Number(m.amount)) > 0.004) {
+    // A check's deposit is the check's own amount, held on the bank's pending deposit slip with it.
+    if (m.source === 'check-deposit') throw Object.assign(new Error("This is a check's deposit: its amount is the check's. Undo the deposit to change it."), { status: 400 });
+    if (m.type === 'OTHER_IN' && (await db.walletMovement.findFirst({ where: { walletId: m.walletId, source: 'check-deposit', sourceRef: m.id }, select: { id: true } }))) {
+      throw Object.assign(new Error('This check is deposited already: undo its deposit, change the amount, then deposit it again.'), { status: 400 });
+    }
+  }
+  const bankable = (m.type === 'TO_BANK' || m.type === 'FROM_BANK') && m.source !== 'check-deposit';
+  await db.$transaction(async tx => {
+    await tx.walletMovement.update({
+      where: { id: m.id },
+      data: {
+        ...(patch.category !== undefined ? { category: patch.category } : {}),
+        ...(patch.propertyId !== undefined && m.type === 'SPENT' ? { propertyId: patch.propertyId } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.note !== undefined ? { note: patch.note?.trim() || null } : {}),
+        ...(patch.date ? { date: patch.date } : {}),
+        ...(patch.bankAccountId !== undefined && bankable ? { bankAccountId: patch.bankAccountId } : {}),
+        ...(amount !== undefined ? { amount } : {}),
+      },
+    });
+    // A move between wallets is two entries, one out and one in: both take the new amount and date.
+    if (m.pairId && (amount !== undefined || patch.date)) {
+      await tx.walletMovement.updateMany({
+        where: { id: m.pairId, wallet: { userId } },
+        data: { ...(amount !== undefined ? { amount: -amount } : {}), ...(patch.date ? { date: patch.date } : {}) },
+      });
+    }
   });
   await syncLinked(userId, m.id);
+}
+
+/** A note on rent received this way: the payment's own notes, its check number kept when the new words leave it out. */
+export async function noteRentPayment(userId: string, rentPaymentId: string, note: string | null) {
+  const r = await db.rentPayment.findFirst({ where: { id: rentPaymentId, lease: { unit: { property: { userId } } } }, select: { id: true, notes: true } });
+  if (!r) throw Object.assign(new Error('Not found'), { status: 404 });
+  const text = note?.trim() || '';
+  const num = checkNumber(r.notes);
+  const notes = num && checkNumber(text) !== num ? `#${num}${text ? ` — ${text}` : ''}` : text;
+  await db.rentPayment.update({ where: { id: r.id }, data: { notes: notes.slice(0, 500) || null } });
 }
 
 export async function deleteMovement(userId: string, id: string) {

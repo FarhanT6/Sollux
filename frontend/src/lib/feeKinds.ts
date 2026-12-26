@@ -80,7 +80,7 @@ export const feeKindPhrase = (kind: FeeKind) => FEE_KIND_LABELS[kind].toLowerCas
 
 /**
  * What a payment's `toFees` paid, named by kind from the bill's fee lines
- * (its own and those logged with payments): "$5.00 late fee · $61.60
+ * (its own and those logged with payments): "$5.00 late fee · $45.10
  * contaminated materials" when the lines account for it, the one kind when
  * there is one, else plain "fees".
  */

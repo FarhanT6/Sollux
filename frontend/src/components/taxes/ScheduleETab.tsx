@@ -3,6 +3,7 @@ import { shareFile } from '../../lib/native';
 import { getScheduleE, downloadScheduleECsv, type ScheduleE } from '../../api/client';
 import { fmtMoney } from '../../lib/money';
 import { describeApiError } from '../../lib/apiError';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 /**
  * The year-end tax package: Schedule E, Part I, per property — rents
@@ -18,6 +19,7 @@ export default function ScheduleETab() {
   const [focus, setFocus] = useState<string>('all');
 
   useEffect(() => { setData(null); setErr(null); getScheduleE(year).then(setData).catch(e => setErr(describeApiError(e, 'Could not build the worksheet.'))); }, [year]);
+  useDataRefresh(() => { getScheduleE(year).then(setData).catch(() => {}); });
 
   async function csv() {
     const blob = await downloadScheduleECsv(year);

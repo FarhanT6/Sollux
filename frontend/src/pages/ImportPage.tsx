@@ -12,7 +12,8 @@ import { PageHeader } from '../components/ui';
 import BulkTaxUpload from '../components/taxes/BulkTaxUpload';
 import PaymentDetailsImport from '../components/loans/PaymentDetailsImport';
 import ManagerStatementsPage from './ManagerStatementsPage';
-import api, { getHousehold, getDriveStatus, getDriveConnectUrl, getDriveAccessToken, startDriveImport, getDriveImportJob, getProperties, getGmailStatus, getGmailConnectUrl, getInboxActivity, syncInbox, markInboxReviewed, getDuplicateStatements, mergeDuplicateStatements, getGmailCoverage, type GmailCoverage, type DuplicateStatementPair, type GmailMailbox, type InboxActivity } from '../api/client';
+import api, { actOnTodo, getHousehold, getDriveStatus, getDriveConnectUrl, getDriveAccessToken, startDriveImport, getDriveImportJob, getProperties, getGmailStatus, getGmailConnectUrl, getInboxActivity, syncInbox, markInboxReviewed, getDuplicateStatements, mergeDuplicateStatements, getGmailCoverage, type GmailCoverage, type DuplicateStatementPair, type GmailMailbox, type InboxActivity } from '../api/client';
+import { takeHandoff, type HandoffFor } from '../lib/fileHandoff';
 import type { Property, UtilityCategory } from '../types';
 import { CATEGORY_LABELS } from '../types';
 
@@ -1446,9 +1447,11 @@ function BillCard({
   const [acctForm, setAcctForm] = useState<NewAccountPayload>({
     providerName:  ex.providerName  || '',
     providerSlug:  toSlug(ex.providerName || ''),
-    // A premium finance agreement is a loan; a policy document is insurance.
-    // Neither reads as a utility type, and "other" made the owner pick.
-    category:      (ex as any).premiumFinance ? 'LOAN' : (ex as any).insurance ? 'INSURANCE' : (UTILITY_TYPE_TO_CATEGORY[ex.utilityType] || 'OTHER'),
+    // A premium finance agreement and a policy document are both insurance: the
+    // finance company's installments pay the policy (filed as a LOAN, they were
+    // counted as debt service and the account had no policy). Neither reads as
+    // a utility type, and "other" made the owner pick.
+    category:      (ex as any).premiumFinance || (ex as any).insurance ? 'INSURANCE' : (UTILITY_TYPE_TO_CATEGORY[ex.utilityType] || 'OTHER'),
     accountNumber: ex.accountNumber || '',
   });
 
@@ -1606,13 +1609,13 @@ function BillCard({
               const sched: { date: string; amount: number }[] = (bill.extracted as any).insurance?.paymentSchedule ?? [];
               return (
                 <p className="text-xs mt-1 text-sky-300">
-                  Premium finance agreement, not a bill{pf.loanNumber ? ` · loan ${pf.loanNumber}` : ''}
+                  Premium finance agreement — how the policy's premium is paid, not a bill{pf.loanNumber ? ` · agreement ${pf.loanNumber}` : ''}
                   {pf.totalPremiums != null ? ` · ${fmt$(pf.totalPremiums)} premiums` : ''}{pf.downPayment != null ? `, ${fmt$(pf.downPayment)} down` : ''}
                   {pf.amountFinanced != null ? ` · ${fmt$(pf.amountFinanced)} financed` : ''}{pf.apr != null ? ` at ${pf.apr}% APR` : ''}
                   {sched.length ? ` · ${sched.length} × ${fmt$(sched[0]!.amount)} from ${format(new Date(sched[0]!.date + 'T12:00:00'), 'MMM d, yyyy')}` : ''}
                   {((bill.extracted as any).ledgerPayments?.length ?? 0) > 0 ? ` · ${(bill.extracted as any).ledgerPayments.length} payment${(bill.extracted as any).ledgerPayments.length === 1 ? '' : 's'} on record` : ''}
                   {(pf.fees?.length ?? 0) > 0 ? ` · ${pf.fees.length} fee line${pf.fees.length === 1 ? '' : 's'}` : ''}
-                  . Sets up the account's loan and files each payment as a bill to come, paid where the ledger says so; the lender's monthly statement replaces it when imported.
+                  . Kept on the account as its premium financing (counted as insurance, not a loan) and files each payment as a bill to come, paid where the ledger says so; the finance company's monthly statement replaces it when imported.
                 </p>
               );
             })()}
@@ -1621,12 +1624,16 @@ function BillCard({
               const sched: { date: string; amount: number }[] = ins.paymentSchedule ?? [];
               const span = ins.coverageStart && ins.coverageEnd
                 ? `${format(new Date(ins.coverageStart + 'T12:00:00'), 'MMM d, yyyy')} – ${format(new Date(ins.coverageEnd + 'T12:00:00'), 'MMM d, yyyy')}` : null;
+              const lines: { label: string; amount: number }[] = ins.premiumLines ?? [];
+              const total = ins.agencyFee != null && ins.termPremium != null ? ins.termPremium + ins.agencyFee : ins.totalCost ?? ins.termPremium;
               return (
                 <p className="text-xs mt-1 text-sky-300">
                   Policy document, not a bill{ins.insuranceType ? ` · ${String(ins.insuranceType).toLowerCase()} insurance` : ''}{ins.policyNumber ? ` · policy ${ins.policyNumber}` : ''}
-                  {span ? ` · term ${span}` : ''}{ins.termPremium != null ? ` · ${fmt$(ins.termPremium)} premium` : ''}
+                  {span ? ` · term ${span}` : ''}{total != null ? ` · ${fmt$(total)} for the term` : ''}
+                  {lines.length > 1 ? ` (${lines.map(l => `${l.label} ${fmt$(l.amount)}`).join(', ')})` : ''}
+                  {(ins.coverageLimits?.length ?? 0) > 0 ? ` · ${ins.coverageLimits.length} limit${ins.coverageLimits.length === 1 ? '' : 's'}` : ''}
                   {sched.length ? ` · ${sched.length} scheduled payment${sched.length === 1 ? '' : 's'} (${fmt$(sched[0]!.amount)} on ${format(new Date(sched[0]!.date + 'T12:00:00'), 'MMM d')}${sched.length > 1 ? ` … ${format(new Date(sched[sched.length - 1]!.date + 'T12:00:00'), 'MMM d, yyyy')}` : ''})` : ''}
-                  {ins.autoPay ? ' · auto-pay' : ''}. Updates the policy and files each installment as a bill to come; the carrier's real bill replaces it when imported.
+                  {ins.autoPay ? ' · auto-pay' : ''}. Updates the policy — its term, premium part by part, limits — keeps the document with it on the property's Documents tab, and {sched.length ? 'files each installment as a bill to come' : "files the term's premium as one bill for the term"}; the carrier's real bill replaces it when imported.
                 </p>
               );
             })()}
@@ -2141,6 +2148,11 @@ export default function ImportPage() {
 
   // Files that are not bills, sorted to the importer that reads them.
   const [others, setOthers] = useState<{ file: File; kind: 'tax' | 'manager' | 'loan-sheet' }[]>([]);
+  // A document handed over from a to-do (Done with a document → Read it): read as if dropped here; once it is filed,
+  // the to-do is marked done. The bill goes on the to-do's account when the reader cannot tell which it is.
+  const [forTodo, setForTodo] = useState<HandoffFor | null>(null);
+  const [todoClosed, setTodoClosed] = useState(false);
+  const handoffStarted = useRef(false);
   const [opened, setOpened] = useState<{ kind: 'tax' | 'manager' | 'loan-sheet'; files: File[] } | null>(null);
   const [taxProps, setTaxProps] = useState<Property[]>([]);
   const handleFiles = async (files: File[]) => {
@@ -2538,6 +2550,30 @@ export default function ImportPage() {
     setStage('done');
   };
 
+  // The document handed over from a to-do, read once (a remount in development keeps the ref).
+  useEffect(() => {
+    if (handoffStarted.current) return;
+    const h = takeHandoff();
+    if (!h) return;
+    handoffStarted.current = true;
+    setForTodo(h.for);
+    void handleFiles(h.files);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // A bill the reader could not place goes on the to-do's account.
+  useEffect(() => {
+    const acct = forTodo?.accountId;
+    if (!acct) return;
+    setBills(prev => prev.some(b => !b.match.utilityAccountId && !b.newAccount && !b.ownerChose)
+      ? prev.map(b => (!b.match.utilityAccountId && !b.newAccount && !b.ownerChose ? { ...b, match: { ...b.match, utilityAccountId: acct }, ownerChose: true } : b))
+      : prev);
+  }, [bills.length, forTodo]);
+  // Filed: the to-do it was for is done.
+  useEffect(() => {
+    if (!forTodo?.todoId || todoClosed || !result || result.imported < 1) return;
+    setTodoClosed(true);
+    void actOnTodo(forTodo.todoId, 'done', `Done — the document was read and filed (${result.imported} filed)`).catch(() => setTodoClosed(false));
+  }, [result, forTodo, todoClosed]);
+
   const reset = () => {
     setStage('drop');
     setBills([]);
@@ -2562,6 +2598,19 @@ export default function ImportPage() {
       {phone && <div className="px-4 pt-3"><AddSwitch value="files" /></div>}
 
       <div className="px-6 py-5 max-w-5xl">
+        {forTodo?.todoId && (
+          <div className="card p-3 mb-4 text-sm flex flex-wrap items-center gap-x-3 gap-y-1" style={{ borderColor: 'rgba(245,166,35,0.35)' }}>
+            {todoClosed ? (
+              <span className="text-emerald-400">Filed — the to-do “{forTodo.todoTitle}” is marked done.</span>
+            ) : (
+              <span className="text-gray-300">Reading the document for the to-do “{forTodo.todoTitle}”. Check what it found and confirm: once it is filed, the to-do is marked done.</span>
+            )}
+            {!todoClosed && (others.length > 0 || stage === 'drop') && (
+              <button onClick={() => { void actOnTodo(forTodo.todoId!, 'done', 'Done — the document is kept with it').then(() => setTodoClosed(true)); }} className="text-xs text-amber-400 hover:text-amber-300">Mark the to-do done</button>
+            )}
+            <Link to={`/todos?focus=${forTodo.todoId}`} className="text-xs text-gray-400 hover:text-amber-400">Back to the to-do →</Link>
+          </div>
+        )}
         {/* Files sorted away from the bill reader, each to its own importer. */}
         {others.length > 0 && (
           <div className="card p-4 mb-5">

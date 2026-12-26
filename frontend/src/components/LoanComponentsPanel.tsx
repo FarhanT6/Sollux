@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { Loan, LoanComponent } from '../types';
 import { addLoanComponent, updateLoanComponent, deleteLoanComponent, LoanComponentInput } from '../api/client';
 import { fmtDate } from '../lib/date';
+import Overlay from './ui/Overlay';
 
 /**
  * The individual loans a servicer bills together under one account.
@@ -160,7 +161,7 @@ function ComponentModal({ loanId, existing, onClose, onSaved }: {
   const labelCls = 'text-xs text-gray-400 block mb-1';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 overflow-y-auto py-8">
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 overflow-y-auto py-8">
       <div className="rounded-2xl p-6 w-full max-w-md space-y-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.1)' }}>
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold text-white">{existing ? 'Edit loan' : 'Add a loan to this account'}</h3>
@@ -229,6 +230,6 @@ function ComponentModal({ loanId, existing, onClose, onSaved }: {
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }

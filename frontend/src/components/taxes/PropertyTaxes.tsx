@@ -7,7 +7,7 @@ import type { Property, TaxAssessment, TaxDefault, TaxStatus, SpecialAssessment 
 import ParcelPanel from './ParcelPanel';
 import BulkTaxUpload from './BulkTaxUpload';
 import TaxPaymentDialog from './TaxPaymentDialog';
-import { partKey } from '../../lib/taxPayments';
+import { partKey, defaultedYear } from '../../lib/taxPayments';
 import { EmptyState } from '../ui';
 import TaxYearBreakdown from './TaxYearBreakdown';
 import { fmtDate, todayISO } from '../../lib/date';
@@ -193,7 +193,7 @@ export default function PropertyTaxes({ propertyId }: { propertyId?: string } = 
       if (form.id) await updateTaxAssessment(form.id, body as any); else await saveTaxAssessment(body);
       // Earlier unpaid years the bill named go on file, unless already there.
       for (const y of form.priorYears ?? []) {
-        if (defaults.some(d => d.propertyId === form.propertyId && d.taxYear === y.taxYear)) continue;
+        if (defaultedYear({ propertyId: form.propertyId, taxYear: y.taxYear }, defaults)) continue;
         await saveTaxDefault({ propertyId: form.propertyId, taxYear: y.taxYear, defaultNumber: y.defaultNumber, amountToRedeem: y.amount, certificateHolder: y.certificateHolder }).catch(() => null);
       }
       setForm(null); setPages([]); await load();

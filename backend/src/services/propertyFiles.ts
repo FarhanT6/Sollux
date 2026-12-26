@@ -1,6 +1,8 @@
 import { db } from '../config/db';
 import { getSignedDocumentUrl } from './s3Service';
 import { repairStoredFile } from './repairUploads';
+import { billMonthsFor } from './billMonths';
+import { billMonthName } from '../lib/billMonths';
 import {
   accountCategory, billMonth, dayName, dayOf, documentCategory, fileRef, isLink, monthName, parseRef, sortFiles,
   type FileCategory, type PropertyFile,
@@ -51,14 +53,15 @@ export async function listPropertyFiles(userId: string, propertyId: string): Pro
     db.document.findMany({
       where: { userId, OR: [{ propertyId }, ...(leaseIds.length ? [{ linkedType: 'Lease', linkedId: { in: leaseIds } }] : []),
         ...(matters.length ? [{ linkedType: 'LegalMatter', linkedId: { in: matters.map(m => m.id) } }] : [])] },
-      select: { id: true, title: true, category: true, createdAt: true, pageCount: true, linkedType: true, linkedId: true, notes: true },
+      select: { id: true, title: true, category: true, createdAt: true, pageCount: true, linkedType: true, linkedId: true, notes: true, s3Key: true },
     }),
     db.taxAssessment.findMany({ where: { propertyId, documentS3Key: { not: null } },
       select: { id: true, taxYear: true, annualTaxAmount: true, installment1Due: true, lookedUpAt: true, sourceNote: true } }),
     db.taxDocument.findMany({ where: { userId, propertyId }, select: { id: true, taxYear: true, formType: true, issuerName: true, documents: true, createdAt: true } }),
     accountIds.length ? db.statement.findMany({
       where: { utilityAccountId: { in: accountIds }, pdfS3Key: { not: null } },
-      select: { id: true, utilityAccountId: true, statementDate: true, dueDate: true, billingPeriodEnd: true, amountDue: true },
+      select: { id: true, utilityAccountId: true, statementDate: true, dueDate: true, billingPeriodEnd: true, amountDue: true, pdfS3Key: true },
+      orderBy: { statementDate: 'asc' },
     }) : [],
     accountIds.length ? db.serviceNotice.findMany({
       where: { userId, utilityAccountId: { in: accountIds }, pdfS3Key: { not: null } },
@@ -77,14 +80,21 @@ export async function listPropertyFiles(userId: string, propertyId: string): Pro
       select: { id: true, statementDate: true, lineItems: true, profile: { select: { name: true, propertyId: true } } } }),
   ]);
 
+  // One file once: a policy's document uploaded here stands for the policy, and the installments a policy
+  // document filed (each carrying its PDF) are that one document.
+  const keys = new Set<string>(documents.map(d => d.s3Key));
+  const policyByDoc = new Map(policies.filter(p => p.documentUrl && keys.has(p.documentUrl)).map(p => [p.documentUrl!, p]));
+  for (const p of policies) if (p.documentUrl) keys.add(p.documentUrl);
   for (const d of documents) {
     const lease = d.linkedType === 'Lease' && d.linkedId ? leaseName.get(d.linkedId) : null;
+    const policy = policyByDoc.get(d.s3Key);
     const matter = d.linkedType === 'LegalMatter' ? matters.find(m => m.id === d.linkedId)?.title : null;
     out.push({
       ref: fileRef('document', d.id), kind: 'document', category: documentCategory(d.category), title: d.title,
-      detail: join(lease && `Lease: ${lease}`, matter && `Legal: ${matter}`, d.linkedType === 'TimelineEntry' && 'On the timeline', d.pageCount > 1 && `${d.pageCount} pages`, d.notes),
-      date: dayOf(d.createdAt), group: null, tab: d.linkedType === 'Lease' ? 'Tenants' : d.linkedType === 'LegalMatter' ? 'Legal' : d.linkedType === 'TimelineEntry' ? 'Timeline' : null,
-      uploaded: !d.linkedType,
+      detail: join(lease && `Lease: ${lease}`, matter && `Legal: ${matter}`, d.linkedType === 'TimelineEntry' && 'On the timeline', d.linkedType === 'PropertyTask' && 'Kept with a to-do', policy && `${policy.carrier} policy${policy.policyNumber ? ` ${policy.policyNumber}` : ''}`, d.pageCount > 1 && `${d.pageCount} pages`, d.notes),
+      date: dayOf(d.createdAt), group: null, tab: d.linkedType === 'Lease' ? 'Tenants' : d.linkedType === 'LegalMatter' ? 'Legal' : d.linkedType === 'TimelineEntry' ? 'Timeline' : d.linkedType === 'PropertyTask' ? 'To do' : d.linkedType === 'InsurancePolicy' ? 'Bills' : null,
+      uploaded: !d.linkedType || d.linkedType === 'InsurancePolicy',
+      readable: !d.linkedType && !/(^|\n)Read:/.test(d.notes ?? ''),
     });
   }
   for (const t of taxes) {
@@ -103,11 +113,15 @@ export async function listPropertyFiles(userId: string, propertyId: string): Pro
       });
     });
   }
+  // Each bill's month: the month billed, two in one month told apart (services/billMonths.ts).
+  const { of: monthOf } = await billMonthsFor([...new Set(statements.map(s => s.utilityAccountId))]);
   for (const s of statements) {
+    if (s.pdfS3Key && keys.has(s.pdfS3Key)) continue;
+    if (s.pdfS3Key) keys.add(s.pdfS3Key);
     const name = accountName.get(s.utilityAccountId) ?? 'Bill';
     out.push({
       ref: fileRef('statement', s.id), kind: 'statement', category: accountCat.get(s.utilityAccountId) ?? 'UTILITY',
-      title: `${company.get(s.utilityAccountId) ?? 'Bill'} bill · ${billMonth(s)}`, detail: join(money(s.amountDue), s.dueDate && `due ${dayName(s.dueDate)}`),
+      title: `${company.get(s.utilityAccountId) ?? 'Bill'} bill · ${monthOf.get(s.id)?.month ? billMonthName(monthOf.get(s.id)!.month, monthOf.get(s.id)!.nth) : billMonth(s)}`, detail: join(money(s.amountDue), s.dueDate && `due ${dayName(s.dueDate)}`),
       date: dayOf(s.statementDate), group: name, tab: 'Bills', uploaded: false,
     });
   }
@@ -156,6 +170,7 @@ export async function listPropertyFiles(userId: string, propertyId: string): Pro
     });
   }
   for (const p of policies) {
+    if (policyByDoc.has(p.documentUrl!)) continue;
     out.push({
       ref: fileRef('policy', p.id), kind: 'policy', category: 'INSURANCE', title: `${p.carrier} policy${p.policyNumber ? ` ${p.policyNumber}` : ''}`,
       detail: p.effectiveDate ? `from ${dayName(p.effectiveDate)}` : null, date: dayOf(p.effectiveDate), group: null, tab: 'Insurance', uploaded: false,

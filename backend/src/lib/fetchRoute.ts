@@ -94,3 +94,16 @@ export function agentSaid(r: RunSaid, a: { id: string; last4?: string | null }):
   if (r.resultsById) return r.resultsById[a.id];
   return a.last4 ? r.accountResults?.[a.last4] : undefined;
 }
+
+/**
+ * A bill on file whose PDF a fetch should still bring: a portal's page saved in place of a PDF still to come
+ * (services/pageSaved.ts), or a bill from the last four months known only from its email (no PDF, `emailNotice`) —
+ * the portal has its statement. Older email-only bills, and months the old connectors saved as figures only, count
+ * as on file: Republic Services' agent was once sent back a year for PDFs of bills Sollux had.
+ */
+export function pdfStillWanted(r: { statementDate: Date; pdfS3Key: string | null; rawDataJson: unknown }, now = Date.now()): boolean {
+  if (r.pdfS3Key && !(r.rawDataJson as Record<string, unknown> | null)?.pageSaved) return false;
+  const raw = (r.rawDataJson ?? {}) as Record<string, unknown>;
+  if (raw.pageSaved) return raw.pdfToCome === true;
+  return !!raw.emailNotice && !r.pdfS3Key && now - r.statementDate.getTime() < 120 * 86_400_000;
+}

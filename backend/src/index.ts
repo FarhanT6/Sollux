@@ -34,6 +34,7 @@ import householdRouter from './routes/household';
 import connectorRouter from './routes/connector';
 import { attachConnector, verifySession, takeFiles, closeTunnelsForRestart, lastDrop, lastDropAgent } from './services/connector';
 import { noteApiStart } from './services/connectorLog';
+import { noteApiUrl } from './services/apiAwake';
 import portalRouter from './routes/portal';
 import rentCollectionRouter from './routes/rentCollection';
 import maintenanceRouter from './routes/maintenance';
@@ -65,6 +66,9 @@ import providersRouter from './routes/providers';
 import financeOverviewRouter from './routes/financeOverview';
 import improvementsRouter from './routes/improvements';
 import legalRouter from './routes/legal';
+import evictionsRouter from './routes/evictions';
+import moneyFlowRouter from './routes/moneyFlow';
+import refinancesRouter from './routes/refinances';
 import pnlRouter from './routes/pnl';
 import cashflowRouter from './routes/cashflow';
 import bankAccountsRouter from './routes/bankAccounts';
@@ -306,6 +310,9 @@ app.use('/api/todos', todosRouter);
 app.use('/api/timeline', timelineRouter);
 app.use('/api/improvements', improvementsRouter);
 app.use('/api/legal', legalRouter);
+app.use('/api/evictions', evictionsRouter);
+app.use('/api/money-flow', moneyFlowRouter);
+app.use('/api/refinances', refinancesRouter);
 app.use('/api/pnl', pnlRouter);
 app.use('/api/cashflow', cashflowRouter);
 app.use('/api/bank-accounts', bankAccountsRouter);
@@ -332,6 +339,8 @@ const server = app.listen(PORT, () => {
   console.log(`🌅 Sollux API running on http://localhost:${PORT}`);
   // On record, so a computer's dropped connection that came with a restart (a crash, out of memory) is told apart.
   if (process.env.NODE_ENV !== 'test') void noteApiStart();
+  // Its public address, for the worker that keeps it awake (services/apiAwake.ts).
+  if (process.env.NODE_ENV !== 'test') void noteApiUrl();
   // Once: lease files stored with a data-URL label decoded into them are restored (services/repairUploads.ts).
   if (process.env.NODE_ENV !== 'test') setTimeout(() => { void repairLeaseUploadsOnce().catch(err => console.warn('[RepairUploads]', err instanceof Error ? err.message : err)); }, 60_000).unref();
 });

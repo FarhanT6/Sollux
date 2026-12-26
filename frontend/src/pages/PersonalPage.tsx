@@ -14,6 +14,7 @@ import { fmtMoney } from '../lib/money';
 import { fmtDate } from '../lib/date';
 import { simulatePayoff, type Strategy } from '../lib/payoff';
 import { usePhone, Screen, Section, Row, Segmented } from '../ios';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Personal finance, apart from the rental portfolio: credit cards, personal
@@ -50,6 +51,7 @@ function UtilBar({ pct }: { pct: number | null }) {
 function CardsTab({ cards, summary, sources, reload, whose, newFor, member }: { cards: CreditCardT[]; summary: CardsSummary; sources: { id: string; name: string; last4?: string | null }[]; reload: () => Promise<void>; whose?: (memberId?: string | null) => string | null; newFor?: string | null; member?: string }) {
   const [health, setHealth] = useState<CreditHealthT | null>(null);
   useEffect(() => { void getCreditHealth(member).then(setHealth).catch(() => {}); }, [member, cards]);
+  useDataRefresh(() => { void getCreditHealth(member).then(setHealth).catch(() => {}); });
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   const [budget, setBudget] = useState('');
@@ -195,6 +197,7 @@ function LoansTab({ member, whose }: { member?: string; whose?: (memberId?: stri
   const phone = usePhone();
   const [loans, setLoans] = useState<Loan[] | null>(null);
   useEffect(() => { void getLoans({ isPersonal: true, member }).then(l => setLoans(l as any)); }, [member]);
+  useDataRefresh(() => { void getLoans({ isPersonal: true, member }).then(l => setLoans(l as any)).catch(() => {}); });
   if (loans == null) return <p className="text-sm text-gray-500">Loading…</p>;
   if (!loans.length) return <EmptyState title="No personal loans" body="Auto loans, student loans and personal loans marked Personal on the Loans tab appear here." />;
   const total = loans.reduce((t, l: any) => t + Number(l.currentBalance ?? 0), 0);
@@ -387,6 +390,7 @@ export default function PersonalPage() {
   const label = (memberId: string | null) => whoLabel(hh, memberId);
   const ownerLabel = label(null);
   useEffect(() => { void loadPeople(); }, []);
+  useDataRefresh(() => { void loadPeople(); });
   const rawPerson = params.get('person') ?? 'all';
   const person = people.length && (rawPerson === 'me' || people.some(p => p.id === rawPerson)) ? rawPerson : 'all';
   const member = person === 'all' ? undefined : person;
@@ -396,6 +400,7 @@ export default function PersonalPage() {
   const [data, setData] = useState<Awaited<ReturnType<typeof getCreditCards>> | null>(null);
   const reload = async () => setData(await getCreditCards(member));
   useEffect(() => { setData(null); void reload(); }, [member]);
+  useDataRefresh(() => { void reload().catch(() => {}); });
   const go = (t: TabKey) => setParams(p => { p.set('tab', t); return p; }, { replace: true });
   const pick = (p: string) => setParams(cur => { if (p === 'all') cur.delete('person'); else cur.set('person', p); return cur; }, { replace: true });
   const bar = (

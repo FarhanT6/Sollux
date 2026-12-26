@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
 import { lookupPropertyRecord, lookupValueEstimate } from '../services/rentcastService';
+import { billMonthsFor, withBillMonth } from '../services/billMonths';
 
 // What an account card reads of a statement.
 const CARD_STATEMENT = { id: true, amountDue: true, dueDate: true, amountPaid: true, rawDataJson: true, statementDate: true, penaltyDate: true, pastDueCarried: true, penaltiesFees: true, paymentPlanAmount: true, balance: true, paidOverride: true, trueUpDeferred: true, trueUpBalance: true, trueUpDate: true, isScheduled: true } as const;
@@ -130,7 +131,12 @@ router.get('/', async (req, res, next) => {
     // Each account's next scheduled installment, so a card shows what is coming up.
     const next = await withNextInstallment(properties.flatMap(p => p.utilityAccounts), CARD_STATEMENT);
     const byId = new Map(next.map(a => [a.id, a]));
-    res.json(properties.map(p => ({ ...p, utilityAccounts: p.utilityAccounts.map(a => byId.get(a.id) ?? a) })));
+    // Each bill's month (the month billed, two in one month told apart), worked out over each account's whole history.
+    const { of: monthOf } = await billMonthsFor(properties.flatMap(p => p.utilityAccounts.map(a => a.id)));
+    res.json(properties.map(p => ({ ...p, utilityAccounts: p.utilityAccounts.map(a => {
+      const acct = (byId.get(a.id) ?? a) as typeof a;
+      return { ...acct, statements: (acct.statements ?? []).map(st => withBillMonth(st, monthOf)) };
+    }) })));
   } catch (err) {
     next(err);
   }

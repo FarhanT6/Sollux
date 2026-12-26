@@ -623,6 +623,34 @@ export interface Loan {
   components?: LoanComponent[];
   interestPaidToDate?: number;
   totalInterestLifetime?: number | null;
+  /** Paid off (a refinance, paid in full, sold): the day, what it took, why (REFINANCED | PAID_OFF | SOLD). */
+  paidOffAt?: string | null;
+  payoffAmount?: number | null;
+  endReason?: string | null;
+  /** The other properties it is secured by (cross-collateral), released ones with their day. */
+  collateral?: LoanCollateral[];
+  /** The refinance that paid it off and the one that made it (GET /loans/:id). */
+  refinances?: LoanRefinanceView[];
+}
+
+export interface LoanCollateral {
+  id: string;
+  propertyId: string;
+  property: Pick<Property, 'id' | 'address' | 'nickname'>;
+  releasedAt: string | null;
+  releaseNote: string | null;
+}
+
+export interface LoanRefinanceView {
+  id: string;
+  date: string;
+  role: 'made' | 'paid-off';
+  newLoan: { id: string; lender: string; amount: number; created: boolean };
+  paidOff: { loanId: string; lender: string; payoff: number }[];
+  uses: { kind: string; label: string | null; amount: number; property: string | null; recorded: boolean }[];
+  kept: string[];
+  released: string[];
+  notes: string | null;
 }
 
 export interface LoanComponent {
@@ -742,6 +770,8 @@ export interface TaxDefault {
   payPlan?: { started?: string | null; installment?: number | null; nextDue?: string | null; remaining?: number | null; balance?: number | null } | null;
   certificateNumber?: string | null; certificateHolder?: string | null; certificateRate?: number | string | null; certificateIssued?: string | null;
   redeemedOn?: string | null; notes?: string | null; sourceUrl?: string | null; lookedUpAt?: string | null;
+  /** Later unpaid years this default's redemption also pays (California adds each to the parcel's default). */
+  coversYears?: string[] | null;
   property?: { id: string; address: string; nickname?: string | null; state?: string | null; county?: string | null; type?: string };
   computed?: {
     timeline: TaxTimeline | null;
@@ -1056,6 +1086,9 @@ export type BillingCadence =
 export interface Statement {
   id: string;
   utilityAccountId: string;
+  /** YYYY-MM it is named and placed under (backend lib/billMonths.ts), where the server sent it. */
+  billMonth?: string | null;
+  billNth?: number | null;
   statementDate: string;
   // A deposit taken at the start of a term rather than a period's charge —
   // on file, but excluded from monthly totals and averages.
@@ -1369,6 +1402,8 @@ export interface OtherIncome {
 
 export interface BudgetRentRow {
   leaseId: string;
+  /** The status of an eviction under way on the lease (a legal matter's status), or null. */
+  eviction?: string | null;
   tenant: string;
   tenantId: string | null;
   unit: string;

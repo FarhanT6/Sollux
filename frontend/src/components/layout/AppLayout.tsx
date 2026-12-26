@@ -11,6 +11,7 @@ import { useThemeChoice } from '../../lib/theme';
 import { useModules, type ModuleKey } from '../../lib/modules';
 import { watchForNewBuild, reloadIfStale } from '../../lib/appVersion';
 import { PageLoading, prefetchPages } from '../../lib/lazyPage';
+import PageErrorBoundary from '../ui/PageErrorBoundary';
 import { sectionOf } from './Section';
 import { useDataRefresh } from '../../lib/dataChanged';
 
@@ -95,6 +96,10 @@ export const NAV = [
   {
     group: 'Records', to: '/taxes', label: 'Taxes', phoneOnly: true, module: 'books' as ModuleKey,
     icon: (z: number) => <Ico size={z}><path d="M3 21h18"/><path d="M4 10h16"/><path d="M12 3l9 5H3l9-5z"/><path d="M6 10v8M10 10v8M14 10v8M18 10v8"/></Ico>,
+  },
+  {
+    group: 'Records', to: '/money-flow', label: 'Where it went', phoneOnly: true,
+    icon: (z: number) => <Ico size={z}><path d="M4 4v16h16"/><path d="M8 14l3-3 3 2 5-6"/><circle cx="19" cy="7" r="1.5"/></Ico>,
   },
   {
     group: 'Records', to: '/price-changes', label: 'Price changes', phoneOnly: true,
@@ -296,7 +301,7 @@ export default function AppLayout() {
               Demo account — invented data. <Link to="/settings?tab=account" className="underline">What’s staged in it</Link>
             </div>
           )}
-          <div className="app-page"><Suspense fallback={<PageLoading />}><Outlet /></Suspense></div>
+          <div className="app-page"><PageErrorBoundary key={location.pathname}><Suspense fallback={<PageLoading />}><Outlet /></Suspense></PageErrorBoundary></div>
           {/* Keep the last row clear of the tab bar on pages not yet on the iOS layer. */}
           {!ownHeader && <div className="md:hidden h-20" />}
         </main>

@@ -103,7 +103,7 @@ let summaryInFlight: { at: number; p: Promise<DashboardSummary> } | null = null;
 // ─── A bank deposit of several checks, read from the bank's deposit details page (routes/deposits.ts) ──
 export interface DepositDraftCheck {
   index: number; amount: number; payer: string | null; payTo: string | null; checkNumber: string | null; memo: string | null; checkDate: string | null;
-  leaseId: string | null; tenant: string | null; place: string | null; matchedBy: 'name' | 'amount' | null;
+  leaseId: string | null; tenant: string | null; place: string | null; matchedBy: 'name' | 'close' | 'amount' | null;
   month: string | null; rentDue: number; utilitiesOwed: number; rent: number; utilities: number; alreadyLogged: string | null; include: boolean;
 }
 export interface DepositDraft {
@@ -136,14 +136,46 @@ export const planInsurerRecords = (accountId: string, read: InsurerLedgerRead, i
   api.post<{ plan: InsurerLineUpPlan }>(`/utilities/${accountId}/insurer-records/plan`, { read, installmentFee }).then(r => r.data.plan);
 export const applyInsurerRecords = (accountId: string, read: InsurerLedgerRead, installmentFee: number) =>
   api.post<{ updated: number; added: number; removed: number; paymentsAdded: number; paymentsRemoved: number }>(`/utilities/${accountId}/insurer-records/apply`, { read, installmentFee }, { timeout: 120_000 }).then(r => r.data);
+/** The provider's account activity, read (backend lib/providerActivity.ts). */
+export interface ProviderActivityRead {
+  charges: { date: string; description: string; amount: number | null; balance: number }[];
+  payments: { date: string; amount: number; description?: string | null; reference?: string | null; credit?: boolean }[];
+}
+export interface ProviderActivityFinding {
+  kind: 'misapplied' | 'fee_after' | 'not_credited' | 'not_logged' | 'gap';
+  text: string;
+  amount: number;
+  payment?: { date: string; amount: number; confirmation: string | null; id?: string };
+  charge?: { date: string; description: string; balance: number };
+  wentTo?: { date: string; description: string; balance: number; amount: number | null };
+}
+/** The provider's account activity page read and set against the account (services/providerActivity.ts): a payment on
+ *  the wrong charge or not credited also alerts the owner and adds a to-do (`alerted`: how many were new). */
+export const checkProviderActivity = (accountId: string, body: { files: { fileData: string; filename: string }[]; text?: string; owedNow?: number | null }) =>
+  api.post<{ activity: ProviderActivityRead; findings: ProviderActivityFinding[]; providerOpen: number; message: string | null; alerted: number; bills: number; payments: number }>(
+    `/utilities/${accountId}/provider-activity`, body, { timeout: 180_000 }).then(r => r.data);
 export const recordDeposit = (body: { bankAccountId: string; postDate: string; total: number; checks: { leaseId: string; amount: number; month: string; rent: number; utilities: number; payer?: string | null; checkNumber?: string | null; memo?: string | null }[] }) =>
   api.post<{ key: string; rent: number; utilities: number; checks: number }>('/deposits/record', body, { timeout: 120_000 }).then(r => r.data);
 export const undoDeposit = (key: string) => api.post<{ removed: number }>('/deposits/undo', { key }).then(r => r.data);
+/** A check deposit the bank feed showed (its total only) and the tenants whose checks make it, if one set does. */
+export interface DepositPick { leaseId: string; tenant: string | null; place: string | null; amount: number; rent: number; utilities: number; month: string; kind: 'OWED' | 'OWED_WITH_UTILITIES' | 'SAME_AS_LAST' }
+export interface WaitingDeposit {
+  id: string; date: string; total: number; name: string; bankAccountId: string | null; account: string | null; note: string | null;
+  answer: { status: 'ONE' | 'SEVERAL' | 'NONE' | 'TOO_BIG'; among: 'check-payers' | 'all' | null; alsoFits: boolean; sure: boolean; picks: DepositPick[]; alreadyLogged: string[] };
+}
+export interface LoggedDeposit { id: string; date: string; total: number; account: string | null; note: string | null; key: string | null }
+export const getWaitingDeposits = () => api.get<{ waiting: WaitingDeposit[]; logged: LoggedDeposit[] }>('/deposits/waiting', { timeout: 120_000 }).then(r => r.data);
+export const scanWaitingDeposits = () => api.post<{ found: number; waiting: WaitingDeposit[]; logged: LoggedDeposit[] }>('/deposits/waiting/scan', {}, { timeout: 120_000 }).then(r => r.data);
+export const recordWaitingDeposit = (id: string, checks: { leaseId: string; amount: number; month: string; rent: number; utilities: number }[]) =>
+  api.post<{ key: string; rent: number; utilities: number; checks: number }>(`/deposits/waiting/${id}/record`, { checks }).then(r => r.data);
+export const ignoreWaitingDeposit = (id: string) => api.post(`/deposits/waiting/${id}/ignore`, {}).then(r => r.data);
 
 /** Settings → Account → Speed check (routes/speed.ts). The database's region shows to the person who runs Sollux only. */
 export interface SpeedCheckResult {
   server: { startedAt: string; upSeconds: number; commit: string | null };
   database: { tripMs: number; bestMs: number; firstTripMs: number; region?: string | null; pooled?: boolean; provider?: string | null };
+  /** The worker's pings that keep the server awake (services/apiAwake.ts); absent from an older server. */
+  keptAwake?: { lastPing: string | null; lastOk: string | null; lastMs: number | null; outages: { from: string; to: string | null; status: string; pings: number }[] };
   signInMs: number; summaryMs: number; serverMs: number;
 }
 export const getSpeedCheck = () => api.get<SpeedCheckResult>('/speed').then(r => r.data);
@@ -273,6 +305,14 @@ export const getLease = (id: string) =>
   api.get<Lease>(`/leases/${id}`).then(r => r.data);
 export const createLease = (data: any) =>
   api.post<Lease>('/leases', data).then(r => r.data);
+/** A tenant added where their payment turned up (backend services/quickLease.ts): properties with their units, and the add. */
+export interface QuickPlace { id: string; name: string; units: { id: string; label: string; occupiedBy: string | null }[] }
+export const getQuickPlaces = () => api.get<QuickPlace[]>('/leases/quick/places').then(r => r.data);
+/** A lease's people corrected where a check showed the real names: renamed, others on the check added. */
+export const updateLeaseTenants = (leaseId: string, body: { rename?: { tenantId: string; fullName: string }[]; add?: string[] }) =>
+  api.post<Lease>(`/leases/${leaseId}/tenant-names`, body).then(r => r.data);
+export const addTenantQuick = (body: { propertyId: string; unitId?: string | null; unitLabel?: string | null; names: string[]; rentAmount: number; rentDueDay?: number | null; startDate?: string | null }) =>
+  api.post<Lease>('/leases/quick', body).then(r => r.data);
 export const updateLease = (id: string, data: any) =>
   api.patch<Lease>(`/leases/${id}`, data).then(r => r.data);
 export const deleteLease = (id: string) =>
@@ -387,6 +427,32 @@ export const deleteRentPayment = (id: string) =>
 export const rentPaymentToUtilities = (id: string) =>
   api.post<{ note: string }>(`/rent-payments/${id}/utilities`).then(r => r.data);
 
+/** A rent payment that bounced (a check returned unpaid): kept out of the payments, what it paid owed again (services/bouncedRent.ts). */
+export interface BouncedPayment {
+  id: string; leaseId: string; amount: number; paidDate: string; periodDate: string; method: string;
+  bankAccountId: string | null; returnedOn: string; reason: ReturnReason | null;
+  bankFee: number | null; tenantFee: number | null; source: string;
+  payments: { id: string; periodDate: string; amount: number; notes: string | null }[];
+}
+export const getBouncedPayments = (leaseId: string) =>
+  api.get<{ bounced: BouncedPayment[]; lastTenantFee: number | null }>('/rent-payments/bounced', { params: { leaseId } }).then(r => r.data);
+export const markPaymentBounced = (id: string, body: { returnedOn: string; reason?: ReturnReason | null; bankFee?: number | null; tenantFee?: number | null; alsoIds?: string[] }) =>
+  api.post<BouncedPayment>(`/rent-payments/${id}/bounced`, body).then(r => r.data);
+export const undoPaymentBounced = (id: string) => api.post<{ restored: string[] }>(`/rent-payments/bounced/${id}/undo`, {}).then(r => r.data);
+
+/** A check the bank says came back (its email or line), waiting to be tied to a tenant's payment, or tied lately. */
+export interface BounceCandidate { paymentIds: string[]; leaseId: string; amount: number; paidDate: string; bankAccountId: string | null; checkNumbers: string[]; tenant: string; place: string; months: string[] }
+export interface ReturnedDeposit {
+  id: string; amount: number; returnedOn: string; checkNumber: string | null; reason: ReturnReason | null; bankFee: number | null;
+  source: string; detail: string | null; status: 'WAITING' | 'MATCHED' | 'IGNORED'; bouncedId: string | null; account: string | null;
+  candidates: BounceCandidate[];
+  bounced: (BouncedPayment & { tenant: string; place: string }) | null;
+}
+export const getReturnedDeposits = () => api.get<ReturnedDeposit[]>('/deposits/returned').then(r => r.data);
+export const matchReturnedDeposit = (id: string, paymentIds: string[], tenantFee?: number | null) =>
+  api.post<{ id: string }>(`/deposits/returned/${id}/match`, { paymentIds, tenantFee: tenantFee ?? null }).then(r => r.data);
+export const ignoreReturnedDeposit = (id: string) => api.post(`/deposits/returned/${id}/ignore`, {}).then(r => r.data);
+
 /** A past due the owner set by hand on a payment (Set past due here…). */
 export interface PastDueSet { id: string; amount: number; setTo: number; afterPaymentId: string | null; onDate: string; createdAt: string }
 /** What the tenant owed right after each payment (the payment history's Past due column), and today. */
@@ -401,7 +467,7 @@ export const undoPastDueSet = (leaseId: string, id: string) =>
 /** A tenant's rent ledger (GET /api/leases/:id/ledger): each charge and payment with the balance after it. */
 export interface RentLedgerRow {
   id: string; date: string;
-  kind: 'RENT' | 'LATE_FEE' | 'CHARGE' | 'PAYMENT' | 'CREDIT' | 'ADJUSTMENT' | 'NOTICE' | 'PENDING' | 'DEPOSIT' | 'RENT_CHANGE' | 'LEASE';
+  kind: 'RENT' | 'LATE_FEE' | 'CHARGE' | 'PAYMENT' | 'CREDIT' | 'ADJUSTMENT' | 'NOTICE' | 'PENDING' | 'DEPOSIT' | 'RENT_CHANGE' | 'LEASE' | 'RETURNED';
   description: string; charge: number | null; payment: number | null; balance: number | null; note: string | null;
 }
 export interface RentLedger {
@@ -502,7 +568,7 @@ export const createLoanPayment = (loanId: string, data: Partial<LoanPayment> & {
 export const extendLoan = (id: string, data: { months: number; notes?: string }) =>
   api.post<Loan>(`/loans/${id}/extend`, data).then(r => r.data);
 // Monthly loan-payment tracker — the loans' side of rent collection.
-export type LoanTrackerStatus = 'paid' | 'partial' | 'upcoming' | 'due' | 'late' | 'none' | 'closing';
+export type LoanTrackerStatus = 'paid' | 'partial' | 'upcoming' | 'due' | 'late' | 'none' | 'closing' | 'payoff';
 interface LoanTrackerBase {
   loanId: string; lender: string; loanType: string; isPersonal: boolean; property: string; propertyId: string | null;
   expected: number; dueDay: number | null; gracePeriodDays: number | null;
@@ -570,6 +636,97 @@ export interface ManagerRedoSummary { statements: number; notStatements: number;
 /** Record one statement again from its lines (an undone one, or to refresh it), with what has been chosen since. */
 export const recordManagerStatementAgain = (id: string) => api.post<{ rent: number; loanPayments: number; expenses: number; needsLook: number }>(`/reconciliation/statements/${id}/record-again`, {}, { timeout: 120_000 }).then(r => r.data);
 /** Record every emailed statement from this manager again, oldest first, with what has been chosen since. */
+// A property's P&L statement with what the owner leaves out (backend services/pnlStatement.ts, lib/pnlStatement.ts).
+export type PnlBasis = 'paid' | 'billed';
+/** 'covered': property tax and insurance by the months each tax year and policy covers (backend lib/pnlCoverage.ts). */
+export type PnlCountHow = 'actual' | 'month' | 'average' | 'covered';
+export type PnlPer = 'month' | 'total';
+export interface PnlAddedLine { id: string; section: string; label: string; amount: number; per: PnlPer }
+export interface PnlPicks {
+  off: string[]; charges: Record<string, string[]>; reimbursements: 'income' | 'offset' | 'exclude' | 'neither'; noFees: boolean; debtService: boolean; capital: boolean;
+  count: Record<string, PnlCountHow>; countMonth: string | null; set: Record<string, { amount: number; per: PnlPer }>; added: PnlAddedLine[]; spread: boolean;
+  adjust: { vacancyPct: number | null; managementPct: number | null; reservesPerUnit: number | null };
+  style: 'plain' | 'branded' | 'summary'; detail: 'lines' | 'summary'; columns: 'total' | 'monthly' | 'months';
+}
+export interface PnlChargeView { key: string; label: string; months: Record<string, number>; total: number; bills: number; fee?: boolean; off: boolean }
+export interface PnlLineView {
+  key: string; label: string; sub?: string | null; link?: string | null; months: Record<string, number>; escrowed?: boolean;
+  /** The page only: who is on the lease (the files never name tenants). */
+  who?: string | null; kind?: string | null; billedBack?: boolean;
+  included: boolean; leftOutBy?: 'owner' | 'debt-service' | 'capital' | 'reimbursements' | 'escrow';
+  amount: number; actual: number; counted: Record<string, number>; chargesOff: number; charges?: PnlChargeView[];
+  countedBy: 'actual' | 'month' | 'average' | 'spread' | 'covered' | 'set' | 'added' | 'adjust'; cycle?: number; addedId?: string; adjust?: string; set?: { amount: number; per: PnlPer };
+  /** Counted by coverage: months no tax year or policy on file covers, estimated. */
+  missing?: boolean;
+}
+/** What no tax year or policy on file covers, while it is estimated. */
+export interface PnlGap { section: 'PROPERTY_TAX' | 'INSURANCE'; key: string; label: string; period: string; estimate: number | null; estimatedFrom: string | null }
+export interface PnlSectionView { key: string; label: string; kind: 'income' | 'expense'; lines: PnlLineView[]; total: number; months: Record<string, number>; included: boolean; how: PnlCountHow }
+export interface PnlStatementView {
+  property: { id: string; name: string; address: string };
+  from: string; to: string; basis: PnlBasis; months: string[]; picks: PnlPicks; sections: PnlSectionView[]; countMonth: string; units: number;
+  offset: { months: Record<string, number>; total: number } | null;
+  /** Sections that can be counted by the months each covers, and what nothing on file covers. */
+  coverable: string[]; gaps: PnlGap[];
+  totals: { income: number; operating: number; noi: number; capital: number; debtService: number; net: number; months: Record<'income' | 'operating' | 'noi' | 'capital' | 'debtService' | 'net', Record<string, number>> };
+}
+/** The owner's P&L picks with every field there: an older server (one whose update did not deploy) sends fewer, and the
+ *  page read `picks.adjust.vacancyPct` of nothing and went blank. */
+const pnlPicksOf = (p: Partial<PnlPicks> | null | undefined): PnlPicks => ({
+  off: [], charges: {}, reimbursements: 'income', noFees: false, debtService: false, capital: false,
+  count: {}, countMonth: null, set: {}, added: [], spread: false, style: 'plain', detail: 'lines', columns: 'total',
+  ...(p ?? {}),
+  adjust: { vacancyPct: null, managementPct: null, reservesPerUnit: null, ...(p?.adjust ?? {}) },
+} as PnlPicks);
+export const getPnlStatement = (propertyId: string, p: { from: string; to: string; basis: PnlBasis }) =>
+  api.get<PnlStatementView>(`/pnl/statement/${propertyId}`, { params: p }).then(r => {
+    const s = r.data;
+    return {
+      ...s,
+      picks: pnlPicksOf(s.picks),
+      months: s.months ?? [],
+      coverable: s.coverable ?? [], gaps: s.gaps ?? [],
+      sections: (s.sections ?? []).map(sec => ({ ...sec, lines: sec.lines ?? [], months: sec.months ?? {} })),
+      totals: { ...s.totals, months: Object.assign({ income: {}, operating: {}, noi: {}, net: {} }, s.totals?.months ?? {}) },
+    } as PnlStatementView;
+  });
+export const savePnlPicks = (propertyId: string, picks: PnlPicks) => api.put<PnlPicks>(`/pnl/statement/${propertyId}/picks`, picks).then(r => r.data);
+export const getPnlFile = (propertyId: string, format: 'pdf' | 'csv', p: { from: string; to: string; basis: PnlBasis }) =>
+  api.get(`/pnl/statement/${propertyId}.${format}`, { params: p, responseType: 'blob' }).then(r => r.data as Blob);
+
+// Refinances (backend services/refinance.ts): the old loans paid off from a new one, where the rest went, what secures it.
+export type RefinanceUseKind = 'PROPERTY_TAX' | 'CLOSING_COSTS' | 'EXPENSE' | 'HELD_BY_LENDER' | 'CASH_OUT' | 'OTHER';
+export interface RefinanceOptions {
+  loan: { id: string; lender: string; isActive: boolean; balance: number | null; interestRate: number | null; monthlyPayment: number | null; paymentType: string; dueDay: number | null };
+  secured: { propertyId: string; name: string; own: boolean }[];
+  otherLoans: { id: string; lender: string; balance: number | null; propertyId: string | null; property: string | null }[];
+  lenders: { name: string; copyFrom: string; dueDay: number | null; gracePeriodDays: number | null; paymentMethods: string[]; paymentInstructions: string | null; loans: { id: string; lender: string; isActive: boolean; property: string | null; balance: number | null; monthlyPayment: number | null }[] }[];
+  escrowed: { accounts: { id: string; name: string; category: string }[]; taxYears: number };
+}
+export interface RefinanceInput {
+  date: string; amount: number;
+  payoffs: { loanId: string; amount: number }[];
+  newLoan: {
+    mode: 'create' | 'existing'; loanId?: string | null; lenderFrom?: string | null; lender?: string | null; loanType?: string | null;
+    interestRate?: number | null; paymentType?: 'INTEREST_ONLY' | 'PRINCIPAL_AND_INTEREST' | null; monthlyPayment?: number | null;
+    maturityDate?: string | null; firstPaymentDate?: string | null; dueDay?: number | null; gracePeriodDays?: number | null; accountLast4?: string | null;
+  };
+  keep: string[];
+  /** Properties the old loan also covered that were not on file (kept or released with the rest). */
+  oldAlso?: string[];
+  escrow?: 'move' | 'drop';
+  uses: { kind: RefinanceUseKind; amount: number; label?: string | null; propertyId?: string | null; bankAccountId?: string | null; inAccount?: boolean; category?: string | null; taxParts?: TaxPaymentPart[] | null }[];
+  notes?: string | null;
+}
+export interface RefinanceResult { id: string; newLoanId: string; managers: { id: string; name: string; statementsSince: number }[]; released: string[] }
+export const getRefinanceOptions = (loanId: string) => api.get<RefinanceOptions>(`/refinances/options/${loanId}`).then(r => r.data);
+export const createRefinance = (input: RefinanceInput) => api.post<RefinanceResult>('/refinances', input).then(r => r.data);
+export const undoRefinance = (id: string) => api.post<{ ok: true; keptNewLoan: string | null }>(`/refinances/${id}/undo`, {}).then(r => r.data);
+export const addLoanCollateral = (loanId: string, propertyId: string) => api.post(`/loans/${loanId}/collateral`, { propertyId }).then(r => r.data);
+export const releaseLoanCollateral = (loanId: string, propertyId: string, released: string | null, note?: string | null) =>
+  api.patch(`/loans/${loanId}/collateral/${propertyId}`, { released, note }).then(r => r.data);
+export const removeLoanCollateral = (loanId: string, propertyId: string) => api.delete(`/loans/${loanId}/collateral/${propertyId}`).then(r => r.data);
+
 export const redoManagerStatements = (profileId: string) => api.post<ManagerRedoSummary>(`/reconciliation/profiles/${profileId}/redo`, {}, { timeout: 300_000 }).then(r => r.data);
 /** Two managers that are one: everything moves to intoId, and its emailed statements are recorded again. */
 export const mergeManagers = (fromId: string, intoId: string) => api.post<ManagerRedoSummary>(`/reconciliation/profiles/${fromId}/merge`, { intoId }, { timeout: 300_000 }).then(r => r.data);
@@ -672,7 +829,74 @@ export interface PropertyFile {
   group: string | null;
   tab: string | null;
   uploaded: boolean;
+  /** An upload not read yet: Read it puts a policy's document on its account. */
+  readable?: boolean;
 }
+/** Where it went (backend services/moneyFlow.ts): what came in, the regular costs, the one-time costs, what is left. */
+export interface FlowIn { date: string; amount: number; what: string; group: string; regular: boolean; ref: string }
+export interface FlowOut { date: string; amount: number; what: string; group: string; kind: 'regular' | 'oneTime'; for: string | null; how?: string | null; ref: string }
+export interface FlowGroup { group: string; total: number; count: number }
+export interface PlannedSpendT { id: string; amount: number; dueDate: string; description: string; category: string | null; for: string | null; propertyId: string | null; projectId: string | null; personal: boolean; payee: string | null }
+export interface MoneyFlowT {
+  from: string; to: string;
+  ins: FlowIn[]; outs: FlowOut[];
+  in: { total: number; regular: number; extra: number; groups: FlowGroup[] };
+  regular: { total: number; groups: FlowGroup[] };
+  oneTime: { total: number; groups: FlowGroup[] };
+  regularLeft: number; left: number;
+  fromSum: { amount: number; what: string; date: string; oneTime: number; shortfall: number; left: number } | null;
+  planned: PlannedSpendT[];
+  sums: { id: string; date: string; amount: number; what: string }[];
+}
+export const getMoneyFlow = (from: string, to: string, start?: string | null) =>
+  api.get<MoneyFlowT>('/money-flow', { params: { from, to, ...(start ? { start } : {}) } }).then(r => r.data);
+export interface PlannedSpendIn { amount: number; dueDate: string; description: string; category?: string | null; propertyId?: string | null; projectId?: string | null; personal?: boolean; payee?: string | null }
+export const addPlannedSpend = (d: PlannedSpendIn) => api.post('/money-flow/planned', d).then(r => r.data);
+export const updatePlannedSpend = (id: string, d: Partial<PlannedSpendIn>) => api.patch(`/money-flow/planned/${id}`, d).then(r => r.data);
+export const deletePlannedSpend = (id: string) => api.delete(`/money-flow/planned/${id}`);
+export const payPlannedSpend = (id: string, d: { date: string; amount?: number; method?: string | null }) => api.post(`/money-flow/planned/${id}/paid`, d).then(r => r.data);
+// The bank check (Where it went → Bank check): each connected account squared over a period, every line placed.
+export type BankLineKind = 'regular' | 'oneTime' | 'in' | 'move';
+export interface BankTrailLine {
+  id: string; accountId: string; accountName: string; date: string; amount: number; out: boolean; name: string; merchant: string | null;
+  group: string; kind: BankLineKind; what: string; recorded: string | null; how: 'record' | 'linked' | 'pair' | 'you' | 'learned' | 'words';
+  ownerKind: string | null; ownerNote: string | null;
+}
+export interface BankGroupTotal { group: string; total: number; count: number }
+export interface BankTrailT {
+  from: string; to: string; connected: boolean;
+  accounts: { id: string; name: string; start: number | null; end: number | null; in: number; out: number; balance: number | null; balanceOn: string | null; firstLine: string | null }[];
+  summary: {
+    start: number | null; end: number | null; in: number; out: number; between: number; betweenNet: number; toCash: number; fromCash: number;
+    outRecorded: { total: number; groups: BankGroupTotal[] }; outUnrecorded: { total: number; groups: BankGroupTotal[] };
+    inRecorded: { total: number; groups: BankGroupTotal[] }; inUnrecorded: { total: number; groups: BankGroupTotal[] };
+  };
+  lines: BankTrailLine[]; notConnected: string[]; notes: string[]; feed: { bank: string; ok: boolean; message?: string }[]; pending: number;
+  choices: { out: string[]; in: string[] };
+}
+export const getBankTrail = (from: string, to: string, refresh = false) =>
+  api.get<BankTrailT>('/money-flow/bank', { params: { from, to, ...(refresh ? { refresh: '1' } : {}) } }).then(r => r.data);
+export const labelBankLine = (id: string, d: { kind?: string | null; note?: string | null }) => api.patch(`/money-flow/bank-lines/${encodeURIComponent(id)}`, d).then(r => r.data);
+
+// Paid each month (Where it went → Month by month).
+export interface MonthLineT { date: string; amount: number; what: string; group: string; kind: 'regular' | 'oneTime'; for: string | null; how?: string | null; source: 'sollux' | 'bank'; ref: string }
+export interface MonthRowT { group: string; kind: 'regular' | 'oneTime'; total: number; byMonth: Record<string, number>; bankOnly: Record<string, number>; items: { what: string; total: number; byMonth: Record<string, number> }[] }
+export interface MoneyByMonthT {
+  months: string[]; from: string; to: string; rows: MonthRowT[];
+  totals: { regular: Record<string, number>; oneTime: Record<string, number>; all: Record<string, number>; bankOnly: Record<string, number> };
+  lines: MonthLineT[]; connected: boolean; bankFrom: string | null;
+}
+export const getMoneyByMonth = (months: number, through?: string | null) =>
+  api.get<MoneyByMonthT>('/money-flow/months', { params: { months, ...(through ? { through } : {}) } }).then(r => r.data);
+
+/** What reading an uploaded document did (backend services/documentFiling.ts). */
+export type DocumentFiling =
+  | { outcome: 'policy'; accountId: string; provider: string; policyId: string | null; note: string }
+  | { outcome: 'no-account'; note: string }
+  | { outcome: 'bill' | 'other' | 'skipped'; note: string | null };
+/** Read an uploaded document; an insurance policy's goes on its account. */
+export const fileDocument = (id: string, force = false) =>
+  api.post<DocumentFiling>(`/scanned-documents/${id}/file`, { force }).then(r => r.data);
 /** Every file of a property: its documents, tax bills, bills' PDFs, notices, leases, receipts, repair photos, policies, legal papers. */
 export const getPropertyFiles = (propertyId: string) =>
   api.get<{ files: PropertyFile[]; counts: Record<string, number> }>(`/properties/${propertyId}/files`).then(r => r.data);
@@ -1065,6 +1289,27 @@ export const updateLegalFee = (matterId: string, feeId: string, data: Partial<Le
 export const deleteLegalFee = (matterId: string, feeId: string) =>
   api.delete(`/legal/${matterId}/fees/${feeId}`);
 // Documents
+/** An eviction followed from the tenant (backend services/evictions.ts): the case on Legal, its steps, papers and end. */
+export interface EvictionStepView { key: string; label: string; hint: string; date: string | null; done: boolean; scheduled: boolean; notes: string | null; outcome: string | null }
+export interface EvictionView {
+  lease: { id: string; status: string; endDate: string | null; endReason: string | null; backRent: number; tenants: string[]; place: string; propertyId: string };
+  notices: { id: string; date: string; totalDue: number }[];
+  matter: null | {
+    id: string; title: string; status: string; court: string | null; caseNumber: string | null; attorney: string | null; attorneyFirm: string | null;
+    filedDate: string | null; nextHearingDate: string | null; closedDate: string | null; outcome: string | null;
+    claimAmount: number | null; judgmentAmount: number | null; amountCollected: number | null;
+  };
+  progress: null | { steps: EvictionStepView[]; lastDone: string | null; next: string | null; evicted: boolean };
+  documents: { id: string; title: string; category: string; step: string | null; at: string }[];
+  costs: null | { total: number; paid: number };
+}
+export const getEviction = (leaseId: string) => api.get<EvictionView>(`/evictions/lease/${leaseId}`).then(r => r.data);
+export const startEviction = (leaseId: string) => api.post<EvictionView>(`/evictions/lease/${leaseId}/start`, {}).then(r => r.data);
+export const setEvictionStep = (matterId: string, step: string, body: { date: string; notes?: string | null; outcome?: string | null; done?: boolean; clear?: boolean; amount?: number | null; court?: string | null; caseNumber?: string | null }) =>
+  api.post(`/evictions/${matterId}/steps/${step}`, body).then(r => r.data);
+export const closeEviction = (matterId: string, how: 'PAID_STAYED' | 'MOVED_OUT' | 'SETTLED' | 'DISMISSED', date: string, notes?: string | null) =>
+  api.post(`/evictions/${matterId}/close`, { how, date, notes: notes ?? null }).then(r => r.data);
+export const reopenEviction = (matterId: string) => api.post(`/evictions/${matterId}/reopen`, {}).then(r => r.data);
 export const getLegalDocuments = (matterId: string) =>
   api.get<Document[]>(`/legal/${matterId}/documents`).then(r => r.data);
 export const addLegalDocument = (matterId: string, data: { fileData: string; filename?: string; category: string; title?: string; notes?: string }) =>
@@ -1152,6 +1397,8 @@ export interface Todo {
   accountName: string | null; leaseName: string | null; loanName: string | null; policyName: string | null; repairName: string | null; taxYear: string | null;
   reviewReason: string | null; reviewEvidence: string | null; reviewAt: string | null;
   doneAt: string | null; doneBy: 'OWNER' | 'SOLLUX' | null; doneNote: string | null; createdAt: string;
+  /** Papers kept with it (a receipt, a confirmation). */
+  documents?: { id: string; title: string }[];
 }
 export interface TodoCounts { open: number; review: number; overdue: number }
 export interface TodoFields {
@@ -1164,7 +1411,11 @@ export const getTodoCounts = () => api.get<TodoCounts>('/todos/counts').then(r =
 export const addTodo = (f: TodoFields) => api.post<Todo>('/todos', f).then(r => r.data);
 export const updateTodo = (id: string, f: Partial<TodoFields>) => api.patch<Todo>(`/todos/${id}`, f).then(r => r.data);
 /** The owner's word: done, approve (Sollux asked — yes), deny (no, still to do), dismiss, reopen. */
-export const actOnTodo = (id: string, action: 'done' | 'approve' | 'deny' | 'dismiss' | 'reopen') => api.post<Todo>(`/todos/${id}/${action}`).then(r => r.data);
+export const actOnTodo = (id: string, action: 'done' | 'approve' | 'deny' | 'dismiss' | 'reopen', note?: string | null) =>
+  api.post<Todo>(`/todos/${id}/${action}`, note ? { note } : {}).then(r => r.data);
+export const addTodoDocument = (id: string, fileData: string, filename: string) => api.post<{ id: string; title: string }>(`/todos/${id}/documents`, { fileData, filename }).then(r => r.data);
+export const getTodoDocumentUrl = (id: string, docId: string) => api.get<{ url: string }>(`/todos/${id}/documents/${docId}/url`).then(r => r.data.url);
+export const removeTodoDocument = (id: string, docId: string) => api.delete(`/todos/${id}/documents/${docId}`);
 export const removeTodo = (id: string) => api.delete(`/todos/${id}`);
 // ─── Financed on a bill account (routes/financed.ts) ─────
 /** Something paid off with the bill (a phone on the carrier's installment plan), and where it stands today. */
@@ -1174,6 +1425,20 @@ export interface FinancedItem {
   now: { made: number; left: number; remaining: number; done: boolean; payoffMonth: string };
 }
 export interface FinancedFields { label: string; lineLast4?: string | null; monthly: number; paymentsMade: number; paymentsTotal: number; remaining?: number | null; totalAmount?: number | null; asOf?: string; notes?: string | null }
+/** A credit the provider promised on an account (a charge waived), checked against the next bill (services/promisedCredits.ts). */
+export type PromisedCreditStatus = 'PENDING' | 'APPLIED' | 'MISSING' | 'CANCELLED';
+export interface PromisedCreditT {
+  id: string; amount: number; reason: string; forStatementId: string | null; promisedOn: string; expectedBy: string | null;
+  reference: string | null; notes: string | null; status: PromisedCreditStatus;
+  checkedStatementId: string | null; checkedAt: string | null; checkNote: string | null;
+}
+export interface PromisedCreditFields { amount: number; reason: string; promisedOn: string; expectedBy?: string | null; forStatementId?: string | null; reference?: string | null; notes?: string | null }
+const creditOf = (c: any): PromisedCreditT => ({ ...c, amount: Number(c.amount) });
+export const getPromisedCredits = (accountId: string) => api.get<any[]>(`/utilities/${accountId}/credits`).then(r => r.data.map(creditOf));
+export const addPromisedCredit = (accountId: string, data: PromisedCreditFields) => api.post<any[]>(`/utilities/${accountId}/credits`, data).then(r => r.data.map(creditOf));
+export const updatePromisedCredit = (accountId: string, creditId: string, data: Partial<PromisedCreditFields> & { status?: 'PENDING' | 'APPLIED' | 'CANCELLED' }) =>
+  api.patch<any[]>(`/utilities/${accountId}/credits/${creditId}`, data).then(r => r.data.map(creditOf));
+export const deletePromisedCredit = (accountId: string, creditId: string) => api.delete<any[]>(`/utilities/${accountId}/credits/${creditId}`).then(r => r.data.map(creditOf));
 export const getFinanced = (accountId: string) =>
   api.get<{ items: FinancedItem[]; summary: { count: number; monthly: number; remaining: number; lastPayoff: string | null } }>('/financed', { params: { accountId } }).then(r => r.data);
 export const addFinanced = (accountId: string, f: FinancedFields) => api.post('/financed', { accountId, ...f }).then(r => r.data);
@@ -1234,6 +1499,8 @@ export interface BillsSheetStatement {
   id: string; statementDate: string; dueDate: string | null; amountDue: number | null; amountPaid: number | null;
   pastDueCarried: number | null; balance: number | null; trueUpDeferred: number | null; paymentPlanAmount: number | null;
   paidOverride: 'PAID' | 'UNPAID' | null; isScheduled: boolean; isDownPayment: boolean; hasPdf: boolean;
+  /** YYYY-MM it is named and placed under (the month billed, two in one month told apart); 2 for the later of two left in one month. */
+  billMonth?: string | null; billNth?: number | null;
 }
 export interface BillsSheetAccount {
   /** The property it is filed on (for a personal bill, not the section it shows in). */
@@ -1413,6 +1680,8 @@ export const createPaymentPlan = (utilityAccountId: string, data: {
   totalAmount: number; monthlyAmount: number; installmentFee?: number | null; downPayment?: number | null; startDate: string; description?: string; installmentsMade?: number;
   /** When the down payment is due (YYYY-MM-DD), and whether it is paid already: unpaid, it stays on the plan until a payment pays it. */
   downPaymentDue?: string | null; downPaymentPaid?: boolean;
+  /** Where the leftover goes when the amount is not a whole number of installments: LAST, FIRST, OWN or an installment's number. */
+  remainderOn?: string | null;
 }) => api.post(`/utilities/${utilityAccountId}/payment-plan`, data).then(r => r.data);
 export const updatePaymentPlan = (utilityAccountId: string, data: {
   applyPayment?: number; remainingBalance?: number; monthlyAmount?: number; installmentFee?: number | null;
@@ -1424,6 +1693,9 @@ export const updatePaymentPlan = (utilityAccountId: string, data: {
   /** A cancelled plan back in force. */
   reinstate?: boolean;
 }) => api.patch(`/utilities/${utilityAccountId}/payment-plan`, data).then(r => r.data);
+/** The arrangement is still in force: the signs that the provider cancelled it are not asked about again (backend services/planCheck.ts). */
+export const planStillOn = (utilityAccountId: string) =>
+  api.post<{ ok: boolean }>(`/utilities/${utilityAccountId}/payment-plan/still-on`).then(r => r.data);
 export const deletePaymentPlan = (utilityAccountId: string) =>
   api.delete(`/utilities/${utilityAccountId}/payment-plan`);
 
@@ -1496,6 +1768,12 @@ export const planLoanPayments = (loans: { loanId: string; amount: number; dueDat
 /** Several loans' payments logged at once; one already on record is skipped with the one it matches. */
 export const logLoanPaymentsBatch = (items: ({ loanId: string; date: string; amount: number; billAmount?: number; status?: 'PAID'; periodMonth?: string; method?: string | null; pendingFrom?: string | null })[]) =>
   api.post<{ logged: { loanId: string; id: string; amount: number }[]; skipped: { loanId: string; lender: string; why: string }[] }>('/loans/batch-payments', { items }).then(r => r.data);
+/** Where to pay the bills and loan months picked on the Bills page from: each account's bills (and each loan's months) as one payment. */
+export const planBillPayments = (bills: { accountId: string; amount: number; dueDate: string }[], loans: { loanId: string; amount: number; dueDate: string }[], choices?: { payment: string; account: string }[], fundsHeld?: Record<string, number>) =>
+  api.post<PayPlan>('/pay-plan/bills', { bills, loans, choices, fundsHeld }).then(r => r.data);
+/** Several accounts' bills logged paid at once, each account one payment (split over its bills); one already on record is skipped. */
+export const logBillPaymentsBatch = (items: { utilityAccountId: string; parts: { statementId: string; amount: number }[]; paymentDate: string; paymentMethod?: string | null; bankAccountId?: string | null; notes?: string | null; pendingFrom?: string | null }[]) =>
+  api.post<{ logged: { utilityAccountId: string; ids: string[]; amount: number }[]; skipped: { utilityAccountId: string; provider: string; why: string }[] }>('/payments/batch', { items }).then(r => r.data);
 export const getPayPlan = (params?: { days?: number; cushion?: number; utilities?: boolean }) =>
   api.get<PayPlan>('/pay-plan', { params: { days: params?.days, cushion: params?.cushion, utilities: params?.utilities === false ? '0' : undefined } }).then(r => r.data);
 
@@ -2082,8 +2360,10 @@ export const suggestProviders = (q: string, propertyId: string | undefined, sign
   api.get<{ suggestions: ProviderSuggestion[] }>('/providers/suggest', { params: { q, propertyId }, signal }).then(r => r.data.suggestions);
 
 // ─── Back rent from a known figure (routes/leases.ts, lib/arrearsAsOf.ts) ──
-export interface ArrearsAsOf { balance: number; current: number; lastRolled: string | null; saved: boolean; lines: { kind: 'payment' | 'month'; label: string; date: string; amount: number }[] }
-export const arrearsAsOf = (leaseId: string, body: { amount: number; through: string; asOf: string; save?: boolean }) =>
+/** `thisMonth`: this month's rent still owed, counted on its own beside back rent. */
+export interface ArrearsAsOf { balance: number; current: number; lastRolled: string | null; saved: boolean; thisMonth: number; lines: { kind: 'payment' | 'month'; label: string; date: string; amount: number }[] }
+/** `total`: the amount is what he owes in all today, this month included; else a figure for rent through a month, as of a date. */
+export const arrearsAsOf = (leaseId: string, body: { amount: number; total?: boolean; through?: string; asOf?: string; save?: boolean }) =>
   api.post<ArrearsAsOf>(`/leases/${leaseId}/arrears-as-of`, body).then(r => r.data);
 /** A tenant's utility payment on one invoice, with where it was deposited and a note (matched to the invoice's lines). */
 export const payUtilityInvoice = (id: string, body: { amount: number; paidAt: string; method: string; bankAccountId?: string | null; notes?: string | null }) =>
@@ -2118,6 +2398,8 @@ export interface WalletEntryT {
   id: string; date: string; amount: number; kind: 'RENT' | 'CHECK_DEPOSIT' | WalletMovementType; description: string; bankAccountId?: string | null; bankAccountName?: string | null; source?: string | null; movementId?: string | null;
   /** A rent check: its payment, number, and when and where it was deposited. */
   rentPaymentId?: string | null; checkNumber?: string | null; method?: string | null; deposited?: { date: string; bankAccountName: string | null } | null;
+  /** The owner's note of what it was for (a movement's note; a rent payment's notes). */
+  note?: string | null;
   /** What money in or spending was for (WalletCategoryT ids), and the property spending was for. */
   category?: string | null; categoryLabel?: string | null; propertyId?: string | null; propertyName?: string | null;
   /** The day it counts by (a check's deposit: the day the check came in), and whether it is in the balance — not before the wallet's start. */
@@ -2134,10 +2416,12 @@ export const updateWallet = (id: string, data: { openingBalance?: number; starte
 /** Start fresh from a day: each wallet given counts from it with the balance it had then; what came before stays as history. */
 export const startWalletsFresh = (date: string, wallets: { walletId: string; openingBalance: number }[]) => api.post<WalletsT>('/wallets/start', { date, wallets }).then(r => r.data);
 /** Correct an entry: what it was for, the property, the wording, date or amount. */
-export const updateWalletMovement = (mid: string, data: { category?: string | null; propertyId?: string | null; description?: string | null; date?: string; amount?: number }) =>
+export const updateWalletMovement = (mid: string, data: { category?: string | null; propertyId?: string | null; description?: string | null; note?: string | null; date?: string; amount?: number; bankAccountId?: string | null }) =>
   api.patch<WalletsT>(`/wallets/movements/${mid}`, data).then(r => r.data);
-export const addWalletMovement = (id: string, data: { date: string; amount: number; type: WalletMovementType; bankAccountId?: string | null; toWalletId?: string | null; description?: string | null; category?: string | null; propertyId?: string | null }) =>
+export const addWalletMovement = (id: string, data: { date: string; amount: number; type: WalletMovementType; bankAccountId?: string | null; toWalletId?: string | null; description?: string | null; category?: string | null; propertyId?: string | null; note?: string | null }) =>
   api.post<WalletsT>(`/wallets/${id}/movements`, data).then(r => r.data);
+/** A note on rent received by cash, check or an app (the payment's own notes; its check number is kept). */
+export const noteWalletRent = (rentPaymentId: string, note: string | null) => api.patch<WalletsT>(`/wallets/rent/${rentPaymentId}/note`, { note }).then(r => r.data);
 export const deleteWalletMovement = (mid: string) => api.delete<WalletsT>(`/wallets/movements/${mid}`).then(r => r.data);
 /** Checks taken to the bank: marked deposited into the account on the date (one deposit slip). */
 export const depositChecks = (rentPaymentIds: string[], bankAccountId: string, date: string, movementIds: string[] = []) => api.post<WalletsT>('/wallets/checks/deposit', { rentPaymentIds, movementIds, bankAccountId, date }).then(r => r.data);

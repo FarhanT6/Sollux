@@ -1,10 +1,10 @@
 import { Fragment, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { updateRentPayment, deleteRentPayment, rentPaymentToUtilities, getBankAccounts, getPastDueHistory, getLeases, setPastDueAfter, undoPastDueSet, type PastDueSet } from '../../api/client';
+import { updateRentPayment, deleteRentPayment, rentPaymentToUtilities, getBankAccounts, getPastDueHistory, getLeases, setPastDueAfter, undoPastDueSet, getBouncedPayments, markPaymentBounced, undoPaymentBounced, type PastDueSet, type BouncedPayment, type ReturnReason } from '../../api/client';
 import LeasePicker, { type PickableLease } from '../ui/LeasePicker';
 import type { BankAccount, RentPayment, RentPaymentMethod } from '../../types';
 import { RENT_PAYMENT_METHOD_LABELS, BANK_LINKED_METHODS, creditLabel } from '../../types';
-import { fmtDate } from '../../lib/date';
+import { fmtDate, todayISO } from '../../lib/date';
 import { bankAccountLabel } from '../../lib/bankAccountLabel';
 import { WALLET_PAGE } from '../../lib/moneyPicture';
 
@@ -69,17 +69,19 @@ function likelyCopies(payments: RentPayment[]): Set<string> {
 let accountsOnce: Promise<BankAccount[]> | null = null;
 const loadAccounts = () => (accountsOnce ??= getBankAccounts().then(a => a.filter(x => x.accountType !== 'CREDIT_CARD')).catch(() => { accountsOnce = null; return []; }));
 
-export default function RentPaymentTable({ payments, onEdited }: {
+export default function RentPaymentTable({ payments, onEdited, leaseId: leaseIdProp }: {
   payments: RentPayment[];
   /** A payment was changed or deleted: reload whatever shows it. */
   onEdited: () => void;
+  /** The lease shown, so its bounced payments show even when no payment is left. */
+  leaseId?: string;
 }) {
   const monthOf = (iso: string) => fmtDate(iso, 'MMM yyyy');
   const day = (iso: string) => fmtDate(iso, 'MMM d, yyyy');
   const [editing, setEditing] = useState<string | null>(null);
   // What the tenant owed right after each payment, walked back from today's balance
   // (GET /api/leases/:id/past-due-history). Loaded again whenever the payments change.
-  const leaseId = payments.length && payments.every(p => p.leaseId === payments[0].leaseId) ? payments[0].leaseId : null;
+  const leaseId = leaseIdProp ?? (payments.length && payments.every(p => p.leaseId === payments[0].leaseId) ? payments[0].leaseId : null);
   const [pastDue, setPastDue] = useState<Record<string, number | null> | null>(null);
   // Past dues the owner set by hand on a payment (Set past due here…), and the row being set.
   const [sets, setSets] = useState<PastDueSet[]>([]);
@@ -91,6 +93,20 @@ export default function RentPaymentTable({ payments, onEdited }: {
     getPastDueHistory(leaseId).then(r => { if (live) { setPastDue(r.byPayment); setSets(r.adjustments ?? []); } }).catch(() => { if (live) setPastDue(null); });
     return () => { live = false; };
   }, [leaseId, payments, reload]);
+  // Payments that bounced: kept out of the payments (what they paid is owed again), listed here with Undo.
+  const [bounced, setBounced] = useState<BouncedPayment[]>([]);
+  const [lastTenantFee, setLastTenantFee] = useState<number | null>(null);
+  useEffect(() => {
+    if (!leaseId) { setBounced([]); return; }
+    let live = true;
+    getBouncedPayments(leaseId).then(r => { if (live) { setBounced(r.bounced); setLastTenantFee(r.lastTenantFee); } }).catch(() => { if (live) setBounced([]); });
+    return () => { live = false; };
+  }, [leaseId, payments, reload]);
+  async function undoBounce(b: BouncedPayment) {
+    if (!confirm(`Undo the bounce? The ${money(b.amount)} payment goes back as it was logged${b.tenantFee ? `, the ${money(b.tenantFee)} fee charged to the tenant comes off` : ''}${b.bankFee ? ` and the bank's fee comes off your expenses` : ''}.`)) return;
+    try { await undoPaymentBounced(b.id); setReload(n => n + 1); onEdited(); }
+    catch (e: any) { alert(e?.response?.data?.error ?? 'Could not undo it.'); }
+  }
   const copies = likelyCopies(payments);
   const setOn = (id: string) => sets.filter(a => a.afterPaymentId === id);
   // Set on a payment deleted since: still in force, listed below the table so it can be undone.
@@ -106,6 +122,15 @@ export default function RentPaymentTable({ payments, onEdited }: {
     String(b.paidDate).slice(0, 10).localeCompare(String(a.paidDate).slice(0, 10))
     || String(b.periodDate).slice(0, 10).localeCompare(String(a.periodDate).slice(0, 10))
     || String((b as any).createdAt ?? '').localeCompare(String((a as any).createdAt ?? '')));
+  // Bounced payments in among them, by the day they were paid.
+  const bouncedBefore = (p: RentPayment | null) => bounced.filter(b => {
+    const later = rows.find(r => String(r.paidDate).slice(0, 10) <= b.paidDate) ?? null;
+    return later === p;
+  });
+  /** Payments that were the same check: one lease, the same day, method and account. */
+  const sameCheck = (p: RentPayment) => payments.filter(x => x.id !== p.id && x.leaseId === p.leaseId && x.method === p.method
+    && String(x.paidDate).slice(0, 10) === String(p.paidDate).slice(0, 10) && (x.bankAccountId ?? '') === (p.bankAccountId ?? '') && x.status === p.status);
+  if (!payments.length && !bounced.length) return <p className="text-xs text-gray-600">No payments logged for this lease.</p>;
   return (
     <table className="text-xs w-full max-w-5xl">
       <thead>
@@ -123,9 +148,11 @@ export default function RentPaymentTable({ payments, onEdited }: {
         </tr>
       </thead>
       <tbody>
-        {rows.map(p => editing === p.id ? (
-          <PaymentEditRow key={p.id} payment={p} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); onEdited(); }} />
-        ) : (<Fragment key={p.id}>
+        {rows.map(p => <Fragment key={p.id}>
+          {bouncedBefore(p).map(b => <BouncedRowView key={b.id} b={b} onUndo={() => void undoBounce(b)} />)}
+          {editing === p.id ? (
+          <PaymentEditRow payment={p} sameCheck={sameCheck(p)} lastTenantFee={lastTenantFee} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); onEdited(); }} />
+        ) : (<Fragment>
           <tr className="border-t border-white/5">
             <td className="py-1 text-gray-200">{monthOf(p.periodDate)}</td>
             <td className="py-1 text-gray-400">{day(p.paidDate)}</td>
@@ -158,7 +185,9 @@ export default function RentPaymentTable({ payments, onEdited }: {
             <SetPastDueRow leaseId={leaseId} payment={p} current={pastDue?.[p.id] ?? 0}
               onCancel={() => setSetting(null)} onSaved={() => { setSetting(null); setReload(n => n + 1); onEdited(); }} />
           )}
-        </Fragment>))}
+        </Fragment>)}
+        </Fragment>)}
+        {bouncedBefore(null).map(b => <BouncedRowView key={b.id} b={b} onUndo={() => void undoBounce(b)} />)}
         {orphanSets.map(a => (
           <tr key={a.id} className="border-t border-white/5 text-gray-500">
             <td colSpan={10} className="py-1">Past due set by hand to {money(a.setTo)} on {day(a.onDate)}, on a payment deleted since · <button type="button" onClick={() => void undoSet(a)} className="hover:text-amber-400 underline">undo</button></td>
@@ -166,6 +195,102 @@ export default function RentPaymentTable({ payments, onEdited }: {
         ))}
       </tbody>
     </table>
+  );
+}
+
+const REASON_WORDS: Record<ReturnReason, string> = { NSF: 'not enough money', STOP_PAYMENT: 'payment stopped', ACCOUNT_CLOSED: 'account closed', OTHER: 'returned unpaid' };
+
+/** A payment that bounced: shown struck through where it was paid, what came of it, and Undo. */
+function BouncedRowView({ b, onUndo }: { b: BouncedPayment; onUndo: () => void }) {
+  const months = [...new Set(b.payments.map(p => p.periodDate.slice(0, 7)))].sort().map(m => fmtDate(`${m}-01`, 'MMM yyyy')).join(', ');
+  const notes = [b.reason ? REASON_WORDS[b.reason] : null, b.tenantFee ? `${money(b.tenantFee)} fee charged to the tenant` : null, b.bankFee ? `bank fee ${money(b.bankFee)}` : null,
+    b.source !== 'OWNER' ? `found from the bank's ${b.source === 'BANK' ? 'line' : b.source === 'EMAIL' ? 'email' : 'email and line'}` : null].filter(Boolean).join(' · ');
+  return (
+    <tr className="border-t border-white/5" style={{ background: 'rgba(239,68,68,0.05)' }}>
+      <td className="py-1 text-gray-400">{months}</td>
+      <td className="py-1 text-gray-500">{fmtDate(b.paidDate, 'MMM d, yyyy')}</td>
+      <td className="py-1 text-right font-mono text-gray-500 line-through" title="Bounced: not counted, what it paid is owed again">{money(b.amount)}</td>
+      <td className="py-1 text-right text-gray-600">—</td>
+      <td className="py-1 pl-3 text-right text-gray-600">—</td>
+      <td className="py-1 pl-4 text-gray-500">{RENT_PAYMENT_METHOD_LABELS[b.method as RentPaymentMethod] ?? b.method}</td>
+      <td className="py-1 pl-4 text-gray-600">—</td>
+      <td className="py-1 pl-4 text-red-400 whitespace-nowrap">bounced {fmtDate(b.returnedOn, 'MMM d')}</td>
+      <td className="py-1 pl-4 text-gray-500 truncate max-w-[200px]" title={notes}>{notes}</td>
+      <td className="py-1 pl-4 text-right"><button onClick={onUndo} className="text-gray-500 hover:text-amber-400" title="It did not bounce, or it was another payment: put it back as it was">Undo</button></td>
+    </tr>
+  );
+}
+
+/**
+ * A payment that bounced (a check returned unpaid, a transfer reversed): when it came back, why, the bank's fee and a
+ * returned-payment fee to charge the tenant; the same check's other payments (this month and next) go with it.
+ */
+function BounceForm({ payment: p, sameCheck, lastTenantFee, onCancel, onDone }: { payment: RentPayment; sameCheck: RentPayment[]; lastTenantFee: number | null; onCancel: () => void; onDone: () => void }) {
+  const [returnedOn, setReturnedOn] = useState(todayISO());
+  const [reason, setReason] = useState<ReturnReason | ''>('');
+  const [bankFee, setBankFee] = useState('');
+  const [tenantFee, setTenantFee] = useState(lastTenantFee ? String(lastTenantFee) : '');
+  const [also, setAlso] = useState<Set<string>>(() => new Set(sameCheck.map(x => x.id)));
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const picked = [p, ...sameCheck.filter(x => also.has(x.id))];
+  const total = picked.reduce((t, x) => t + Number(x.amount), 0);
+  const months = [...new Set(picked.map(x => x.periodDate.slice(0, 7)))].sort().map(m => fmtDate(`${m}-01`, 'MMM yyyy')).join(' and ');
+  const thing = p.method === 'MONEY_ORDER' ? 'money order' : ['CHECK', 'BANK_DEPOSIT'].includes(p.method) ? 'check' : 'payment';
+  const fee = parseFloat(tenantFee);
+  async function save() {
+    if (!returnedOn) { setErr('Give the day it came back.'); return; }
+    setBusy(true); setErr('');
+    try {
+      await markPaymentBounced(p.id, {
+        returnedOn, reason: reason || null, bankFee: parseFloat(bankFee) > 0 ? parseFloat(bankFee) : null,
+        tenantFee: fee > 0 ? fee : null, alsoIds: sameCheck.filter(x => also.has(x.id)).map(x => x.id),
+      });
+      onDone();
+    } catch (e: any) { setErr(e?.response?.data?.error ?? 'Could not mark it bounced.'); setBusy(false); }
+  }
+  const input = 'input-dark text-xs py-1 px-1.5';
+  return (
+    <div className="mt-2 max-w-2xl whitespace-normal rounded-lg p-3 space-y-2" style={{ background: 'rgba(239,68,68,0.06)', border: '1px solid rgba(239,68,68,0.2)' }}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <label className="flex items-center gap-1.5 text-gray-300">Came back on <input type="date" value={returnedOn} onChange={e => setReturnedOn(e.target.value)} className={`${input} w-36`} /></label>
+        <label className="flex items-center gap-1.5 text-gray-300">Why
+          <select value={reason} onChange={e => setReason(e.target.value as ReturnReason | '')} className={input}>
+            <option value="">Not sure</option>
+            <option value="NSF">Not enough money (NSF)</option>
+            <option value="STOP_PAYMENT">They stopped payment</option>
+            <option value="ACCOUNT_CLOSED">Their account is closed</option>
+            <option value="OTHER">Something else</option>
+          </select>
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <label className="flex items-center gap-1.5 text-gray-300" title="What your bank charged you for the returned item: recorded as an expense on the property">Your bank's fee $
+          <input type="number" min={0} step="0.01" value={bankFee} onChange={e => setBankFee(e.target.value)} placeholder="none" className={`${input} w-20`} /></label>
+        <label className="flex items-center gap-1.5 text-gray-300" title="A returned-payment fee, as your lease allows: owed with this month's rent">Charge the tenant a fee $
+          <input type="number" min={0} step="0.01" value={tenantFee} onChange={e => setTenantFee(e.target.value)} placeholder="none" className={`${input} w-20`} /></label>
+      </div>
+      {sameCheck.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-gray-400">Logged from the same {thing}:</p>
+          {sameCheck.map(x => (
+            <label key={x.id} className="flex items-center gap-2 text-gray-300">
+              <input type="checkbox" checked={also.has(x.id)} onChange={e => setAlso(s => { const n = new Set(s); if (e.target.checked) n.add(x.id); else n.delete(x.id); return n; })} />
+              {money(Number(x.amount))} for {fmtDate(x.periodDate, 'MMM yyyy')}
+            </label>
+          ))}
+        </div>
+      )}
+      <p className="text-gray-500">
+        The {money(total)} {thing} comes off the tenant's rent: what it paid{months ? ` for ${months}` : ''} is owed again, and the past due after it and every later payment goes up by it.
+        {fee > 0 ? ` The ${money(fee)} fee is owed with ${fmtDate(`${returnedOn.slice(0, 7)}-01`, 'MMMM')}'s rent.` : ''} It stays in this history as bounced, with Undo.
+      </p>
+      <div className="flex items-center gap-3">
+        <button onClick={() => void save()} disabled={busy} className="rounded px-3 py-1 text-xs font-medium text-white disabled:opacity-50" style={{ background: '#b91c1c' }}>{busy ? 'Saving…' : `Mark ${money(total)} bounced`}</button>
+        <button onClick={onCancel} disabled={busy} className="text-gray-500 hover:text-gray-300">Cancel</button>
+        {err && <span className="text-red-400">{err}</span>}
+      </div>
+    </div>
   );
 }
 
@@ -220,7 +345,9 @@ function SetPastDueRow({ leaseId, payment, current, onCancel, onSaved }: { lease
 /** One logged payment opened for correction: month, date, amount, where it
  *  goes, method, status and notes. The server re-splits current rent and
  *  arrears on save, and puts back what a deleted payment took off arrears. */
-function PaymentEditRow({ payment: p, onCancel, onSaved }: { payment: RentPayment; onCancel: () => void; onSaved: () => void }) {
+function PaymentEditRow({ payment: p, sameCheck, lastTenantFee, onCancel, onSaved }: { payment: RentPayment; sameCheck: RentPayment[]; lastTenantFee: number | null; onCancel: () => void; onSaved: () => void }) {
+  const [bouncing, setBouncing] = useState(false);
+  const canBounce = p.method !== 'CASH' && p.method !== 'CREDIT';
   const [f, setF] = useState({
     month: p.periodDate.slice(0, 7),
     paidDate: p.paidDate.slice(0, 10),
@@ -333,8 +460,12 @@ function PaymentEditRow({ payment: p, onCancel, onSaved }: { payment: RentPaymen
           <button onClick={toUtilities} disabled={busy} className="text-sky-400 hover:text-sky-300 ml-3" title="The tenant paid utilities back with this, not rent">It was utilities</button>
         )}
         <button onClick={() => (moving ? setMoving(null) : void startMove())} disabled={busy} className="text-amber-400 hover:text-amber-300 ml-3" title="Logged on the wrong tenant">{moving ? 'Keep it here' : 'Move to another tenant…'}</button>
+        {canBounce && (
+          <button onClick={() => setBouncing(b => !b)} disabled={busy} className="text-red-400 hover:text-red-300 ml-3" title="The check came back unpaid, or the payment was reversed: it comes off their rent and stays listed as bounced">{bouncing ? 'Not bounced' : 'Bounced…'}</button>
+        )}
         <button onClick={remove} disabled={busy} className="text-red-400 hover:text-red-300 ml-3">Delete</button>
         {err && <span className="text-red-400 ml-3 whitespace-normal">{err}</span>}
+        {bouncing && <BounceForm payment={p} sameCheck={sameCheck} lastTenantFee={lastTenantFee} onCancel={() => setBouncing(false)} onDone={onSaved} />}
         {moving && (
           <div className="mt-2 max-w-xl whitespace-normal">
             <LeasePicker leases={moving} value="" onChange={id => void moveTo(id)} emptyLabel="Choose the tenant it belongs to…" />

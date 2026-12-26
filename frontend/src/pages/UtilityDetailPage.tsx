@@ -1,6 +1,8 @@
 import UrgentNotices from '../components/UrgentNotices';
+import ExternalLink from '../components/ui/ExternalLink';
 import CodeFromSelect from '../components/utility/CodeFromSelect';
 import InsurerRecordsDialog from '../components/InsurerRecordsDialog';
+import ProviderActivityDialog from '../components/utility/ProviderActivityDialog';
 import AutopayDialog from '../components/utility/AutopayDialog';
 import { FEE_LINE, FEE_KIND_IDS, FEE_KIND_LABELS, billOwnFees, paymentFees, feeKindPhrase, feesPaidParts, type FeeKind } from '../lib/feeKinds';
 import { useCallback, useEffect, useState, useMemo, useRef } from 'react';
@@ -11,11 +13,11 @@ import { bankAccountLabel } from '../lib/bankAccountLabel';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   getUtility, syncUtility, cancelFetch, deleteUtility, updateUtility, getStatementDownloadUrl,
-  getPaymentPlan, createPaymentPlan, updatePaymentPlan, deletePaymentPlan,
+  getPaymentPlan, createPaymentPlan, updatePaymentPlan, deletePaymentPlan, planStillOn,
   upsertUtilityLoan, deleteUtilityLoan, patchStatement, createStatement, deleteStatement, markStatementUnpaid,
   revealUtilityAccountNumber, createPayment, createSplitPayment, updatePayment, deletePayment,
   getBankAccounts, getCostSettings, updateCostSettings, getLoans, getLoanPayments,
-  getInsurancePolicies, updateInsurancePolicy, recheckAccount, type AccountRecheckResult,
+  getInsurancePolicies, updateInsurancePolicy, recheckAccount, openPropertyFile, type AccountRecheckResult,
 } from '../api/client';
 import api from '../api/client';
 import { CADENCE_LABELS } from '../lib/cadence';
@@ -26,7 +28,7 @@ import { Pill, Skeleton, EmptyState, LoadFailed } from '../components/ui';
 import MoreMenu from '../components/ui/MoreMenu';
 import { format, isAfter } from 'date-fns';
 import { monthKey, fmtDate, yearOf, todayISO, billMonthLabel } from '../lib/date';
-import { downPaymentDue, downPaymentToLog } from '../lib/planDownPayment';
+import { downPaymentDue, downPaymentToLog, cancelledDeferred, planInstallments, planProgress } from '../lib/planDownPayment';
 import { projectLoanBalance } from '../lib/loanMath';
 import LoanComponentsPanel from '../components/LoanComponentsPanel';
 import BillPicker, { emptyBillPick, splitAllocations, type BillPickerValue } from '../components/payments/BillPicker';
@@ -45,7 +47,10 @@ import { scrollIntoRoot } from '../lib/scrollIntoRoot';
 import { useDataRefresh } from '../lib/dataChanged';
 import { useSyncRun, syncRunLine } from '../lib/useSyncRun';
 import FinancedOnBill from '../components/utility/FinancedOnBill';
+import PromisedCredits from '../components/utility/PromisedCredits';
+import type { PromisedCreditT } from '../api/client';
 import TodoList from '../components/todos/TodoList';
+import Overlay from '../components/ui/Overlay';
 
 // The name a bill goes by everywhere on this page: the period it covers, not
 // the month it was issued in. Insurance and haulers bill in advance, so two
@@ -54,12 +59,8 @@ import TodoList from '../components/todos/TodoList';
 // and the payment form offered two identical choices. A bill covering more
 // than one month is named by its span.
 /**
- * A bill is named for the month it was issued — the August bill is the one
- * dated August 1, whatever month's service it covers. The service period
- * is printed on the row beneath the name, so nothing is lost; naming rows
- * by the period made every bill read a month early ("Jul 2026" for the bill
- * that arrived in August). A bill with no issue date falls back to its
- * period end.
+ * A bill is named for the month it was billed — the August bill is the one dated in August, whatever month's service
+ * it covers (two billed in one month told apart, lib/billMonths.ts). The service period is printed beneath the name.
  */
 function periodLabel(s: any): string {
   return billMonthLabel(s);
@@ -73,6 +74,8 @@ function fmtMoney(v?: number | string | null) {
 type Tab = 'statements' | 'payments' | 'fees' | 'charges';
 
 // ── Payment Plan Modal ────────────────────────────────────────────────────────
+const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
+
 function PaymentPlanModal({
   accountId, existing, onClose, onSave,
 }: { accountId: string; existing: any | null; onClose: () => void; onSave: (p: any) => void }) {
@@ -97,6 +100,8 @@ function PaymentPlanModal({
     const paid = Number(existing.totalAmount) - downOff - Number(existing.remainingBalance);
     return m > 0 && paid > 0 ? String(Math.round(paid / m)) : '';
   });
+  // Where the leftover goes when the amount is not a whole number of installments (most providers put it on the last).
+  const [remainderOn, setRemainderOn] = useState<string>(existing?.remainderOn ?? 'LAST');
   const [saving, setSaving] = useState(false);
 
   const totalNum = parseFloat(total) || 0;
@@ -108,7 +113,10 @@ function PaymentPlanModal({
   const months = monthlyNum > 0 ? Math.round((financed / monthlyNum) * 100) / 100 : null;
   // A down payment due on a date and not ticked paid is still owed on the plan.
   const downOwed = downNum > 0 && !!downDue && !downPaid;
-  const remaining = Math.max(0, financed - madeNum * monthlyNum + (downOwed ? downNum : 0));
+  const schedule = planInstallments({ totalAmount: totalNum, downPayment: downNum, monthlyAmount: monthlyNum, remainderOn });
+  const whole = monthlyNum > 0 ? Math.floor((financed + 0.005) / monthlyNum) : 0;
+  const leftover = monthlyNum > 0 ? Math.round((financed - whole * monthlyNum) * 100) / 100 : 0;
+  const remaining = Math.max(0, financed - schedule.slice(0, madeNum).reduce((t, a) => t + a, 0) + (downOwed ? downNum : 0));
 
   async function handleSave() {
     if (!total || !monthly) return;
@@ -124,6 +132,7 @@ function PaymentPlanModal({
         startDate,
         description: desc || undefined,
         installmentsMade: madeNum > 0 ? madeNum : undefined,
+        remainderOn: leftover > 0.005 ? remainderOn : null,
       });
       onSave(plan);
       onClose();
@@ -131,7 +140,7 @@ function PaymentPlanModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
       <div className="rounded-2xl p-6 w-96 space-y-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.1)' }}>
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold text-white">Payment Plan</h3>
@@ -170,6 +179,30 @@ function PaymentPlanModal({
                 {feeNum > 0 ? ` · ${fmtMoney(monthlyNum + feeNum)} paid each month` : ''}.</>
             )}
           </p>
+          {/* Not a whole number of installments: where the provider puts what is left over. */}
+          {leftover > 0.005 && whole > 0 && (
+            <div className="rounded-lg p-2.5 space-y-1.5" style={{ background: 'rgba(245,166,35,0.06)', border: '1px solid rgba(245,166,35,0.18)' }}>
+              <label className="text-xs text-gray-300 block">The {fmtMoney(leftover)} left over goes on</label>
+              <div className="flex flex-wrap items-center gap-2">
+                <select value={/^\d+$/.test(remainderOn) ? 'N' : remainderOn} onChange={e => setRemainderOn(e.target.value === 'N' ? String(Math.min(whole, 2)) : e.target.value)}
+                  className="rounded-lg px-2 py-1.5 text-xs text-white bg-black/30 border border-white/10 focus:outline-none focus:border-amber-500">
+                  <option value="LAST">the last installment</option>
+                  <option value="FIRST">the first installment</option>
+                  <option value="N">installment number…</option>
+                  <option value="OWN">an installment of its own</option>
+                </select>
+                {/^\d+$/.test(remainderOn) && (
+                  <input type="number" min={1} max={whole} value={remainderOn} onChange={e => setRemainderOn(String(Math.min(whole, Math.max(1, parseInt(e.target.value, 10) || 1))))}
+                    className="w-16 rounded-lg px-2 py-1.5 text-xs text-white bg-black/30 border border-white/10 focus:outline-none focus:border-amber-500" />
+                )}
+              </div>
+              <p className="text-[11px] text-gray-400">
+                {schedule.length} installments: {remainderOn === 'OWN'
+                  ? `${whole} × ${fmtMoney(monthlyNum)} and ${fmtMoney(leftover)}`
+                  : `${schedule.length - 1} × ${fmtMoney(monthlyNum)} and ${fmtMoney(monthlyNum + leftover)} as the ${ordinal(schedule.findIndex(a => Math.abs(a - monthlyNum) > 0.005) + 1)}`}.
+              </p>
+            </div>
+          )}
           {downNum > 0 && (
             <div className="grid grid-cols-2 gap-3 items-end">
               <div>
@@ -218,7 +251,7 @@ function PaymentPlanModal({
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -270,7 +303,7 @@ function LoanModal({ accountId, existing, arrears, onClose, onSave }: {
   const labelCls = 'text-xs text-gray-400 block mb-1';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 overflow-y-auto py-8">
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 overflow-y-auto py-8">
       <div className="rounded-2xl p-6 w-full max-w-md space-y-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.1)' }}>
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold text-white">Loan Details</h3>
@@ -338,12 +371,14 @@ function LoanModal({ accountId, existing, arrears, onClose, onSave }: {
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
-function LoanCard({ loan, accountId, arrears, onUpdate, onDelete }: {
+function LoanCard({ loan, accountId, arrears, onUpdate, onDelete, insurance }: {
   loan: any; accountId: string; arrears?: number | null; onUpdate: (l: any) => void; onDelete: () => void;
+  /** On an insurance account it is the premium finance agreement that pays the policy: how the premium is paid, not a loan of the owner's. */
+  insurance?: boolean;
 }) {
   const [showEdit, setShowEdit] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -369,8 +404,11 @@ function LoanCard({ loan, accountId, arrears, onUpdate, onDelete }: {
   const pct     = originalAmount != null && paidOff != null && originalAmount > 0
     ? Math.min(100, (paidOff / originalAmount) * 100) : null;
 
+  // A premium finance agreement's own terms, from its notes ("finance charge $97.80 over the term").
+  const financeCharge = insurance ? Number(String(loan.notes ?? '').match(/finance charge \$([\d,]+(?:\.\d{2})?)/i)?.[1]?.replace(/,/g, '') ?? NaN) : NaN;
+
   async function handleRemove() {
-    if (!confirm('Unlink this loan from the account?')) return;
+    if (!confirm(insurance ? 'Unlink this premium financing from the account?' : 'Unlink this loan from the account?')) return;
     setRemoving(true);
     try { await deleteUtilityLoan(accountId); onDelete(); } finally { setRemoving(false); }
   }
@@ -384,19 +422,20 @@ function LoanCard({ loan, accountId, arrears, onUpdate, onDelete }: {
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold text-white">{loan.lender}</span>
               <span className="text-xs px-1.5 py-0.5 rounded" style={{ background: 'rgba(99,102,241,0.15)', color: '#a5b4fc' }}>
-                {LOAN_TYPE_LABELS[loan.loanType] || loan.loanType}
+                {insurance ? 'Premium financing' : LOAN_TYPE_LABELS[loan.loanType] || loan.loanType}
               </span>
             </div>
-            {loan.accountLast4 && <p className="text-xs text-gray-500 mt-0.5">····{loan.accountLast4}</p>}
+            {loan.accountLast4 && <p className="text-xs text-gray-500 mt-0.5">{insurance ? 'Agreement ' : ''}····{loan.accountLast4}</p>}
+            {insurance && <p className="text-xs text-gray-500 mt-0.5">Pays the policy's premium in monthly installments — the installments are this account's bills, counted as insurance.</p>}
           </div>
           <div className="flex gap-2">
             {loan.id && (
               <Link to={`/loans/${loan.id}`} className="text-xs text-indigo-400 hover:text-indigo-300 px-2 py-1 rounded transition-colors" style={{ background: 'rgba(99,102,241,0.08)' }}>
-                Full details →
+                {insurance ? 'Payments →' : 'Full details →'}
               </Link>
             )}
             <button onClick={() => setShowEdit(true)} className="text-xs text-gray-500 hover:text-white px-2 py-1 rounded" style={{ background: 'rgba(255,255,255,0.06)' }}>Edit</button>
-            <button onClick={handleRemove} disabled={removing} className="text-xs text-red-400 hover:text-red-300 px-2 py-1 rounded" style={{ background: 'rgba(255,0,0,0.08)' }}>Remove</button>
+            <button onClick={handleRemove} disabled={removing} className="text-xs text-red-400 hover:text-red-300 px-2 py-1 rounded" style={{ background: 'rgba(255,0,0,0.08)' }}>{insurance ? 'Unlink' : 'Remove'}</button>
           </div>
         </div>
 
@@ -412,22 +451,23 @@ function LoanCard({ loan, accountId, arrears, onUpdate, onDelete }: {
             </div>
             <div className="flex justify-between text-xs text-gray-600 mt-1">
               <span>{pct.toFixed(1)}% paid off</span>
-              {originalAmount != null && <span>of {fmtMoney(originalAmount)}</span>}
+              {originalAmount != null && <span>of {fmtMoney(originalAmount)}{insurance ? ' in premiums' : ''}</span>}
             </div>
           </div>
         )}
 
         {/* Key stats */}
         <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-xs">
-          {interestRate    != null && <div><span className="text-gray-500">Interest rate: </span><span className="text-white font-medium">{interestRate.toFixed(3)}%</span></div>}
+          {interestRate    != null && <div><span className="text-gray-500">{insurance ? 'APR' : 'Interest rate'}: </span><span className="text-white font-medium">{interestRate.toFixed(insurance ? 2 : 3)}%</span></div>}
+          {Number.isFinite(financeCharge) && <div><span className="text-gray-500">Finance charge: </span><span className="text-white font-medium">{fmtMoney(financeCharge)}</span><span className="text-gray-600"> over the agreement</span></div>}
           {monthlyPayment  != null && <div><span className="text-gray-500">Monthly payment: </span><span className="text-white font-medium">{fmtMoney(monthlyPayment)}</span></div>}
           {downPayment     != null && downPayment > 0 && <div><span className="text-gray-500">Down payment: </span><span className="text-white font-medium">{fmtMoney(downPayment)}</span>{originalAmount != null && <span className="text-gray-600"> · {fmtMoney(originalAmount - downPayment)} financed</span>}</div>}
-          {termsRemaining  != null && <div><span className="text-gray-500">Terms remaining: </span><span className="text-white font-medium">~{termsRemaining} mo</span></div>}
-          {maturityDate    != null && <div><span className="text-gray-500">Maturity: </span><span className="text-white font-medium">{format(maturityDate, 'MMM yyyy')}</span></div>}
-          {originationDate != null && <div><span className="text-gray-500">Originated: </span><span className="text-gray-300">{format(originationDate, 'MMM d, yyyy')}</span></div>}
+          {termsRemaining  != null && <div><span className="text-gray-500">{insurance ? 'Payments left' : 'Terms remaining'}: </span><span className="text-white font-medium">~{termsRemaining}{insurance ? '' : ' mo'}</span></div>}
+          {maturityDate    != null && <div><span className="text-gray-500">{insurance ? 'Last payment' : 'Maturity'}: </span><span className="text-white font-medium">{format(maturityDate, 'MMM yyyy')}</span></div>}
+          {originationDate != null && <div><span className="text-gray-500">{insurance ? 'Agreement made' : 'Originated'}: </span><span className="text-gray-300">{format(originationDate, 'MMM d, yyyy')}</span></div>}
         </div>
-        {loan.notes && <p className="text-xs text-gray-500 mt-2 italic">{loan.notes}</p>}
-        {loan.id && <LoanComponentsPanel loan={loan} onChange={onUpdate} compact />}
+        {loan.notes && !insurance && <p className="text-xs text-gray-500 mt-2 italic">{loan.notes}</p>}
+        {loan.id && !insurance && <LoanComponentsPanel loan={loan} onChange={onUpdate} compact />}
       </div>
     </>
   );
@@ -583,23 +623,12 @@ function EscrowFunding({ account, policy, onAccountChange }: {
 }
 
 // ── Payment Plan Card ─────────────────────────────────────────────────────────
-/**
- * An arrangement whose installment the bills carried, and whose newest bill carries none: perhaps the provider
- * cancelled it (missed installments) — the date of that bill, for the card to ask. Null otherwise.
- */
-function planDroppedOn(plan: any, statements: any[]): string | null {
-  if (!plan || plan.status !== 'ACTIVE') return null;
-  const since = String(plan.startDate ?? '').slice(0, 10);
-  const after = statements.filter(s => !s.isScheduled && !s.isDownPayment && String(s.statementDate ?? '').slice(0, 10) >= since)
-    .sort((a, b) => String(b.statementDate).localeCompare(String(a.statementDate)));
-  if (after.length < 2) return null;
-  const [latest, ...before] = after;
-  return Number(latest.paymentPlanAmount ?? 0) <= 0 && before.some(s => Number(s.paymentPlanAmount ?? 0) > 0) ? String(latest.statementDate) : null;
-}
+/** The signs that the provider cancelled the arrangement (backend lib/planCheck.ts, `planCheck` on the account). */
+type PlanCheckView = { sure: boolean; likely: boolean; signs: string[]; on: string; dismissed: boolean };
 
 function PaymentPlanCard({
-  plan, accountId, onUpdate, onDelete, provider, droppedOn, onLogDown,
-}: { plan: any; accountId: string; onUpdate: (p: any) => void; onDelete: () => void; provider?: string; droppedOn?: string | null;
+  plan, accountId, onUpdate, onDelete, provider, onLogDown,
+}: { plan: any; accountId: string; onUpdate: (p: any) => void; onDelete: () => void; provider?: string;
   /** Opens Log payment filled in with the down payment (amount, date). */
   onLogDown?: (amount: number, date: string) => void }) {
   // Ended before it was paid off: who ended it, when, and why.
@@ -628,7 +657,11 @@ function PaymentPlanCard({
   const paid = total - remaining;
   const pct = total > 0 ? Math.min(100, (paid / total) * 100) : 0;
   // Installments left: what remains less a down payment still due (paid on its own, not in installments).
-  const monthsLeft = monthly > 0 ? Math.ceil(Math.max(0, remaining - (downPaymentDue(plan)?.amount ?? 0)) / monthly) : null;
+  // From the plan's own schedule: the leftover on the last installment makes 12, not 13 (lib/planDownPayment.ts planProgress).
+  const progress = planProgress(plan);
+  const monthsLeft = monthly > 0 ? progress.left : null;
+  const schedule = planInstallments(plan);
+  const odd = schedule.findIndex(a => Math.abs(a - monthly) > 0.005);
   const isCompleted = !isCancelled && (plan.status === 'COMPLETED' || remaining <= 0);
 
   async function handleApplyPayment() {
@@ -682,7 +715,7 @@ function PaymentPlanCard({
         {/* Ended before it was paid off: when, by whom, and that what it deferred is owed again. */}
         {isCancelled && (
           <p className="text-xs text-red-300 mb-3">
-            {plan.cancelledBy === 'OWNER' ? 'You stopped it' : `${provider || 'The provider'} cancelled it`}{plan.cancelledAt ? ` ${fmtDate(plan.cancelledAt, 'MMM d, yyyy')}` : ''}{plan.cancelReason ? ` — ${plan.cancelReason}` : ''}.
+            {plan.cancelledBy === 'OWNER' ? 'You stopped it' : `${provider || 'The provider'} cancelled it`}{plan.cancelledAt ? ` ${fmtDate(plan.cancelledAt, 'MMM d, yyyy')}` : ''}{plan.cancelReason ? ` — ${String(plan.cancelReason).replace(/[.\s]+$/, '')}` : ''}.
             {' '}The {fmtMoney(remaining)} it still deferred is due again with the bills, as past due.
           </p>
         )}
@@ -706,12 +739,6 @@ function PaymentPlanCard({
           </div>
         )}
         {/* The bills carried its installment, and the newest one carries none: the provider may have cancelled it. */}
-        {!isCancelled && !ending && droppedOn && (
-          <p className="text-xs text-amber-400 mb-3">
-            The newest bill ({fmtDate(droppedOn, 'MMM d')}) charges no arrangement installment. If {provider || 'the provider'} cancelled the plan,{' '}
-            <button onClick={() => setEnding({ by: 'PROVIDER', on: String(droppedOn).slice(0, 10), reason: '' })} className="underline hover:text-amber-300">mark it cancelled</button>.
-          </p>
-        )}
 
         {/* Progress bar */}
         <div className="mb-3">
@@ -753,8 +780,9 @@ function PaymentPlanCard({
           </div>
           {monthsLeft != null && !isCompleted && !isCancelled && (
             <div>
-              <span className="text-gray-500">Est. payoff: </span>
-              <span className="text-white font-medium">~{monthsLeft} month{monthsLeft !== 1 ? 's' : ''}</span>
+              <span className="text-gray-500">Installments left: </span>
+              <span className="text-white font-medium">{monthsLeft} of {progress.count}</span>
+              {odd >= 0 && <span className="text-gray-500"> · the {ordinal(odd + 1)} is {fmtMoney(schedule[odd]!)}</span>}
             </div>
           )}
           {plan.startDate && (
@@ -1321,12 +1349,25 @@ export default function UtilityDetailPage() {
   // on a portal that lists bills one by one, an overdue bill is outside the newest one's total.
   const olderOpen = runningTotal != null ? 0 : olderOpenBills(statements, payments, paidMap).total;
   // Owed now, the same on the computer and the phone.
-  const owedNow = runningTotal ?? Number(((isLatestPaid ? 0 : (latestTotalDue ?? latestAmt ?? 0)) + olderOpen).toFixed(2));
+  // A cancelled arrangement whose installments were on the bills: what it still deferred is owed beside them until the
+  // provider's next bill adds it to the past due (lib/planDownPayment.ts cancelledDeferred).
+  const deferredBack = cancelledDeferred(plan, statements);
+  // Credits the provider promised and has not billed yet (services/promisedCredits.ts): not owed, so not in Owed now.
+  const credits: PromisedCreditT[] = ((account as any)?.promisedCredits ?? []).map((c: any) => ({ ...c, amount: Number(c.amount) }));
+  const creditedNow = Number(credits.filter(c => c.status === 'PENDING').reduce((t, c) => t + c.amount, 0).toFixed(2));
+  const owedBeforeCredits = Number(((runningTotal ?? ((isLatestPaid ? 0 : (latestTotalDue ?? latestAmt ?? 0)) + olderOpen)) + deferredBack).toFixed(2));
+  const owedNow = creditedNow > 0 ? Math.max(0, Number((owedBeforeCredits - creditedNow).toFixed(2))) : owedBeforeCredits;
 
   // Every hook above the early returns: one below them crashed the page once the account loaded.
   const [recheck, setRecheck] = useState<{ running: boolean; result: AccountRecheckResult | null; error?: string } | null>(null);
   const [insurerRecords, setInsurerRecords] = useState(false);
+  // Check against the provider's account activity (components/utility/ProviderActivityDialog.tsx).
+  const [activityCheck, setActivityCheck] = useState(false);
+  // Settling whether the provider cancelled the arrangement (the balance box's It was cancelled / It's still on).
+  const [planBusy, setPlanBusy] = useState(false);
   const [autopayOpen, setAutopayOpen] = useState(false);
+  // The Credits promised form (components/utility/PromisedCredits.tsx), opened from More too.
+  const [creditsOpen, setCreditsOpen] = useState(false);
   if (loading) return <div className="p-6 space-y-4"><Skeleton className="h-24" /><Skeleton className="h-64" /></div>;
   if (!account) return <LoadFailed what="this account" error={loadError ?? { response: { status: 404 } }} onRetry={loadAccount} back={{ to: '/bills', label: 'Back to bills' }} />;
 
@@ -1376,7 +1417,7 @@ export default function UtilityDetailPage() {
               <BillPicker className="sm:col-span-2" statements={statements} payments={payments}
                 amount={parseFloat(payForm.amount) || 0} value={bill} onChange={setBill}
                 onLateFee={amt => setFeeRows(rows => [...rows.filter(r => !(r.kind === 'late' && !(parseFloat(r.amount) > 0))), { kind: 'late', amount: amt.toFixed(2) }])}
-                plan={plan && plan.status === 'ACTIVE' && Number(plan.remainingBalance) > 0 ? { installment: Number(plan.monthlyAmount), fee: plan.installmentFee != null ? Number(plan.installmentFee) : null, agreement: String(plan.description ?? '').match(/Agreement (\d+)/)?.[1] ?? null, downPayment: downPaymentToLog(plan) } : null} />
+                plan={plan && plan.status === 'ACTIVE' && Number(plan.remainingBalance) > 0 ? { installment: planProgress(plan).next ?? Number(plan.monthlyAmount), fee: plan.installmentFee != null ? Number(plan.installmentFee) : null, agreement: String(plan.description ?? '').match(/Agreement (\d+)/)?.[1] ?? null, downPayment: downPaymentToLog(plan) } : null} />
               <PaymentSourcePicker accounts={bankAccounts} paymentMethod={payForm.paymentMethod}
                 value={payForm.bankAccountId} onChange={id => setPayForm(f => ({ ...f, bankAccountId: id }))}
                 card={newCard} onCardChange={setNewCard} />
@@ -1458,6 +1499,27 @@ export default function UtilityDetailPage() {
 
   // Why the balance is what it is: paid, past due, on a plan, deferred to
   // the true-up, the penalty date. Shared by the desktop stats and the phone.
+  // The provider may have cancelled the arrangement (backend services/planCheck.ts): the owner settles it here.
+  const planCheck: PlanCheckView | null = (account as any)?.planCheck ?? null;
+  async function markPlanCancelled() {
+    if (!planCheck) return;
+    setPlanBusy(true);
+    try { setPlan(await updatePaymentPlan(accountId!, { cancel: { by: 'PROVIDER', on: planCheck.on, reason: planCheck.signs[0] ?? null } })); toast('Marked cancelled — what it deferred is past due again.'); await reloadAccount(); }
+    catch { toast('Could not mark it cancelled.', 'error'); }
+    finally { setPlanBusy(false); }
+  }
+  async function keepPlan() {
+    setPlanBusy(true);
+    try { await planStillOn(accountId!); toast('Kept as in force — Sollux asks again only if something new shows.'); await reloadAccount(); }
+    catch { toast('Could not save that.', 'error'); }
+    finally { setPlanBusy(false); }
+  }
+  async function reinstatePlan() {
+    setPlanBusy(true);
+    try { setPlan(await updatePaymentPlan(accountId!, { reinstate: true })); toast('Reinstated.'); await reloadAccount(); }
+    catch { toast('Could not reinstate it.', 'error'); }
+    finally { setPlanBusy(false); }
+  }
   const balanceSub = latestStmt && coveredByCredit(latestStmt)
               ? (
                 <span className="text-emerald-400">
@@ -1470,7 +1532,8 @@ export default function UtilityDetailPage() {
               : (
                 <span>
                   {(() => {
-                    const carried = (runningPastDue ?? latestPastDue ?? 0) + olderOpen;
+                    // A cancelled arrangement's balance no bill carries yet is past due with the rest (cancelledDeferred).
+                    const carried = (runningPastDue ?? latestPastDue ?? 0) + olderOpen + deferredBack;
                     const active = plan && plan.status === 'ACTIVE' ? plan : null;
                     const installmentBilled = Number(latestStmt?.paymentPlanAmount ?? 0) > 0;
                     // Under an arrangement the deferred balance is owed, not
@@ -1485,7 +1548,9 @@ export default function UtilityDetailPage() {
                     // Installments start with the first bill after the plan began (SDG&E's go on the bills that follow
                     // it): a plan made after the newest bill asks for none yet.
                     const installmentsStarted = !!active && !!latestStmt && String(latestStmt.statementDate ?? '').slice(0, 10) >= String(active.startDate ?? '').slice(0, 10);
-                    const installment = !downLeft && installmentsStarted ? Math.min(Number(active?.monthlyAmount ?? 0), onPlan) + Number(active?.installmentFee ?? 0) : 0;
+                    // The next installment as the plan's schedule has it (the one carrying the leftover asks for all of it).
+                    const nextInst = active ? (planProgress(active).next ?? Number(active.monthlyAmount ?? 0)) : 0;
+                    const installment = !downLeft && installmentsStarted ? Math.min(nextInst, onPlan) + Number(active?.installmentFee ?? 0) : 0;
                     // What is owed outside the plan is Owed now (every payment counted, the true-up's deferral left
                     // out) less what the plan defers: the past due it does not take, and this bill's own part. It was
                     // the bill's whole charge (true-up deferral included) + a past due counting money already paid +
@@ -1521,6 +1586,26 @@ export default function UtilityDetailPage() {
                         )}
                         {active && installmentBilled && latestTotalDue != null && (
                           <span className="text-gray-500 block">Account balance {fmtMoney(latestTotalDue + onPlan)} incl. plan</span>
+                        )}
+                        {/* The provider may have cancelled the arrangement: the signs, and the owner's word on it. */}
+                        {active && planCheck && !planCheck.dismissed && (
+                          <span className="block mt-2 rounded-lg px-2.5 py-2 text-amber-300" style={{ background: 'rgba(245,166,35,0.08)' }}>
+                            <span className="block font-medium">{account?.providerName ?? 'The provider'} may have cancelled the payment arrangement</span>
+                            <span className="block text-amber-200/80">{planCheck.signs.join(' ')} If it did, the {fmtMoney(Number(active.remainingBalance))} it deferred is past due again.</span>
+                            <span className="flex flex-wrap gap-2 mt-1.5">
+                              <button onClick={() => void markPlanCancelled()} disabled={planBusy} className="px-2.5 py-1 rounded-md font-medium text-black bg-amber-500 disabled:opacity-50">It was cancelled</button>
+                              <button onClick={() => void keepPlan()} disabled={planBusy} className="px-2.5 py-1 rounded-md text-gray-300 hover:text-white disabled:opacity-50" style={{ background: 'rgba(255,255,255,0.06)' }}>It's still on</button>
+                            </span>
+                          </span>
+                        )}
+                        {/* Cancelled: nothing is deferred any more — all of it is owed now. */}
+                        {plan?.status === 'CANCELLED' && (
+                          <span className="block mt-1 text-red-300">
+                            Payment arrangement {plan.cancelledBy === 'OWNER' ? 'stopped' : `cancelled by ${account?.providerName ?? 'the provider'}`}{plan.cancelledAt ? ` ${fmtDate(plan.cancelledAt, 'MMM d')}` : ''}
+                            {Number(plan.remainingBalance) > 0.005 ? <> — the {fmtMoney(Number(plan.remainingBalance))} it deferred is {deferredBack > 0.005 ? 'owed now (in Owed now; the next bill adds it to the past due)' : 'past due again'}</> : null}.
+                            {owedNow > 0.005 && <span className="block text-gray-300">Pay {fmtMoney(owedNow)} to bring the account current, or ask {account?.providerName ?? 'them'} for a new arrangement.</span>}
+                            <button onClick={() => void reinstatePlan()} disabled={planBusy} className="text-gray-500 hover:text-gray-300 underline">Reinstated?</button>
+                          </span>
                         )}
                         {/* Net metering: what this bill deferred, the deferred
                             balance, and when it settles. */}
@@ -1558,6 +1643,26 @@ export default function UtilityDetailPage() {
                   })()}
                 </span>
               );
+  // A credit the provider promised, taken off above until the bill shows it (components/utility/PromisedCredits.tsx).
+  const pendingCredits = credits.filter(c => c.status === 'PENDING');
+  const balanceLine = creditedNow > 0 ? (
+    <>
+      {balanceSub}
+      <span className="block text-emerald-400 mt-1">
+        Less {fmtMoney(creditedNow)} credit {account?.providerName ?? 'the provider'} promised ({pendingCredits.map(c => c.reason).join(', ')}) — left out until the bill shows it
+        {owedBeforeCredits - creditedNow < -0.005 && <span className="block">{fmtMoney(creditedNow - owedBeforeCredits)} of it will be a credit on the account</span>}
+      </span>
+    </>
+  ) : balanceSub;
+  const creditsCard = (className: string) => (
+    <PromisedCredits accountId={account!.id} providerName={account!.providerName} credits={credits}
+      bills={(statements as any[]).filter(st => !st.isScheduled).map(st => ({ id: st.id, statementDate: st.statementDate, billMonth: st.billMonth, billNth: st.billNth }))}
+      nextBillOn={(account as any)?.nextFetch?.on ?? null}
+      cycleDays={(account as any)?.nextFetch?.cycleDays ?? null}
+      open={creditsOpen} onOpenChange={setCreditsOpen}
+      onChange={list => { setAccount((prev: any) => prev ? { ...prev, promisedCredits: list } : prev); }}
+      className={className} />
+  );
 
   async function setCadence(billingCadence: string) {
     try {
@@ -1570,7 +1675,8 @@ export default function UtilityDetailPage() {
   // Unknown, a search finds it; Save keeps the one the owner lands on.
   const website: { url: string; source: string } | null = account?.website ?? null;
   const siteLabel = website ? new URL(website.url).hostname.replace(/^www\./, '') : null;
-  const openWebsite = () => void openUrl(website?.url ?? `https://www.google.com/search?q=${encodeURIComponent(`${account?.providerName ?? ''} pay bill online login`)}`);
+  const websiteHref = website?.url ?? `https://www.google.com/search?q=${encodeURIComponent(`${account?.providerName ?? ''} pay bill online login`)}`;
+  const openWebsite = () => void openUrl(websiteHref);
   // Saved PDFs read again with the current reader: a reading fix reaches
   // bills already on file. Runs in the background.
   // Check figures against the PDFs: free, now, with a report of each bill (its state is declared above the early returns).
@@ -1631,6 +1737,7 @@ export default function UtilityDetailPage() {
   // The dialogs, shared by both layouts.
   const modals = (
     <>
+      {activityCheck && <ProviderActivityDialog accountId={account.id} provider={account.providerName} owedNow={owedNow} onClose={() => { setActivityCheck(false); void reloadAccount(); }} />}
       {autopayOpen && (
         <AutopayDialog account={account} statements={statements}
           defaultSince={(statements.filter((x: any) => x.dueDate && !x.isDownPayment && !isEffectivelyPaid(x, payments, resolvedByFuture, paidMap)).slice(0, 12).pop()?.dueDate ?? null) as string | null}
@@ -1673,7 +1780,7 @@ export default function UtilityDetailPage() {
       statements={statements} payments={payments}
       latestId={latestStmt?.id ?? null}
       balance={owedNow}
-      isLatestPaid={isLatestPaid && owedNow <= 0.01} balanceSub={balanceSub}
+      isLatestPaid={isLatestPaid && owedNow <= 0.01} balanceSub={balanceLine}
       momPct={momPct} ytdOperating={ytdTotal} totalPaid={totalPaid} totalFees={totalFees}
       feesData={feesData as any}
       statusOf={(s, idx) => statementStatus(s, payments, statements[idx - 1], s.id === latestStmt?.id, resolvedByFuture, paidMap)}
@@ -1687,6 +1794,8 @@ export default function UtilityDetailPage() {
       siteLabel={siteLabel} openWebsite={openWebsite} saveWebsite={() => void saveWebsite()}
       openPortalLogin={() => setPortalLogin(true)}
       openAutopay={() => setAutopayOpen(true)}
+      openActivityCheck={() => setActivityCheck(true)}
+      openCreditPromised={() => setCreditsOpen(true)}
       lookupPage={lookupPage} lookupLabel={lookupLabel} lookupValue={lookupValue} saveLookupName={saveLookupName}
       payment={{
         open: showPayForm || !!editPaymentId, editing: !!editPaymentId, saving: savingPayment, canSave: !!payForm.amount,
@@ -1699,18 +1808,18 @@ export default function UtilityDetailPage() {
       }}
       arrangements={(loan || plan || account.category === 'INSURANCE') ? (
         <div className="ios-embedded" style={{ marginBottom: 12 }}>
-          {loan && <LoanCard loan={loan} accountId={accountId!} arrears={latestPastDue} onUpdate={setLoan} onDelete={() => setLoan(null)} />}
           {account.category === 'INSURANCE' && (
-            <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account}
+            <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account} financed={loan?.loanType === 'INSTALLMENT_PLAN'}
               onAccountChange={patch => setAccount((prev: any) => prev ? { ...prev, ...patch } : prev)} />
           )}
-          {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} droppedOn={planDroppedOn(plan, statements)} onLogDown={logDownPayment} />}
+          {loan && <LoanCard loan={loan} accountId={accountId!} arrears={latestPastDue} onUpdate={setLoan} onDelete={() => setLoan(null)} insurance={account.category === 'INSURANCE'} />}
+          {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} onLogDown={logDownPayment} />}
         </div>
       ) : null}
       addPlan={() => setShowPlanModal(true)} addLoan={() => setShowLoanModal(true)} hasPlan={!!plan} hasLoan={!!loan}
       financed={<FinancedOnBill accountId={account.id} providerName={account.providerName} compact always={account.category === 'PHONE' || showFinanced} className="mb-3" />}
       addFinanced={() => setShowFinanced(true)}
-      todos={<div className="mb-3"><TodoList accountId={account.id} propertyId={propertyId!} compact title="To do" /></div>}
+      todos={<div className="mb-3">{creditsCard('mb-3')}<TodoList accountId={account.id} propertyId={propertyId!} compact title="To do" collapseKey="sollux:account-todos-collapsed" /></div>}
       charges={<ChargeAnalyticsPanel accountId={account.id} />}
       modals={modals}
     />
@@ -1795,9 +1904,9 @@ export default function UtilityDetailPage() {
                 Autopay{Number(account.autopayDaysBefore ?? 0) > 0 ? ` ${account.autopayDaysBefore}d before due` : ''}{autopayFrom}
               </button>
             )}
-            <button onClick={openWebsite} className="hover:text-gray-300 transition-colors" title={website ? website.url : 'Search for this provider\'s website'}>
+            <ExternalLink href={websiteHref} className="hover:text-gray-300 transition-colors" title={website ? website.url : 'Search for this provider\'s website'}>
               {siteLabel ? `${siteLabel} ↗` : 'Find website ↗'}
-            </button>
+            </ExternalLink>
             {(account as any)?.nextFetch && (account as any)?.hasCredentials && (
               <span title={(account as any).nextFetch.learned
                 ? `Its bills come about every ${(account as any).nextFetch.cycleDays} days (the longest usual gap between its statements), so Sollux fetches from then; if nothing is there yet it tries again after 1, 2, 4 and then 7 days.`
@@ -1841,6 +1950,8 @@ export default function UtilityDetailPage() {
             { label: `${website ? 'Edit' : 'Save'} website link`, onClick: () => void saveWebsite(), title: 'Set the website for this account' },
             { label: account.autopay ? 'Autopay…' : 'Turn on autopay…', onClick: () => setAutopayOpen(true), title: 'The provider takes each bill on its own: Sollux records it paid on that day' },
             { label: 'Check figures against the PDFs', onClick: () => void runRecheck(), title: 'Free: reads the saved PDFs again with the readers that check their own arithmetic, and shows what it changed' },
+            { label: 'Credit promised…', onClick: () => setCreditsOpen(true), title: `A charge ${account.providerName} agreed to take off: left out of Owed now, then checked on the bill it should be on` },
+            { label: `Check against ${account.providerName}'s account activity…`, onClick: () => setActivityCheck(true), title: "Upload the provider's account activity page: Sollux checks each payment went on the charge it was for, and words a message to send them if not" },
             ...(account.category === 'INSURANCE' ? [{ label: `Line up with ${account.providerName}'s records`, onClick: () => setInsurerRecords(true), title: "Upload the insurer's installments and payments pages; every bill and payment is set to match them, after you see the changes" }] : []),
             { label: 'Re-read statements (AI)', onClick: () => void rereadStatements(), title: "Read this account's saved statement PDFs again with the latest reader" },
             ...(account.category === 'ELECTRIC' || account.category === 'SOLAR' ? [{ label: account.hasTrueUp ? 'Turn off true-up' : 'Set true-up (net metering)', onClick: () => void toggleTrueUp() }] : []),
@@ -1886,7 +1997,7 @@ export default function UtilityDetailPage() {
             <p className="text-[13px] text-gray-500 mb-1">Owed now</p>
             {/* A running-balance account: what the bills still owe, as the provider counts it. */}
             <p className="text-[32px] leading-none font-semibold tracking-tight tabular-nums text-white">{fmtMoney(owedNow)}</p>
-            {balanceSub && <p className="text-xs text-gray-500 mt-2">{balanceSub}</p>}
+            {balanceLine && <p className="text-xs text-gray-500 mt-2">{balanceLine}</p>}
           </div>
           <button onClick={() => { setTab('payments'); setEditPaymentId(null); resetPayForm(); setShowPayForm(true); }} className="btn btn-primary text-sm">Log payment</button>
           <dl className="ml-auto grid grid-cols-[auto_auto] gap-x-4 gap-y-1 text-xs">
@@ -1896,6 +2007,20 @@ export default function UtilityDetailPage() {
             {momPct != null && <><dt className="text-gray-500">Last bill vs the one before</dt><dd className={`text-right tabular-nums ${momPct > 0 ? 'text-red-400' : 'text-emerald-400'}`}>{momPct > 0 ? '↑' : '↓'} {Math.abs(momPct).toFixed(1)}%</dd></>}
           </dl>
         </div>
+      </div>
+
+      {/* The payment arrangement and this account's to-dos, under the balance they are about (they were below every bill). */}
+      <div className="px-8 pt-4 space-y-4">
+        {plan && (
+          <div>
+            <p className="text-sm font-medium text-white mb-2">Payment arrangement</p>
+            <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} onLogDown={logDownPayment} />
+          </div>
+        )}
+        {/* Credits the provider promised, waiting for the bill that should show them. */}
+        {creditsCard('')}
+        {/* This account's to-dos (components/todos/TodoList.tsx): every property's are on Home → To do. */}
+        <TodoList accountId={account.id} propertyId={propertyId!} compact title="To do for this account" collapseKey="sollux:account-todos-collapsed" />
       </div>
 
       <div className="px-8 pt-6">
@@ -2065,11 +2190,13 @@ export default function UtilityDetailPage() {
                           <p className="text-xs text-gray-600">billed {fmtDate(s.statementDate, 'MMM d')}</p>
                         )}
                         {isLatest && <p className="text-xs text-gray-500 mt-0.5">Latest</p>}
-                        {s.isScheduled && (
+                        {s.isScheduled && ((s as any).rawDataJson?.termPremium ? (
+                          <p className="text-xs text-sky-400 mt-0.5" title="The policy's premium for its whole term, from the policy document; the carrier's bill replaces it when imported.">Term premium</p>
+                        ) : (
                           <p className="text-xs text-sky-400 mt-0.5" title="From the policy's payment schedule; the carrier's bill replaces it when imported.">
                             {isUpcoming(s) && s.id === filteredStatements.filter(isUpcoming).slice(-1)[0]?.id ? 'Next installment' : 'Scheduled'}
                           </p>
-                        )}
+                        ))}
                       </div>
 
                       {/* Billing period + flags */}
@@ -2531,21 +2658,20 @@ export default function UtilityDetailPage() {
             )
         )}
 
-        {/* The loan, policy or payment arrangement behind the bills, after them (added from More ⋯). */}
-        {(loan || plan || account.category === 'INSURANCE') && (
+        {/* The loan or policy behind the bills, after them (added from More ⋯); a payment arrangement is under the balance. */}
+        {(loan || account.category === 'INSURANCE') && (
           <div className="mt-6 mb-8">
-            <p className="text-sm font-medium text-white mb-3">{loan ? 'Loan' : plan ? 'Payment arrangement' : 'Policy'}</p>
-            {loan && <LoanCard loan={loan} accountId={accountId!} arrears={latestPastDue} onUpdate={setLoan} onDelete={() => setLoan(null)} />}
+            <p className="text-sm font-medium text-white mb-3">{account.category === 'INSURANCE' ? 'Policy' : 'Loan'}</p>
             {account.category === 'INSURANCE' && (
-              <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account}
+              <PolicyCard accountId={accountId!} propertyId={propertyId!} carrier={account.providerName} account={account} financed={loan?.loanType === 'INSTALLMENT_PLAN'}
                 onAccountChange={patch => setAccount((prev: any) => prev ? { ...prev, ...patch } : prev)} />
             )}
-            {plan && <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} droppedOn={planDroppedOn(plan, statements)} onLogDown={logDownPayment} />}
+            {loan && account.category === 'INSURANCE' && <p className="text-sm font-medium text-white mb-3 mt-2">How the premium is paid</p>}
+            {loan && <LoanCard loan={loan} accountId={accountId!} arrears={latestPastDue} onUpdate={setLoan} onDelete={() => setLoan(null)} insurance={account.category === 'INSURANCE'} />}
           </div>
         )}
         <FinancedOnBill accountId={account.id} providerName={account.providerName} always={account.category === 'PHONE' || showFinanced} className="mt-6 mb-8" />
-        {/* This account's to-dos (components/todos/TodoList.tsx): every property's are on Home → To do. */}
-        <div className="mb-8"><TodoList accountId={account.id} propertyId={propertyId!} compact title="To do for this account" /></div>
+        <div className="mb-8" />
       </div>
     </div>
   );
@@ -2625,7 +2751,7 @@ function StatementModal({ accountId, statement, onClose, onSaved }: {
   const fieldCls = 'w-full rounded-lg px-3 py-2 text-sm text-white bg-white/5 border border-white/10 focus:border-amber-500/50 outline-none';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
       <div className="w-full max-w-sm rounded-2xl p-6 space-y-3" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-white">{isEdit ? 'Edit statement' : 'Add statement'}</h3>
@@ -2701,7 +2827,7 @@ function StatementModal({ accountId, statement, onClose, onSaved }: {
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -2784,8 +2910,10 @@ function PolicyEditor({ policy, onClose, onSaved }: { policy: any; onClose: () =
  * account outlives any one policy, so the previous policy stays listed as
  * history once a renewal statement has replaced it.
  */
-function PolicyCard({ accountId, propertyId, carrier, account, onAccountChange }: {
+function PolicyCard({ accountId, propertyId, carrier, account, onAccountChange, financed }: {
   accountId: string; propertyId: string; carrier: string; account: any; onAccountChange: (patch: Record<string, unknown>) => void;
+  /** A premium finance agreement pays it: its installments are the finance company's, not the term divided up. */
+  financed?: boolean;
 }) {
   const [policies, setPolicies] = useState<any[] | null>(null);
   const [editing, setEditing] = useState(false);
@@ -2793,8 +2921,9 @@ function PolicyCard({ accountId, propertyId, carrier, account, onAccountChange }
   useEffect(() => { void reloadPolicies(); }, [propertyId, accountId]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!policies) return null;
   const current = policies.find(p => p.utilityAccountId === accountId);
+  // This account's earlier terms: read from its documents (accountRef), or kept under its company's name before that was recorded.
   const previous = policies
-    .filter(p => p.id !== current?.id && !p.isActive && (p.utilityAccountId == null) && p.carrier?.toLowerCase() === carrier.toLowerCase())
+    .filter(p => p.id !== current?.id && !p.isActive && (p.utilityAccountId == null) && (p.accountRef === accountId || (!p.accountRef && p.carrier?.toLowerCase() === carrier.toLowerCase())))
     .sort((a, b) => String(b.expirationDate ?? '').localeCompare(String(a.expirationDate ?? '')));
   if (!current && previous.length === 0) return null;
   const money = (v: any) => v == null ? '—' : `$${Number(v).toLocaleString('en-US', { minimumFractionDigits: 2 })}`;
@@ -2815,12 +2944,14 @@ function PolicyCard({ accountId, propertyId, carrier, account, onAccountChange }
           <div><p className="text-xs text-gray-500">Policy number</p><p className="text-gray-200">{current.policyNumber ?? '—'}</p></div>
           <div><p className="text-xs text-gray-500">Coverage</p><p className="text-gray-200">{current.effectiveDate ? fmtDate(current.effectiveDate, 'MMM d, yyyy') : '—'} – {current.expirationDate ? fmtDate(current.expirationDate, 'MMM d, yyyy') : '—'}{daysLeft != null && daysLeft >= 0 ? <span className="text-gray-500"> · {daysLeft}d left</span> : null}</p></div>
           <div><p className="text-xs text-gray-500">Term premium</p><p className="text-gray-200">{money(current.termPremium)}</p></div>
-          <div><p className="text-xs text-gray-500">Installment</p><p className="text-gray-200">{money(current.premiumAmount)} / {String(current.premiumFrequency ?? '').toLowerCase().replace('_', '-') || 'term'}</p></div>
+          <div><p className="text-xs text-gray-500">{financed ? 'Paid' : 'Installment'}</p><p className="text-gray-200">{financed ? 'Through premium financing (below)'
+            : current.premiumFrequency === 'ANNUAL' && current.termPremium != null && Math.abs(Number(current.premiumAmount) - Number(current.termPremium)) < 0.02 ? 'Once for the term'
+            : Number(current.premiumAmount) > 0 ? `${money(current.premiumAmount)} / ${String(current.premiumFrequency ?? '').toLowerCase().replace('_', '-') || 'term'}` : '—'}</p></div>
           {current.downPayment != null && <div><p className="text-xs text-gray-500">Down payment</p><p className="text-gray-200">{money(current.downPayment)}{current.downPaymentDate ? <span className="text-gray-500"> · paid {fmtDate(current.downPaymentDate, 'MMM d, yyyy')}</span> : null}</p></div>}
           {(() => {
             // The term premium is the down payment plus the installments: say how many, or that they do not add up.
             const term = Number(current.termPremium ?? 0), down = Number(current.downPayment ?? 0), inst = Number(current.premiumAmount ?? 0);
-            if (!term || !inst || current.downPayment == null) return null;
+            if (financed || !term || !inst || current.downPayment == null) return null;
             const count = (term - down) / inst;
             const whole = Math.round(count);
             return Math.abs(count - whole) < 0.02 && whole > 0
@@ -2828,6 +2959,7 @@ function PolicyCard({ accountId, propertyId, carrier, account, onAccountChange }
               : <p className="col-span-2 md:col-span-3 text-xs text-amber-400 self-end">Down payment and installments do not divide the term premium evenly — check the figures ({money(term - down)} left over ÷ {money(inst)} = {count.toFixed(2)} installments).</p>;
           })()}
           {current.notes && <p className="col-span-2 md:col-span-4 text-xs text-gray-500">{current.notes}</p>}
+          <div className="col-span-2 md:col-span-4"><PolicyDetails policy={current} propertyId={propertyId} /></div>
         </div>
       ) : <p className="text-xs text-gray-500">No current policy linked to this account.</p>}
       {current && account?.escrowLoanId && (
@@ -2837,10 +2969,77 @@ function PolicyCard({ accountId, propertyId, carrier, account, onAccountChange }
         <div className="mt-3 pt-2" style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}>
           <p className="text-xs text-gray-500 mb-1">Previous</p>
           {previous.map(p => (
-            <p key={p.id} className="text-xs text-gray-400">
-              {p.policyNumber ?? 'Policy'} · {p.effectiveDate ? fmtDate(p.effectiveDate, 'MMM d, yyyy') : '—'} – {p.expirationDate ? fmtDate(p.expirationDate, 'MMM d, yyyy') : '—'}{p.termPremium ? ` · ${money(p.termPremium)}` : ''}{p.notes ? <span className="text-gray-600"> · {p.notes}</span> : null}
-            </p>
+            <details key={p.id} className="text-xs text-gray-400">
+              <summary className="cursor-pointer">
+                {p.carrier && p.carrier.toLowerCase() !== carrier.toLowerCase() ? `${p.carrier} · ` : ''}{p.policyNumber ?? 'Policy'} · {p.effectiveDate ? fmtDate(p.effectiveDate, 'MMM d, yyyy') : '—'} – {p.expirationDate ? fmtDate(p.expirationDate, 'MMM d, yyyy') : '—'}{p.termPremium ? ` · ${money(p.termPremium)}` : ''}{p.notes ? <span className="text-gray-600"> · {p.notes}</span> : null}
+              </summary>
+              <div className="mt-2 mb-1"><PolicyDetails policy={p} propertyId={propertyId} /></div>
+            </details>
           ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * What a policy's term costs part by part (the premium, each tax and fee, the agency's fee) and a month of it,
+ * every limit its coverage section printed, the deductible, and its document — as read from the policy's papers.
+ */
+function PolicyDetails({ policy, propertyId }: { policy: any; propertyId: string }) {
+  const [err, setErr] = useState('');
+  const lines: { label: string; amount: number }[] = Array.isArray(policy.premiumLinesJson) ? policy.premiumLinesJson : [];
+  const limits: { label: string; amount: number; note?: string | null }[] = Array.isArray(policy.coverageJson) ? policy.coverageJson : [];
+  const term = policy.termPremium != null ? Number(policy.termPremium) : null;
+  const months = policy.effectiveDate && policy.expirationDate
+    ? Math.max(1, Math.round((new Date(policy.expirationDate).getTime() - new Date(policy.effectiveDate).getTime()) / (86400000 * 30.4375))) : 12;
+  const big = (n: number) => `$${n.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+  if (!lines.length && !limits.length && !policy.documentUrl && policy.deductible == null) return null;
+  async function openDoc() {
+    setErr('');
+    try { await openFetched(async () => { const r = await openPropertyFile(propertyId, `policy:${policy.id}`); if (!r.url) throw new Error('no link'); return r.url; }); }
+    catch (e) { setErr(describeApiError(e, 'Could not open the policy document.')); }
+  }
+  return (
+    <div className="grid md:grid-cols-2 gap-4 text-xs mt-1">
+      {lines.length > 0 && (
+        <div>
+          <p className="text-gray-500 mb-1">What the term costs</p>
+          {lines.map(l => (
+            <div key={l.label} className="flex justify-between gap-3 py-0.5" style={{ borderTop: '1px solid rgba(255,255,255,0.05)' }}>
+              <span className="text-gray-300">{l.label}</span><span className="text-gray-200 tabular-nums">{fmtMoney(l.amount)}</span>
+            </div>
+          ))}
+          {term != null && (
+            <>
+              <div className="flex justify-between gap-3 py-0.5 font-semibold" style={{ borderTop: '1px solid rgba(255,255,255,0.12)' }}>
+                <span className="text-white">{months === 12 ? 'A year' : `${months} months`}</span><span className="text-white tabular-nums">{fmtMoney(term)}</span>
+              </div>
+              <div className="flex justify-between gap-3 py-0.5 text-gray-400"><span>A month</span><span className="tabular-nums">{fmtMoney(Math.round((term / months) * 100) / 100)}</span></div>
+            </>
+          )}
+        </div>
+      )}
+      {(limits.length > 0 || policy.deductible != null) && (
+        <div>
+          <p className="text-gray-500 mb-1">Coverage</p>
+          {limits.map(l => (
+            <div key={l.label} className="flex justify-between gap-3 py-0.5" style={{ borderTop: '1px solid rgba(255,255,255,0.05)' }}>
+              <span className="text-gray-300">{l.label}{l.note ? <span className="text-gray-500"> · {l.note}</span> : null}</span><span className="text-gray-200 tabular-nums">{big(Number(l.amount))}</span>
+            </div>
+          ))}
+          {policy.deductible != null && (
+            <div className="flex justify-between gap-3 py-0.5" style={{ borderTop: '1px solid rgba(255,255,255,0.05)' }}>
+              <span className="text-gray-300">Deductible</span><span className="text-gray-200 tabular-nums">{fmtMoney(Number(policy.deductible))}</span>
+            </div>
+          )}
+        </div>
+      )}
+      {policy.documentUrl && (
+        <div className="md:col-span-2">
+          <button onClick={() => void openDoc()} className="text-amber-400 hover:text-amber-300">Policy document</button>
+          <span className="text-gray-600"> · also on the property's Documents tab</span>
+          {err && <span className="text-red-400"> · {err}</span>}
         </div>
       )}
     </div>
@@ -2852,7 +3051,7 @@ function RecheckPanel({ state, onClose, onUsePdf }: { state: { running: boolean;
   const r = state.result;
   const word = { fixed: 'Put right', same: 'Already right', 'not-read': "Not a layout the free readers know (an AI re-read can read it)", 'owner-edited': 'Left: you edited it by hand', email: 'From an email (no PDF)' } as const;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="card p-5 w-full max-w-lg space-y-3 max-h-[85vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
         <p className="text-sm font-semibold text-white">Figures checked against the PDFs</p>
         {state.running && <p className="text-sm text-gray-400">Reading the saved PDFs…</p>}
@@ -2888,7 +3087,7 @@ function RecheckPanel({ state, onClose, onUsePdf }: { state: { running: boolean;
         )}
         <div className="flex justify-end"><button onClick={onClose} className="btn text-xs">Close</button></div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 

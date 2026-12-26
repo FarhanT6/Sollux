@@ -154,3 +154,28 @@ test("an email reader's answer filed: to-dos on their property linked to the ema
   assert.equal(asked.status, 'REVIEW');
   assert.match(asked.reviewEvidence ?? '', /got the signed renewal \(email from Jordan Sample, 2026-12-11\)/);
 });
+
+test('marked done with a note and the paper that settled it, kept with the to-do and on the property', { skip }, async () => {
+  const made = await (await send('POST', '/todos', { title: 'Renew the business license', propertyId: ids.prop })).json() as any;
+  const pdf = Buffer.from('%PDF-1.4\n%made up receipt\n').toString('base64');
+  const up = await send('POST', `/todos/${made.id}/documents`, { fileData: pdf, filename: 'license-receipt.pdf' });
+  assert.equal(up.status, 201);
+  const doc = await up.json() as any;
+  const done = await (await send('POST', `/todos/${made.id}/done`, { note: 'Paid online, confirmation 55-120934' })).json() as any;
+  assert.equal(done.status, 'DONE');
+  assert.equal(done.doneNote, 'Paid online, confirmation 55-120934');
+  const listed = (await (await send('GET', `/todos?status=all&propertyId=${ids.prop}`)).json() as any).todos.find((t: any) => t.id === made.id);
+  assert.deepEqual(listed.documents, [{ id: doc.id, title: 'license-receipt.pdf' }]);
+  assert.equal((await send('GET', `/todos/${made.id}/documents/${doc.id}/url`)).status, 200);
+  const files = await (await send('GET', `/properties/${ids.prop}/files`)).json() as any;
+  const f = (files.files ?? files).find((x: any) => x.title === 'license-receipt.pdf');
+  assert.ok(f, 'on the property’s Documents tab');
+  assert.equal(f.tab, 'To do');
+  // Plain done keeps its usual note.
+  const other = await (await send('POST', '/todos', { title: 'Call the inspector', propertyId: ids.prop })).json() as any;
+  assert.equal(((await (await send('POST', `/todos/${other.id}/done`)).json()) as any).doneNote, 'Marked done by you');
+  // Another owner's to-do takes no papers.
+  const theirs = await api.db.propertyTask.create({ data: { userId: ids.them ?? (await api.db.user.findFirstOrThrow({ where: { NOT: { id: ids.me } } })).id, title: 'Theirs', source: 'OWNER' } as any });
+  assert.equal((await send('POST', `/todos/${theirs.id}/documents`, { fileData: pdf, filename: 'x.pdf' })).status, 404);
+  assert.equal((await send('DELETE', `/todos/${made.id}/documents/${doc.id}`)).status, 204);
+});

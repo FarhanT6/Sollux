@@ -1,4 +1,5 @@
 import { format } from 'date-fns';
+import { billMonthName } from './billMonths';
 
 // Format a DATE-ONLY value (lease dates, due dates, statement/effective dates)
 // by its calendar date, NOT the viewer's local timezone.
@@ -9,22 +10,16 @@ import { format } from 'date-fns';
 // YYYY-MM-DD portion and rebuild a local Date from those parts, so the
 // calendar date the user entered is what shows — no shift.
 /**
- * The month a bill is filed under: the month it is due — the Bills page's
- * column and the month its cost counts in. IID sends some bills a few days
- * early: the one out Apr 30 is May's (due May 20), and by the month it was
- * issued it sat beside the Apr 1 bill as a second "Apr 2026" while May had
- * none. Without a due date: the later of the month it was issued and the
- * month it covers (CR&R's Sep 1 bill for August files under September;
- * Blueshield's Aug 17 bill for Sep 1–30 under September).
+ * The month a bill is named and placed under: the month it was billed (Mountaineer Gas's bill out Dec 14 and due
+ * Jan 4 is December's). Where Sollux sent the account's whole history it put the month on the bill (`billMonth`,
+ * backend lib/billMonths.ts): two bills billed in one month are told apart — the earlier is the month before's when
+ * that month has none, else the later is the next month's, else both stay and the later reads "(2nd)". Seen on its
+ * own: its statement date, else the end of its period, else when it is due.
  */
-export function billMonthLabel(s: { statementDate?: string | null; billingPeriodEnd?: string | null; dueDate?: string | null } | null | undefined): string {
+export function billMonthLabel(s: { statementDate?: string | null; billingPeriodEnd?: string | null; dueDate?: string | null; billMonth?: string | null; billNth?: number | null } | null | undefined): string {
   if (!s) return '—';
-  if (s.dueDate) return fmtDate(s.dueDate, 'MMM yyyy');
-  const key = (d?: string | null) => (d ? d.slice(0, 7) : '');
-  const issued = key(s.statementDate);
-  const covers = key(s.billingPeriodEnd);
-  const pick = issued && covers ? (covers > issued ? s.billingPeriodEnd : s.statementDate) : (s.statementDate || s.billingPeriodEnd);
-  return fmtDate(pick, 'MMM yyyy');
+  if (s.billMonth) return billMonthName(s.billMonth, s.billNth) || '—';
+  return fmtDate(s.statementDate || s.billingPeriodEnd || s.dueDate, 'MMM yyyy');
 }
 
 export function fmtDate(d?: string | Date | null, fmtStr = 'MMM d, yyyy'): string {

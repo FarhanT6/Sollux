@@ -6,6 +6,7 @@ import type { Lease, Property } from '../types';
 import { fmtDate } from '../lib/date';
 import LogRentPaymentModal from '../components/tenant/LogRentPaymentModal';
 import RentPaymentHistory from '../components/tenant/RentPaymentHistory';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const money = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 
@@ -43,6 +44,7 @@ export default function RentRollPage({ embedded }: { embedded?: boolean } = {}) 
       setProperties(p);
     }).catch(setLoadError).finally(() => setLoading(false));
   }, [filterStatus, attempt]);
+  useDataRefresh(() => { getLeases({ status: filterStatus || undefined }).then(setLeases).catch(() => {}); });
 
   const filtered = (filterPropId
     ? leases.filter(l => l.unit?.property?.id === filterPropId)

@@ -13,6 +13,7 @@ import { fileToPayload } from '../lib/files';
 import { describeApiError } from '../lib/apiError';
 import { openFetched } from '../lib/native';
 import LeasePicker from '../components/ui/LeasePicker';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * Manager statements: upload the property manager's monthly owner
@@ -93,6 +94,7 @@ export default function ManagerStatementsPage({ initialFile }: { /** Handed over
   const [profiles, setProfiles] = useState<ReconciliationProfile[]>([]);
   const loadProfiles = useCallback(() => getReconciliationProfiles().then(setProfiles).catch(() => {}), []);
   useEffect(() => { void loadProfiles(); }, [loadProfiles]);
+  useDataRefresh(() => { void loadProfiles(); });
   const [reading, setReading] = useState('');
   const [checking, setChecking] = useState(false);
   const [checked, setChecked] = useState<string | null>(null);
@@ -110,6 +112,7 @@ export default function ManagerStatementsPage({ initialFile }: { /** Handed over
 
   const load = useCallback(() => getReconciliationStatements().then(setList).catch(e => setError(describeApiError(e, 'Could not load statements.'))), []);
   useEffect(() => { void load(); }, [load]);
+  useDataRefresh(() => { void load(); });
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { if (initialFile) void pick(initialFile); }, []);

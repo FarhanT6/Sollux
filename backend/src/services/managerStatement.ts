@@ -102,7 +102,7 @@ export async function matchManagerStatement(userId: string, raw: any, profileId?
       select: { id: true, status: true, startDate: true, unit: { select: { unitLabel: true, propertyId: true } }, leaseTenants: { select: { tenant: { select: { fullName: true } } } } },
     }),
     // Paid-off loans too: a remembered choice can point at one (an earlier month paid a loan since paid off).
-    db.loan.findMany({ where: { userId }, select: { id: true, lender: true, propertyId: true, isActive: true } }),
+    db.loan.findMany({ where: { userId }, select: { id: true, lender: true, propertyId: true, isActive: true, paidOffAt: true, originationDate: true, collateral: { where: { releasedAt: null }, select: { propertyId: true } } } }),
     db.reconciliationProfile.findMany({ where: { userId }, select: { id: true, name: true, propertyId: true, loanIds: true, lineRules: true } }),
   ]);
   const manager = typeof raw.manager === 'string' ? raw.manager.trim() : null;
@@ -147,7 +147,13 @@ export async function matchManagerStatement(userId: string, raw: any, profileId?
     }
     if (kind === 'LOAN_PAYMENT' && !loanId) {
       const mine = profile ? (profile.loanIds as string[] | null) ?? [] : [];
-      const m = pickLoan([payee, l?.description].filter(Boolean).join(' '), loans.filter(x => x.isActive), { propertyId: property?.id ?? null, mine });
+      // The loans running on the line's date: active ones and one paid off since (a refinance), not one made after it;
+      // a cross-collateralized loan is on each property it secures.
+      const lineDay = iso(l?.date) ?? iso(raw.periodEnd) ?? iso(raw.statementDate);
+      const running = loans.filter(x => (x.isActive || (!!lineDay && !!x.paidOffAt && x.paidOffAt.toISOString().slice(0, 10) >= lineDay))
+        && !(lineDay && x.originationDate && x.originationDate.toISOString().slice(0, 10) > lineDay))
+        .map(x => ({ ...x, propertyIds: [x.propertyId, ...x.collateral.map(c => c.propertyId)] }));
+      const m = pickLoan([payee, l?.description].filter(Boolean).join(' '), running, { propertyId: property?.id ?? null, mine });
       if (m) { loanId = m.id; if (!property && m.propertyId) property = properties.find(p => p.id === m.propertyId) ?? null; }
     }
     lines.push({

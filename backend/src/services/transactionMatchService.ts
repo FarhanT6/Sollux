@@ -17,6 +17,8 @@
  * advance (and partially consume) the same shared cursor.
  */
 import { walletLineOf } from '../lib/walletLines';
+import { returnedItemLine } from '../lib/returnedItem';
+import { breakNameTie, closeNameMatch } from '../lib/nameMatch';
 import { recordWalletLine } from './walletBankLines';
 import { plaidClient } from '../config/plaid';
 import { db } from '../config/db';
@@ -99,6 +101,11 @@ export interface LeaseMatch {
   viaAlias: boolean;
   /** True when every word of the tenant's (or alias's) name is in the payer name. */
   exact: boolean;
+  /**
+   * Found only by breaking a tie (the name the payer's covers best, or the one at the property the rest of a deposit
+   * is from) or by a close spelling (lib/nameMatch.ts): offered to the owner, never logged on its own.
+   */
+  weak?: 'tie' | 'close';
 }
 
 /**
@@ -106,13 +113,13 @@ export interface LeaseMatch {
  * the payer names they listed for each lease. Returns a match only when exactly
  * one lease fits — two tenants sharing a surname must stay ambiguous.
  */
-export async function matchLease(counterpartyName: string, userId: string): Promise<LeaseMatch | null> {
+export async function matchLease(counterpartyName: string, userId: string, opts: { prefer?: string[] | null } = {}): Promise<LeaseMatch | null> {
   const words = normalizeWords(counterpartyName);
   if (words.length === 0) return null;
 
   const activeLeases = await db.lease.findMany({
     where: { status: 'ACTIVE', unit: { property: { userId } } },
-    include: { leaseTenants: { include: { tenant: true } }, paymentAliases: true },
+    include: { leaseTenants: { include: { tenant: true } }, paymentAliases: true, unit: { select: { propertyId: true } } },
   });
 
   const fits = (candidate: string) => {
@@ -144,9 +151,20 @@ export async function matchLease(counterpartyName: string, userId: string): Prom
   if (tenantWhole.length === 1) return { leaseId: tenantWhole[0].id, viaAlias: false, exact: true };
   if (tenantWhole.length > 1 || aliasWhole.length > 1 || aliasMatches.length > 1) return null;
   const tenantMatches = activeLeases.filter(l => l.leaseTenants.some(lt => fits(lt.tenant.fullName)));
-  return tenantMatches.length === 1
-    ? { leaseId: tenantMatches[0].id, viaAlias: false, exact: false }
-    : null;
+  if (tenantMatches.length === 1) return { leaseId: tenantMatches[0].id, viaAlias: false, exact: false };
+  // Still not one: the tenant whose name the payer's covers best ("Marco" over "Marco Ortiz" for Marco T Vela), else the
+  // one at the property preferred; with none fitting, a name spelled almost the same (Leondo for Leonardo).
+  const nameWordsOf = (l: typeof activeLeases[number], aliases: boolean) => ({
+    id: l.id, propertyId: l.unit.propertyId,
+    names: [...l.leaseTenants.map(lt => lt.tenant.fullName), ...(aliases ? l.paymentAliases.map(a => a.name) : [])],
+  });
+  if (tenantMatches.length > 1) {
+    const pick = breakNameTie(words, tenantMatches.map(l => nameWordsOf(l, false)), opts.prefer);
+    return pick ? { leaseId: pick, viaAlias: false, exact: false, weak: 'tie' } : null;
+  }
+  if (aliasMatches.length) return null;
+  const close = closeNameMatch(words, activeLeases.map(l => nameWordsOf(l, true)), opts.prefer);
+  return close ? { leaseId: close, viaAlias: false, exact: false, weak: 'close' } : null;
 }
 
 /** The unit a memo names: "RENT FOR NUMBER 7", "apt 4", "Unit 12B", "Spc 4" → "7", "4", "12b", "4". */
@@ -164,8 +182,8 @@ const unitNumbers = (label: string | null | undefined): string[] => (label ?? ''
  * that is unit 7's rent, not hers. Only a unit at the payer's property whose
  * label carries that number, and only one, is taken.
  */
-export async function matchPayer(counterpartyName: string, memo: string | null | undefined, userId: string): Promise<(LeaseMatch & { viaUnit?: boolean }) | null> {
-  const m = await matchLease(counterpartyName, userId);
+export async function matchPayer(counterpartyName: string, memo: string | null | undefined, userId: string, opts: { prefer?: string[] | null } = {}): Promise<(LeaseMatch & { viaUnit?: boolean }) | null> {
+  const m = await matchLease(counterpartyName, userId, opts);
   const unit = unitInMemo(memo);
   if (!m || !unit) return m;
   const own = await db.lease.findUnique({ where: { id: m.leaseId }, select: { unit: { select: { propertyId: true, unitLabel: true } } } });
@@ -330,9 +348,16 @@ export async function syncTransactionsForItem(plaidItemId: string) {
   let cursor = plaidItem.plaidTxCursor ?? undefined;
   let added = 0;
   let hasMore = true;
+  // Every line is kept as well (services/bankLines.ts), on every account of the login — not only the ones matched
+  // below — so Where it went can square each account and find the money that left with no record in Sollux.
+  const { keepBankLines } = await import('./bankLines');
+  const everyAccount = new Map((await db.bankAccount.findMany({ where: { plaidItemId: plaidItem.id, plaidAccountId: { not: null } }, select: { id: true, plaidAccountId: true } })).map(a => [a.plaidAccountId!, a.id]));
 
   while (hasMore) {
     const resp = await plaidClient.transactionsSync({ access_token: accessToken, cursor });
+    await keepBankLines(plaidItem.userId, everyAccount, [...resp.data.added, ...resp.data.modified] as any,
+      resp.data.removed.map(r => r.transaction_id).filter((id): id is string => !!id))
+      .catch(err => console.warn('[BankLines] not kept:', err instanceof Error ? err.message : err));
 
     // A transfer is reported twice: pending, then posted under a new id
     // (pending_transaction_id points back), and the pending one is then
@@ -345,9 +370,22 @@ export async function syncTransactionsForItem(plaidItemId: string) {
       await db.outgoingTransaction.deleteMany({ where: { plaidTransactionId: { in: removedIds }, status: { not: 'APPLIED' } } });
     }
 
-    for (const tx of resp.data.added) {
+    // A returned item's fee line after the return itself, so the fee finds the return it is for.
+    const feeLast = (t: { name?: string | null; merchant_name?: string | null; amount: number }) => (t.amount > 0 && returnedItemLine(`${t.name ?? ''} ${t.merchant_name ?? ''}`) === 'FEE' ? 1 : 0);
+    for (const tx of [...resp.data.added].sort((a, b) => feeLast(a) - feeLast(b))) {
       const bankAccount = bankAccountByPlaidId.get(tx.account_id);
       if (!bankAccount) continue;
+      // A check the owner deposited that came back ("DEPOSITED ITEM RETURNED") and the bank's fee for it: marked bounced
+      // on the tenant's payment when it is sure whose, else waiting (services/bouncedRent.ts). Never a pending deposit
+      // cleared, a loan payment or an expense. A fee with no return to go on is read as any other line.
+      const returned = bankAccount.accountType !== 'CREDIT_CARD' && tx.amount > 0 ? returnedItemLine(`${tx.name ?? ''} ${tx.merchant_name ?? ''}`) : null;
+      if (returned) {
+        if (tx.pending) continue;
+        const { noteReturnedLine } = await import('./bouncedRent');
+        const taken = await noteReturnedLine(plaidItem.userId, bankAccount.id, { id: tx.transaction_id, amount: tx.amount, date: tx.date, name: tx.name || tx.merchant_name || '' }, returned)
+          .catch(err => { console.warn('[Bounced] bank line not kept:', err instanceof Error ? err.message : err); return false; });
+        if (taken || returned === 'RETURN') continue;
+      }
       // A check written or deposited and waiting: the bank has it now (pending or posted), so it is no longer pending here.
       if (withPending.has(bankAccount.id)) {
         const cleared = await clearPendingByTransaction(bankAccount.id, { id: tx.transaction_id, amount: tx.amount, date: tx.date, name: tx.name || tx.merchant_name || '', pendingOf: tx.pending_transaction_id }).catch(() => null);
@@ -399,8 +437,17 @@ export async function syncTransactionsForItem(plaidItemId: string) {
           const nameMatch = await matchPayer(counterparty, descriptorMemo(name), plaidItem.userId);
           const matchedLeaseId = nameMatch?.leaseId ?? await matchLeaseByAmount(amount, plaidItem.userId);
 
-          // A bank-channel credit we can't tie to a tenant is far more likely
-          // to be payroll or a transfer than rent, so leave it out entirely.
+          // A check deposit ("DEPOSIT ID NUMBER …"): its total, no names — kept and worked out from the tenants who
+          // pay by check (services/checkDeposits.ts), recorded on its own when one set of them makes it exactly.
+          if (!matchedLeaseId && channel === 'DEPOSIT') {
+            const { keepCheckDeposit } = await import('./checkDeposits');
+            const status = await keepCheckDeposit(plaidItem.userId, { bankAccountId: bankAccount.id, plaidTransactionId: tx.transaction_id, amount, date: new Date(tx.date), name })
+              .catch(err => { console.warn('[CheckDeposits] not kept:', err instanceof Error ? err.message : err); return null; });
+            if (status) added += 1;
+            continue;
+          }
+          // Any other bank-channel credit we can't tie to a tenant is far more
+          // likely to be payroll or a transfer than rent, so leave it out entirely.
           if (!matchedLeaseId && !SELF_IDENTIFYING.includes(channel)) continue;
 
           const created = await db.incomingTransaction.create({

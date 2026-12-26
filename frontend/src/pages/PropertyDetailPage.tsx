@@ -18,6 +18,8 @@ import { fmtDate } from '../lib/date';
 import { computeMonthlySpend } from '../lib/monthlySpend';
 import AddressInput from '../components/AddressInput';
 import { openFetched } from '../lib/native';
+import Overlay from '../components/ui/Overlay';
+import { useDataRefresh } from '../lib/dataChanged';
 
 type Tab = 'sheet' | 'utilities' | 'payments' | 'insights' | 'documents';
 
@@ -86,6 +88,14 @@ export default function PropertyDetailPage({ embedded }: { embedded?: boolean } 
       }
     }).finally(() => setLoading(false));
   }, [id]);
+  // After any change (a payment logged, a bill edited): in place, each part on its own.
+  useDataRefresh(() => {
+    if (!id) return;
+    getProperty(id).then(setProperty).catch(() => {});
+    getStatements({ propertyId: id }).then(setStatements).catch(() => {});
+    getPayments({ propertyId: id }).then(setPayments).catch(() => {});
+    getInsights({ propertyId: id }).then(ins => setInsights(ins.filter(i => !i.isDismissed))).catch(() => {});
+  });
 
   const [costOptions, setCostOptions] = useState({ includePenalties: false, includePaymentPlan: false });
   useEffect(() => {
@@ -653,7 +663,7 @@ export function EditUtilityModal({ account, onClose, onSaved }: { account: Utili
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
       <div className="w-full max-w-sm rounded-2xl p-6 space-y-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-white">Edit utility account</h3>
@@ -809,7 +819,7 @@ export function EditUtilityModal({ account, onClose, onSaved }: { account: Utili
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -829,7 +839,7 @@ function DeleteUtilityModal({ account, onClose, onDeleted }: { account: UtilityA
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
       <div className="w-full max-w-sm rounded-2xl p-6 space-y-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <h3 className="text-sm font-semibold text-white">Delete {account.providerName}?</h3>
         <p className="text-xs text-gray-400">
@@ -848,7 +858,7 @@ function DeleteUtilityModal({ account, onClose, onDeleted }: { account: UtilityA
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -877,7 +887,7 @@ function EditPropertyModal({ property, onClose, onSaved }: { property: Property;
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
       <div className="w-full max-w-md rounded-2xl p-6 space-y-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-white">Edit property</h3>
@@ -926,7 +936,7 @@ function EditPropertyModal({ property, onClose, onSaved }: { property: Property;
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 function UtilityAccountCardWithHistory({

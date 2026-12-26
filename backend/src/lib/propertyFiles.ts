@@ -42,6 +42,8 @@ export interface PropertyFile {
   tab: string | null;
   /** Uploaded on its own, so it can be deleted here. */
   uploaded: boolean;
+  /** An upload not yet read: Read it puts a policy's document on its account (services/documentFiling.ts). */
+  readable?: boolean;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -55,15 +57,11 @@ export function monthName(d: Date | string | null | undefined): string {
 }
 
 /**
- * The month a bill is labelled by, as the Bills grid places it (frontend
- * lib/date.ts billMonthLabel): the month it is due; without a due date the
- * later of the month it was issued and the month it covers.
+ * The month a bill was billed in, for a bill seen without its account's other bills (lib/billMonths.ts tells two in
+ * one month apart where the whole account is known): its statement date, else its period end, else when it is due.
  */
 export function billMonth(s: { statementDate?: Date | string | null; billingPeriodEnd?: Date | string | null; dueDate?: Date | string | null }): string {
-  if (s.dueDate) return monthName(s.dueDate);
-  const issued = iso(s.statementDate).slice(0, 7);
-  const covers = iso(s.billingPeriodEnd).slice(0, 7);
-  return monthName(issued && covers ? (covers > issued ? s.billingPeriodEnd : s.statementDate) : (s.statementDate || s.billingPeriodEnd));
+  return monthName(s.statementDate || s.billingPeriodEnd || s.dueDate);
 }
 
 /** The drawer an account's bills go in. */

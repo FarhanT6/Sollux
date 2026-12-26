@@ -31,7 +31,7 @@ export async function rentLedgerOf(leaseId: string, userId: string, range: { fro
     include: {
       unit: { include: { property: { select: { address: true, nickname: true, city: true, state: true, zip: true, units: { select: { id: true } } } } } },
       leaseTenants: { include: { tenant: { select: { fullName: true } } }, orderBy: { isPrimary: 'desc' } },
-      rentPayments: true, rentCharges: true, rentChanges: true, rentNotices: true, deposits: true,
+      rentPayments: true, rentCharges: true, rentChanges: true, rentNotices: true, deposits: true, bouncedPayments: true,
       backRentAdjustments: { orderBy: { createdAt: 'asc' } },
     },
   });
@@ -49,6 +49,7 @@ export async function rentLedgerOf(leaseId: string, userId: string, range: { fro
     adjustments: lease.backRentAdjustments.map(a => ({ id: a.id, amount: Number(a.amount), setTo: Number(a.setTo), onDate: a.onDate, afterCreatedAt: a.afterCreatedAt, note: a.note })),
     notices: lease.rentNotices.map(n => ({ id: n.id, noticeDate: n.noticeDate, totalDue: Number(n.totalDue) })),
     deposits: lease.deposits.map(d => ({ id: d.id, amount: Number(d.amount), paidDate: d.paidDate, method: d.method, notes: d.notes })),
+    bounced: lease.bouncedPayments.map(b => ({ id: b.id, amount: Number(b.amount), paidDate: b.paidDate, returnedOn: b.returnedOn, method: b.method, reason: b.reason, periodDate: b.periodDate })),
   });
   const p = lease.unit.property;
   const several = p.units.length > 1;
@@ -88,7 +89,7 @@ const money = (n: number) => `${n < -0.004 ? '-' : ''}$${Math.abs(n).toLocaleStr
 const ordinal = (d: number) => `${d}${d % 10 === 1 && d !== 11 ? 'st' : d % 10 === 2 && d !== 12 ? 'nd' : d % 10 === 3 && d !== 13 ? 'rd' : 'th'}`;
 
 /** Text Helvetica can print: dashes and quotes kept, a minus sign as a hyphen, anything else it has no glyph for dropped. */
-function printable(font: PDFFont, s: string): string {
+export function printable(font: PDFFont, s: string): string {
   const swaps: Record<string, string> = { '−': '-', ' ': ' ', '​': '', ' ': ' ', ' ': ' ', '→': '->', '·': '·' };
   let out = '';
   for (const ch of s) {
@@ -99,7 +100,7 @@ function printable(font: PDFFont, s: string): string {
   return out;
 }
 
-function wrap(font: PDFFont, text: string, size: number, width: number): string[] {
+export function wrap(font: PDFFont, text: string, size: number, width: number): string[] {
   const words = printable(font, text).split(/\s+/).filter(Boolean);
   const lines: string[] = [];
   let line = '';

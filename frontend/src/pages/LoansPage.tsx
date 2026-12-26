@@ -8,6 +8,7 @@ import { MORTGAGE_PERSONAL_TYPES, onLoansTab, isPropertyLoan } from '../lib/loan
 import { format } from 'date-fns';
 import { effectiveBalance } from '../lib/loanSelection';
 import PaymentDetailsImport from '../components/loans/PaymentDetailsImport';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const money = (n: number | string | undefined) => n == null ? '—' : Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 // To the cent, for a figure that is checked against the rows it adds up.
@@ -70,7 +71,13 @@ function LoanTable({ title, loans, setLoans, month }: {
                   </Link>
                   {loan.accountLast4 && <span className="text-gray-500 ml-1">···{loan.accountLast4}</span>}
                 </td>
-                <td className="px-4 py-3 text-gray-400 text-xs whitespace-nowrap">{loan.property?.nickname || loan.property?.address || <span className="text-gray-600">Unattached</span>}</td>
+                <td className="px-4 py-3 text-gray-400 text-xs whitespace-nowrap">
+                  {loan.property?.nickname || loan.property?.address || <span className="text-gray-600">Unattached</span>}
+                  {/* Cross-collateral: the other properties it is secured by. */}
+                  {(() => { const more = (loan.collateral ?? []).filter(c => !c.releasedAt); return more.length ? (
+                    <span className="text-gray-500" title={`Also secured by ${more.map(c => c.property.nickname || c.property.address).join(', ')}`}> +{more.length} more</span>
+                  ) : null; })()}
+                </td>
                 <td className="px-4 py-3 text-gray-400 text-xs whitespace-nowrap">{loan.loanType.replace('_', ' ')}</td>
                 <td className="px-4 py-3 text-right text-gray-400 text-xs">{money(loan.originalAmount ?? undefined)}</td>
                 <td className="px-4 py-3 text-right text-red-400 text-xs font-medium whitespace-nowrap">
@@ -104,7 +111,7 @@ function LoanTable({ title, loans, setLoans, month }: {
                 <td className="px-4 py-3">
                   <div className="flex gap-1">
                     {loan.isPersonal && <span className="text-xs bg-purple-900/40 text-purple-300 px-1.5 py-0.5 rounded">Personal</span>}
-                    {!loan.isActive && <span className="text-xs bg-gray-800 text-gray-500 px-1.5 py-0.5 rounded">Closed</span>}
+                    {!loan.isActive && <span className="text-xs bg-gray-800 text-gray-500 px-1.5 py-0.5 rounded">{loan.endReason === 'REFINANCED' ? 'Refinanced' : loan.paidOffAt ? 'Paid off' : 'Closed'}</span>}
                   </div>
                 </td>
                 <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -146,6 +153,7 @@ export default function LoansPage({ embedded }: { embedded?: boolean } = {}) {
   const [month, setMonth] = useState<Map<string, LoanTrackerRow>>(new Map());
   const loadMonth = () => getLoanTrackerMonth(thisMonthISO(), todayISO()).then(t => setMonth(new Map(t.rows.map(r => [r.loanId, r])))).catch(() => {});
   useEffect(() => { void loadMonth(); }, []);
+  useDataRefresh(() => { void loadMonth(); });
   // Every mortgage month without a payment on record, through this month, logged at its scheduled
   // payment (Catch up, mortgages only, no bills). Undone from Bills -> Catch up -> Undo last catch-up.
   const [catching, setCatching] = useState<string | null>(null);
@@ -186,6 +194,7 @@ export default function LoansPage({ embedded }: { embedded?: boolean } = {}) {
   const [loadError, setLoadError] = useState<unknown>(null);
   const loadAll = () => { setLoadError(null); setLoading(true); Promise.all([loadLoans(), getProperties().then(setProperties)]).catch(setLoadError).finally(() => setLoading(false)); };
   useEffect(loadAll, []);
+  useDataRefresh(() => { void loadLoans().catch(() => {}); });
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();

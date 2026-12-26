@@ -24,6 +24,7 @@ export const SECTIONS = {
   ],
   money: [
     { to: '/finances', label: 'Finances' },
+    { to: '/money-flow', label: 'Where it went' },
     { to: '/taxes', label: 'Taxes' },
     { to: '/insurance', label: 'Insurance' },
     { to: '/price-changes', label: 'Price changes' },
@@ -45,7 +46,7 @@ export type SectionKey = keyof typeof SECTIONS;
 const ALSO_IN: Partial<Record<SectionKey, string[]>> = {
   bills: ['/properties', '/payments'],
   rent: ['/notices', '/reimbursements', '/compliance'],
-  money: ['/loans', '/operating-expenses'],
+  money: ['/loans', '/operating-expenses', '/pnl'],
 };
 
 /** The area a path belongs to, for keeping its menu item lit on every view in it. */

@@ -5,6 +5,7 @@ import { LoadFailed } from '../components/ui';
 import { getReimbursementInvoice, getInvoicePayments, setReimbursementInvoiceStatus, updateReimbursementInvoiceTerms } from '../api/client';
 import { RENT_PAYMENT_METHOD_LABELS, type RentPaymentMethod } from '../types';
 import { fmtDate } from '../lib/date';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /**
  * The invoice a tenant receives. One sheet: who it is from, who it is to,
@@ -70,6 +71,11 @@ export default function ReimbursementInvoicePage() {
     getReimbursementInvoice(id).then(setInv).catch(setError);
     getInvoicePayments(id).then(setPays).catch(() => {});
   }, [id, attempt]);
+  useDataRefresh(() => {
+    if (!id) return;
+    getReimbursementInvoice(id).then(setInv).catch(() => {});
+    getInvoicePayments(id).then(setPays).catch(() => {});
+  });
 
   const months = useMemo(() => {
     if (!inv) return [];

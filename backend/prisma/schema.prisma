@@ -17,53 +17,53 @@ datasource db {
 
 // ─── USERS ───────────────────────────────────────────────
 model User {
-  id               String           @id @default(cuid())
-  email            String           @unique
-  passwordHash     String?
-  fullName         String
-  phone            String?
-  subscriptionTier SubscriptionTier @default(STARTER)
-  stripeCustomerId String?
+  id                            String           @id @default(cuid())
+  email                         String           @unique
+  passwordHash                  String?
+  fullName                      String
+  phone                         String?
+  subscriptionTier              SubscriptionTier @default(STARTER)
+  stripeCustomerId              String?
   // Billing (routes/billing.ts, lib/plans.ts). Status mirrors Stripe's
   // subscription status ('trialing', 'active', 'past_due', 'canceled', …);
   // null is a trial that has not been to checkout yet.
-  subscriptionStatus   String?
-  stripeSubscriptionId String?   @unique
+  subscriptionStatus            String?
+  stripeSubscriptionId          String?          @unique
   // Rent collection: the owner's Stripe Connect (Express) account, which
   // tenants' rent is paid out to, and whether Stripe lets it take payments yet.
-  stripeConnectId       String?  @unique
-  connectChargesEnabled Boolean  @default(false)
-  connectPayoutsEnabled Boolean  @default(false)
-  trialEndsAt          DateTime?
-  currentPeriodEnd     DateTime?
-  clerkUserId      String?          @unique
+  stripeConnectId               String?          @unique
+  connectChargesEnabled         Boolean          @default(false)
+  connectPayoutsEnabled         Boolean          @default(false)
+  trialEndsAt                   DateTime?
+  currentPeriodEnd              DateTime?
+  clerkUserId                   String?          @unique
   // Shared ("family") access: when set, this user signs in with their own
   // credentials but operates on the owner's data. Every route scopes by the
   // resolved owner id, so members see and edit exactly the same records.
   // Owners have this null. One level only — a member cannot own members.
-  ownerUserId      String?
-  owner            User?            @relation("AccountMembers", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  ownerUserId                   String?
+  owner                         User?            @relation("AccountMembers", fields: [ownerUserId], references: [id], onDelete: SetNull)
   // What counts as operating cost. A late fee and an arrears installment are
   // real money leaving the account, but neither is the cost of running the
   // property this month — so both are excluded by default and can be folded
   // back in for anyone who would rather see total cash out.
   /// The demo portfolio (src/demo): invented data. Nothing fetches its accounts from real websites or
   /// county sites, the nightly AI passes skip it, and the app shows a demo banner.
-  isDemo                Boolean   @default(false)
-  includePenaltiesInOperating   Boolean @default(false)
-  includePaymentPlanInOperating Boolean @default(false)
+  isDemo                        Boolean          @default(false)
+  includePenaltiesInOperating   Boolean          @default(false)
+  includePaymentPlanInOperating Boolean          @default(false)
   // Who rent is payable to on the account's 3-day notices: { name, phone,
   // email, address }, set by the owner on the notice page.
-  rentPayableToJson Json?
+  rentPayableToJson             Json?
   // Which optional modules the account uses (lib/modules.ts): a list such as
   // ["operations", "books"]. Null is every module — accounts from before
   // modules existed keep everything; a new account starts with none.
-  modulesJson       Json?
+  modulesJson                   Json?
   // Pages the owner took out of the menu for now (paths like "/vault"); they still open by link.
-  hiddenNavJson     Json?
-  members          User[]           @relation("AccountMembers")
-  createdAt        DateTime         @default(now())
-  updatedAt        DateTime         @updatedAt
+  hiddenNavJson                 Json?
+  members                       User[]           @relation("AccountMembers")
+  createdAt                     DateTime         @default(now())
+  updatedAt                     DateTime         @updatedAt
 
   invitesSent             AccountInvite[]
   properties              Property[]
@@ -81,6 +81,7 @@ model User {
   pendingOutflows         PendingOutflow[]
   propertyTaxPayments     PropertyTaxPayment[]
   financedItems           FinancedItem[]
+  promisedCredits         PromisedCredit[]
 
   @@map("users")
 }
@@ -164,6 +165,7 @@ model Property {
   units                  Unit[]
   expenses               Expense[]
   loans                  Loan[]
+  loanCollateral         LoanCollateral[]
   insurance              InsurancePolicy[]
   taxAssessments         TaxAssessment[]
   taxDefaults            TaxDefault[]
@@ -181,7 +183,8 @@ model Property {
   timelineEntries        TimelineEntry[]
 
   /// ClickUp list holding this property's operations tasks (created on demand).
-  clickupListId   String?
+  clickupListId String?
+
   @@index([userId, state])
   @@map("properties")
 }
@@ -208,100 +211,100 @@ enum PropertyStatus {
 
 // ─── UTILITY ACCOUNTS ────────────────────────────────────
 model UtilityAccount {
-  id               String          @id @default(cuid())
-  propertyId       String
-  property         Property        @relation(fields: [propertyId], references: [id], onDelete: Cascade)
-  providerName     String
-  providerSlug     String
+  id                   String          @id @default(cuid())
+  propertyId           String
+  property             Property        @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  providerName         String
+  providerSlug         String
   // The owner's own bill (their phone, car insurance, a card) kept here for
   // fetching and paying, not a cost of the property: left out of the
   // property's costs, P&L, operating expenses and Schedule E, and shown
   // under Personal -> Bills and the Bills page's Personal section.
-  isPersonal       Boolean         @default(false)
+  isPersonal           Boolean         @default(false)
   /// The household member a personal bill belongs to; null is the owner.
-  memberId         String?
-  accountNumber    String? // last 4 only
-  accountNumberEnc String? // AES-256 encrypted
-  usernameEnc      String?
-  passwordEnc      String?
-  loginUrl         String?
+  memberId             String?
+  accountNumber        String? // last 4 only
+  accountNumberEnc     String? // AES-256 encrypted
+  usernameEnc          String?
+  passwordEnc          String?
+  loginUrl             String?
   // The name the bill is addressed to ("JANE SAMPLE"), for a biller's
   // lookup page that finds bills by account number and name without signing
   // in (InvoiceCloud's "Please Locate Your Account").
-  lookupName       String?
+  lookupName           String?
   // The customer ID a lookup page asks for beside the account number
   // (Tyler Munis self service: "Account Number" and "Customer ID"). With it
   // and the account number the bills are found without signing in.
-  lookupCustomerId String?
+  lookupCustomerId     String?
   // The mailing ZIP code a lookup page asks for with the account or policy number (California FAIR
   // Plan's make-payment page); the property's ZIP when not set.
-  lookupZip        String?
+  lookupZip            String?
   // Portal agent: a verification code the portal sent, asked of the owner
   // mid-login. The prompt is what the portal said; the code is encrypted and
   // cleared as soon as the agent has typed it.
-  mfaPrompt        String?
-  mfaRequestedAt   DateTime?
-  mfaCodeEnc       String?
-  lastAgentRunAt   DateTime?
-  category         UtilityCategory
+  mfaPrompt            String?
+  mfaRequestedAt       DateTime?
+  mfaCodeEnc           String?
+  lastAgentRunAt       DateTime?
+  category             UtilityCategory
   // Which unit this meter serves. A multi-unit property can carry several
   // meters for one utility — "IID ****1111" and "IID ****2222" are
   // indistinguishable without this. Null means it does not serve a single
   // unit; serviceLabel then says what it does serve.
-  unitId           String?
-  unit             Unit?           @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  unitId               String?
+  unit                 Unit?           @relation(fields: [unitId], references: [id], onDelete: SetNull)
   // What this meter serves when it isn't one unit: "House meter", "Laundry
   // room", "Common area", "Irrigation". Free text because the list is
   // open-ended and varies by property.
-  serviceLabel     String?
-  notes            String?
+  serviceLabel         String?
+  notes                String?
   // How often this account actually bills. Most utilities are monthly, but an
   // insurance policy may bill once a term, and a policy paid up front bills
   // once and never again. Anything that reasons about a month's cost has to
   // know this: an annual premium of $2,040 is $170 a month, not $2,040, and a
   // once-a-term account with no bill this month is not a missing bill.
-  billingCadence   BillingCadence  @default(MONTHLY)
+  billingCadence       BillingCadence  @default(MONTHLY)
   // Length of the term for a cadence of TERM — a 6-month policy is 6. Ignored
   // for the fixed cadences.
-  termMonths       Int?
+  termMonths           Int?
   // What a normal bill on this account looks like, for cadences that don't
   // produce one every month. Lets a monthly figure be derived before any
   // statement has been imported, and gives anomaly detection a baseline.
-  expectedAmount   Decimal?        @db.Decimal(10, 2)
+  expectedAmount       Decimal?        @db.Decimal(10, 2)
   // Rules you know that the statements do not say. Learned fee behaviour comes
   // from billing history, but a shutoff threshold appears only on a
   // disconnection notice, if at all — so it is recorded by hand. Anything set
   // here overrides what history infers, because you know the policy and the
   // history is only evidence of it.
-  graceDays        Int?            // days after the due date before a fee applies
-  lateFeeFixed     Decimal?        @db.Decimal(10, 2)
-  lateFeePercent   Decimal?        @db.Decimal(5, 2)
-  shutoffAfterDays Int?            // days past due before service is cut
-  paymentRuleNotes String?
+  graceDays            Int? // days after the due date before a fee applies
+  lateFeeFixed         Decimal?        @db.Decimal(10, 2)
+  lateFeePercent       Decimal?        @db.Decimal(5, 2)
+  shutoffAfterDays     Int? // days past due before service is cut
+  paymentRuleNotes     String?
   // Net-metering (solar) account: energy charges accrue monthly but are
   // settled once a year at the true-up. Set on import when a bill shows a
   // net-metering summary; can be set by hand.
-  hasTrueUp        Boolean         @default(false)
-  trueUpDate       DateTime?       // next true-up (settlement) date
+  hasTrueUp            Boolean         @default(false)
+  trueUpDate           DateTime? // next true-up (settlement) date
   // Paid by the lender out of the mortgage escrow (home insurance, property
   // tax). The bills still arrive and are kept for the record, but nothing is
   // owed on them here: the money goes out inside the mortgage payment, so
   // counting them as well would count it twice. The mortgage wins.
-  escrowLoanId     String?
-  escrowLoan       Loan?           @relation("EscrowedAccounts", fields: [escrowLoanId], references: [id], onDelete: SetNull)
+  escrowLoanId         String?
+  escrowLoan           Loan?           @relation("EscrowedAccounts", fields: [escrowLoanId], references: [id], onDelete: SetNull)
   // How much of each mortgage payment goes toward this account (the
   // insurance share of the escrow). The lender pays the carrier in full at
   // renewal; the owner funds it a twelfth at a time, and this is what shows
   // the premium being paid down payment by payment.
-  escrowMonthlyAmount Decimal?     @db.Decimal(10, 2)
+  escrowMonthlyAmount  Decimal?        @db.Decimal(10, 2)
   // On the provider's autopay: each bill is recorded paid on its autopay date (services/autopay.ts),
   // so it never reads overdue, and the pay planner takes it from the account it is drawn on.
-  autopay              Boolean      @default(false)
+  autopay              Boolean         @default(false)
   // Where autopay draws it from; null when it is a card or not said.
   autopayBankAccountId String?
-  autopayBankAccount   BankAccount? @relation("AutopayFrom", fields: [autopayBankAccountId], references: [id], onDelete: SetNull)
+  autopayBankAccount   BankAccount?    @relation("AutopayFrom", fields: [autopayBankAccountId], references: [id], onDelete: SetNull)
   // Days before the due date the payment is taken (T-Mobile takes it 2 days early); 0 is the due date.
-  autopayDaysBefore    Int          @default(0)
+  autopayDaysBefore    Int             @default(0)
   // Bills due on or after this day are paid by autopay; earlier ones are as they were.
   autopaySince         DateTime?
   /// Who gives the website's verification code: EMAIL (Sollux reads it from the connected inbox) or OWNER
@@ -311,13 +314,13 @@ model UtilityAccount {
   codeFrom             String?
   /// 'owner' when the owner set codeFrom (a run does not change it then), else 'learned'.
   codeFromSetBy        String?
-  syncEnabled      Boolean         @default(true)
-  isActive         Boolean         @default(true)
-  lastSyncedAt     DateTime?
-  lastSyncStatus   SyncStatus?
-  lastSyncError    String?
-  createdAt        DateTime        @default(now())
-  updatedAt        DateTime        @updatedAt
+  syncEnabled          Boolean         @default(true)
+  isActive             Boolean         @default(true)
+  lastSyncedAt         DateTime?
+  lastSyncStatus       SyncStatus?
+  lastSyncError        String?
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
 
   statements           Statement[]
   payments             Payment[]
@@ -326,6 +329,7 @@ model UtilityAccount {
   loan                 Loan?
   /// Things financed through this account and paid on its bills (a phone on an installment plan).
   financedItems        FinancedItem[]
+  promisedCredits      PromisedCredit[]
   insurancePolicy      InsurancePolicy?
   outgoingTransactions OutgoingTransaction[]
   fetchOutcomes        FetchOutcome[]
@@ -455,7 +459,8 @@ model Statement {
   payments Payment[]
 
   /// ClickUp task created for paying this bill, so it can be updated and closed.
-  clickupTaskId        String?
+  clickupTaskId String?
+
   @@index([utilityAccountId, statementDate])
   @@index([utilityAccountId, dueDate])
   @@map("statements")
@@ -603,14 +608,14 @@ enum NotifChannel {
 
 // ─── GMAIL TOKENS ────────────────────────────────────────
 model GmailToken {
-  id           String   @id @default(cuid())
-  userId       String
-  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  accessToken  String
-  refreshToken String
-  expiresAt    DateTime
-  email        String   @unique
-  label        String?
+  id            String         @id @default(cuid())
+  userId        String
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken   String
+  refreshToken  String
+  expiresAt     DateTime
+  email         String         @unique
+  label         String?
   // The inbox agent reads mail newer than this; null is a first read (a few days back).
   lastScanAt    DateTime?
   lastScanError String?
@@ -621,8 +626,8 @@ model GmailToken {
   // backfill, or a busy day): shown as progress, never as an error.
   backlog       Int?
   messages      InboxMessage[]
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
 
   @@unique([userId, email])
   @@map("gmail_tokens")
@@ -631,23 +636,23 @@ model GmailToken {
 // Every email the inbox agent has looked at, once — so a message is never
 // read (or billed for) twice, and the owner can see what it did with each.
 model InboxMessage {
-  id           String     @id @default(cuid())
-  userId       String
-  gmailTokenId String
-  gmailToken   GmailToken @relation(fields: [gmailTokenId], references: [id], onDelete: Cascade)
-  messageId    String
+  id               String     @id @default(cuid())
+  userId           String
+  gmailTokenId     String
+  gmailToken       GmailToken @relation(fields: [gmailTokenId], references: [id], onDelete: Cascade)
+  messageId        String
   // The email's own Message-ID header: the same email delivered to two
   // connected inboxes has two Gmail ids but one of these, and is read once.
-  rfcMessageId String?
-  fromAddress  String?
-  subject      String?
-  receivedAt   DateTime?
+  rfcMessageId     String?
+  fromAddress      String?
+  subject          String?
+  receivedAt       DateTime?
   // filed | review | notice | policy | skipped | error
-  outcome      String
-  detail       String?
+  outcome          String
+  detail           String?
   utilityAccountId String?
-  importJobId  String?
-  createdAt    DateTime   @default(now())
+  importJobId      String?
+  createdAt        DateTime   @default(now())
 
   @@unique([gmailTokenId, messageId])
   @@index([userId, createdAt])
@@ -723,19 +728,23 @@ model SyncJob {
 
 // ─── PAYMENT PLANS ───────────────────────────────────────
 model PaymentPlan {
-  id               String            @id @default(cuid())
-  utilityAccountId String            @unique
-  utilityAccount   UtilityAccount    @relation(fields: [utilityAccountId], references: [id], onDelete: Cascade)
-  totalAmount      Decimal           @db.Decimal(10, 2)
-  remainingBalance Decimal           @db.Decimal(10, 2)
-  monthlyAmount    Decimal           @db.Decimal(10, 2)
+  id                   String            @id @default(cuid())
+  utilityAccountId     String            @unique
+  utilityAccount       UtilityAccount    @relation(fields: [utilityAccountId], references: [id], onDelete: Cascade)
+  totalAmount          Decimal           @db.Decimal(10, 2)
+  remainingBalance     Decimal           @db.Decimal(10, 2)
+  monthlyAmount        Decimal           @db.Decimal(10, 2)
   // A fee charged with each installment that does not reduce the balance
   // (Seabreeze's $30 monitoring fee). Part of what is paid each month, never
   // part of what is owed on the plan.
-  installmentFee   Decimal?          @db.Decimal(10, 2)
+  installmentFee       Decimal?          @db.Decimal(10, 2)
+  /// Where the amount left over goes when the plan is not a whole number of installments ($5,825.40 at $485 is
+  /// 12 × $485 + $5.40): LAST (the last installment is $490.40), FIRST, OWN (an installment of its own: 13), or
+  /// the installment's number ("5"). Null: OWN, as plans were read before (lib/planDownPayment.ts planInstallments).
+  remainderOn          String?
   // Paid up front when the arrangement was made; off the balance from day one —
   // unless it has a due date and is not paid yet.
-  downPayment      Decimal?          @db.Decimal(10, 2)
+  downPayment          Decimal?          @db.Decimal(10, 2)
   // When the down payment is due (SDG&E's "$120.00 Down Payment · Due: Jan 9"
   // on an arrangement made before it is paid). Until it is paid it is part of
   // what is left on the plan and what this month asks for. None: paid when
@@ -749,12 +758,12 @@ model PaymentPlan {
   cancelledAt          DateTime?
   cancelledBy          String?
   cancelReason         String?
-  startDate        DateTime
-  endDate          DateTime?
-  description      String?
-  status           PaymentPlanStatus @default(ACTIVE)
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
+  startDate            DateTime
+  endDate              DateTime?
+  description          String?
+  status               PaymentPlanStatus @default(ACTIVE)
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
 
   @@map("payment_plans")
 }
@@ -825,8 +834,8 @@ model LeaseTenant {
   tenant    Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   isPrimary Boolean @default(false)
 
-  @@index([tenantId])
   @@unique([leaseId, tenantId])
+  @@index([tenantId])
   @@map("lease_tenants")
 }
 
@@ -844,6 +853,8 @@ model Lease {
   securityDeposit        Decimal?    @db.Decimal(10, 2)
   leaseType              LeaseType   @default(MONTH_TO_MONTH)
   status                 LeaseStatus @default(ACTIVE)
+  /// Why it ended: EVICTED (possession back through an eviction), MOVED_OUT (left during one), or null.
+  endReason              String?
   documentUrl            String?
   notes                  String?
   arrearsBalance         Decimal     @default(0) @db.Decimal(10, 2)
@@ -888,20 +899,21 @@ model Lease {
   createdAt              DateTime    @default(now())
   updatedAt              DateTime    @updatedAt
 
-  leaseTenants         LeaseTenant[]
-  utilityReimbursement UtilityReimbursement?
-  rentPayments         RentPayment[]
-  deposits             LeaseDeposit[]
-  rentNotices          RentNotice[]
-  rentChanges          RentChange[]
-  scheduledIncreases   ScheduledRentIncrease[]
-  utilityCharges       LeaseUtilityCharge[]
-  paymentAliases       LeasePaymentAlias[]
-  legalMatters         LegalMatter[]
-  incomingTransactions IncomingTransaction[]
-  rentCharges          RentCharge[]
+  leaseTenants          LeaseTenant[]
+  utilityReimbursement  UtilityReimbursement?
+  rentPayments          RentPayment[]
+  bouncedPayments       BouncedRentPayment[]
+  deposits              LeaseDeposit[]
+  rentNotices           RentNotice[]
+  rentChanges           RentChange[]
+  scheduledIncreases    ScheduledRentIncrease[]
+  utilityCharges        LeaseUtilityCharge[]
+  paymentAliases        LeasePaymentAlias[]
+  legalMatters          LegalMatter[]
+  incomingTransactions  IncomingTransaction[]
+  rentCharges           RentCharge[]
   reimbursementPayments ReimbursementPayment[]
-  backRentAdjustments  BackRentAdjustment[]
+  backRentAdjustments   BackRentAdjustment[]
 
   @@index([unitId])
   @@map("leases")
@@ -992,49 +1004,49 @@ model LeaseUtilityCharge {
 
 // ─── RENT PAYMENTS ───────────────────────────────────────
 model RentPayment {
-  id               String            @id @default(cuid())
-  leaseId          String
-  lease            Lease             @relation(fields: [leaseId], references: [id], onDelete: Cascade)
-  periodDate       DateTime
-  amount           Decimal           @db.Decimal(10, 2)
-  appliedToArrears Decimal           @default(0) @db.Decimal(10, 2)
+  id                    String            @id @default(cuid())
+  leaseId               String
+  lease                 Lease             @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+  periodDate            DateTime
+  amount                Decimal           @db.Decimal(10, 2)
+  appliedToArrears      Decimal           @default(0) @db.Decimal(10, 2)
   // Paid toward a month that had already ended and rolled into arrears,
   // "this month first": it counts as that month's rent and also comes off
   // the arrears balance, where the month's unpaid rent was carried. Put back
   // on the balance, with appliedToArrears, when the payment is edited or deleted.
-  settledRolledRent Decimal          @default(0) @db.Decimal(10, 2)
-  paidDate         DateTime
-  method           RentPaymentMethod @default(OTHER)
+  settledRolledRent     Decimal           @default(0) @db.Decimal(10, 2)
+  paidDate              DateTime
+  method                RentPaymentMethod @default(OTHER)
   // PENDING money is committed but not received: it must not count toward the
   // month's rent or pay down arrears until it actually arrives.
-  status           RentPaymentStatus @default(RECEIVED)
+  status                RentPaymentStatus @default(RECEIVED)
   // When a pending payment is expected to disburse.
-  expectedDate     DateTime?
+  expectedDate          DateTime?
   // Which of the owner's accounts the money landed in. Set for BANK_DEPOSIT,
   // and optionally for any other method the owner wants to attribute. Kept
   // nullable and SetNull so removing a bank account never destroys payments.
-  bankAccountId    String?
-  bankAccount      BankAccount?      @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+  bankAccountId         String?
+  bankAccount           BankAccount?      @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
   /// A check or money order taken to the bank: when it went in (into bankAccountId). Null with a bank account
   /// set means it was deposited the day it was received; null without one means it is still on hand.
-  depositedAt      DateTime?
-  notes            String?
+  depositedAt           DateTime?
+  notes                 String?
   // CURRENT or ARREARS when the owner chose where this payment goes; null =
   // the lease's paymentsApplyTo. Kept so editing the payment keeps the choice.
-  applyTo          String?
+  applyTo               String?
   // Paid online through the tenant portal (Stripe): the payment's id, and the
   // card fee the tenant paid on top of the rent (bank payments carry none).
-  stripePaymentIntentId String?   @unique
-  tenantFee             Decimal?  @db.Decimal(10, 2)
+  stripePaymentIntentId String?           @unique
+  tenantFee             Decimal?          @db.Decimal(10, 2)
   /// A credit toward rent (method CREDIT, no money received): what it was for
   /// (lib/rentCredits: REPAIR, MATERIALS, UTILITY_BILL, YARD_WORK, OTHER_EXPENSE,
   /// DEPOSIT, CONCESSION, OVERPAYMENT, OTHER) and the property expense recorded with it.
-  creditFor        String?
-  expenseId        String?
+  creditFor             String?
+  expenseId             String?
   /// Not rent income: a concession or discount, or an earlier overpayment already counted.
   /// Left out of P&L, Schedule E, cash flow and the finance overview.
-  notIncome        Boolean           @default(false)
-  createdAt        DateTime          @default(now())
+  notIncome             Boolean           @default(false)
+  createdAt             DateTime          @default(now())
 
   @@index([leaseId, periodDate])
   @@index([bankAccountId])
@@ -1044,20 +1056,20 @@ model RentPayment {
 // A charge added to one month's rent: a late fee. Owed with that month, and
 // rolled into arrears with it if the month is not paid.
 model RentCharge {
-  id         String   @id @default(cuid())
+  id         String    @id @default(cuid())
   leaseId    String
-  lease      Lease    @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+  lease      Lease     @relation(fields: [leaseId], references: [id], onDelete: Cascade)
   periodDate DateTime // first of the month, midnight UTC
   // LATE_FEE (one a month; a partial unique index in the migration keeps it so), or something else the tenant paid
   // for (lib/rentChargeKinds.ts: PET, PARKING, DAMAGE, CLEANING, KEYS, APPLICATION, RETURNED, OTHER), charged when it
   // is paid so it counts as income and leaves back rent as it was.
-  kind       String   @default("LATE_FEE")
-  amount     Decimal  @db.Decimal(10, 2)
+  kind       String    @default("LATE_FEE")
+  amount     Decimal   @db.Decimal(10, 2)
   // What it was for, as the owner typed it.
   note       String?
   // The day it was charged (a fee other than the late fee): the payment history counts it from then.
   chargedOn  DateTime? @db.Date
-  createdAt  DateTime @default(now())
+  createdAt  DateTime  @default(now())
 
   @@index([leaseId, periodDate])
   @@map("rent_charges")
@@ -1163,28 +1175,28 @@ model RentNotice {
 
 // ─── EXPENSES ────────────────────────────────────────────
 model Expense {
-  id          String          @id @default(cuid())
+  id               String          @id @default(cuid())
   // userId makes ownership independent of having a property — a personal
   // expense (isPersonal true) can have propertyId null entirely, same
   // pattern Loan already uses for personal (non-real-estate) loans.
-  userId      String
-  propertyId  String?
-  property    Property?       @relation(fields: [propertyId], references: [id], onDelete: Cascade)
-  category    ExpenseCategory
-  amount      Decimal         @db.Decimal(10, 2)
-  date        DateTime
-  vendor      String?
-  description String?
-  isCapEx     Boolean         @default(false)
-  isPersonal  Boolean         @default(false)
+  userId           String
+  propertyId       String?
+  property         Property?       @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  category         ExpenseCategory
+  amount           Decimal         @db.Decimal(10, 2)
+  date             DateTime
+  vendor           String?
+  description      String?
+  isCapEx          Boolean         @default(false)
+  isPersonal       Boolean         @default(false)
   /// The household member a personal expense belongs to; null is the owner.
-  memberId    String?
-  documentUrl String?
+  memberId         String?
+  documentUrl      String?
   /// The citation or permit this money was paid toward, when there is one.
   complianceItemId String?
   complianceItem   ComplianceItem? @relation(fields: [complianceItemId], references: [id], onDelete: SetNull)
-  createdAt   DateTime        @default(now())
-  updatedAt   DateTime        @updatedAt
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
 
   @@index([propertyId, date])
   @@index([userId, date])
@@ -1280,23 +1292,74 @@ model Loan {
   payeeBankName             String? // the lender's bank, for deposits and transfers
   payeeAccountLast4         String? // the lender's account — last four only, never the full number
   paymentUrl                String? // the servicer's payment website
+  /// Paid off (by a refinance, paid in full, the property sold): the day, what it took and why. Kept as history,
+  /// inactive; the tracker and costs run it through that month (services/refinance.ts).
+  paidOffAt                 DateTime?
+  payoffAmount              Decimal?        @db.Decimal(14, 2)
+  /// REFINANCED | PAID_OFF | SOLD
+  endReason                 String?
+  /// The refinance that paid it off (loan_refinances.id).
+  refinancedById            String?
   createdAt                 DateTime        @default(now())
   updatedAt                 DateTime        @updatedAt
 
-  loanPayments    LoanPayment[]
+  /// Properties besides propertyId that secure it (cross-collateral), and the ones since released.
+  collateral       LoanCollateral[]
+  loanPayments     LoanPayment[]
   returnedPayments ReturnedPayment[]
-  loanExtensions  LoanExtension[]
-  pendingOutflows PendingOutflow[]
+  loanExtensions   LoanExtension[]
+  pendingOutflows  PendingOutflow[]
   // The individual loans a servicer bills together under one account
   // (student loans: "Group AA — Direct Subsidized", "Group BB — Direct
   // Unsubsidized"). When any exist, the parent's amounts are their totals.
-  components      LoanComponent[]
+  components       LoanComponent[]
   // Insurance / tax accounts this mortgage pays from escrow.
-  escrowedAccounts UtilityAccount[] @relation("EscrowedAccounts")
+  escrowedAccounts UtilityAccount[]  @relation("EscrowedAccounts")
 
   @@index([propertyId])
   @@index([userId])
   @@map("loans")
+}
+
+/// A property that secures a loan besides its own (loans.propertyId): a blanket or cross-collateralized loan.
+/// Released when the lender lets it go (a refinance that kept only one, a partial release) — kept with the day.
+model LoanCollateral {
+  id          String    @id @default(cuid())
+  loanId      String
+  loan        Loan      @relation(fields: [loanId], references: [id], onDelete: Cascade)
+  propertyId  String
+  property    Property  @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  releasedAt  DateTime?
+  releaseNote String?
+  createdAt   DateTime  @default(now())
+
+  @@unique([loanId, propertyId])
+  @@index([propertyId])
+  @@map("loan_collateral")
+}
+
+/// A refinance: loans paid off from a new loan's proceeds, where the rest went (taxes, costs, cash kept), which
+/// properties the new loan secures and which were released. What it changed is kept so Undo puts it back
+/// (services/refinance.ts).
+model LoanRefinance {
+  id             String   @id @default(cuid())
+  userId         String
+  date           DateTime
+  newLoanId      String
+  /// The new loan was made by this refinance (Undo removes it when nothing else is on it).
+  newLoanCreated Boolean  @default(false)
+  newAmount      Decimal  @db.Decimal(14, 2)
+  /// [{ loanId, lender, payoff, before: {…the loan as it was} }]
+  paidOffJson    Json
+  /// [{ kind, label, amount, propertyId?, bankAccountId?, ref? }] — ref is what it recorded (an expense, a tax payment, a pending deposit)
+  usesJson       Json
+  /// { kept: [propertyId], released: [propertyId], before: [...collateral rows as they were], escrow: [...], profiles: [...] }
+  collateralJson Json
+  notes          String?
+  createdAt      DateTime @default(now())
+
+  @@index([userId, date])
+  @@map("loan_refinances")
 }
 
 // One loan within a serviced account. A federal student-loan servicer
@@ -1308,6 +1371,71 @@ model Loan {
 /// account) or a transfer returned. Kept apart from loan_payments, so nothing that totals payments
 /// counts it as paid; the month is owed again (plus any fee the lender charges for it), and the
 /// owner's bank's returned-item fee is an expense. Undone by putting the payment back.
+/// A tenant's payment that bounced — a check returned unpaid, a transfer reversed (services/bouncedRent.ts). The rent
+/// payment moves out of rent_payments into here, so nothing that totals rent counts it and what it paid is owed again;
+/// kept as it was logged (`payments`, each with what the back-rent balance held of it) to be put back, with its own id,
+/// on undo. The owner's bank's fee for it is an expense (bankFeeExpenseId), the tenant's returned-payment fee a rent
+/// charge (tenantFeeChargeId).
+model BouncedRentPayment {
+  id                 String   @id @default(cuid())
+  userId             String
+  leaseId            String
+  lease              Lease    @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+  /// The rent payments as they were logged (one check can be several: this month and next): [{ row, held }].
+  payments           Json
+  amount             Decimal  @db.Decimal(10, 2)
+  paidDate           DateTime
+  periodDate         DateTime
+  method             String
+  bankAccountId      String?
+  returnedOn         DateTime
+  /// NSF, STOP_PAYMENT, ACCOUNT_CLOSED, OTHER
+  reason             String?
+  bankFee            Decimal? @db.Decimal(10, 2)
+  bankFeeExpenseId   String?
+  tenantFee          Decimal? @db.Decimal(10, 2)
+  tenantFeeChargeId  String?
+  /// The tenant's fee went straight onto back rent too (its month was already rolled in).
+  tenantFeeOnBalance Boolean  @default(false)
+  /// Its deposit was still pending on the account: made again on undo.
+  wasPending         Boolean  @default(false)
+  /// OWNER (marked by hand), EMAIL (the bank's returned-item email), BANK (a returned-item line)
+  source             String   @default("OWNER")
+  returnedDepositId  String?
+  createdAt          DateTime @default(now())
+
+  @@index([leaseId])
+  @@index([userId])
+  @@map("bounced_rent_payments")
+}
+
+/// A deposited item the bank says came back — its returned-item email, or a "DEPOSITED ITEM RETURNED" line — seen once
+/// however many ways it is seen (the email and the line are one row). Tied to the rent check it was when that is sure
+/// (status MATCHED, bouncedId); otherwise it waits on Incoming payments → Bounced checks and in Needs you.
+model ReturnedDeposit {
+  id            String   @id @default(cuid())
+  userId        String
+  bankAccountId String?
+  amount        Decimal  @db.Decimal(10, 2)
+  returnedOn    DateTime
+  checkNumber   String?
+  reason        String?
+  bankFee       Decimal? @db.Decimal(10, 2)
+  /// EMAIL, BANK, or both (EMAIL+BANK)
+  source        String
+  /// email:<message id> and/or plaid:<transaction id>, comma separated
+  refs          String
+  /// What it said: the email's subject or the bank's line.
+  detail        String?
+  /// WAITING, MATCHED, IGNORED
+  status        String   @default("WAITING")
+  bouncedId     String?
+  createdAt     DateTime @default(now())
+
+  @@index([userId, status])
+  @@map("returned_deposits")
+}
+
 model ReturnedPayment {
   id                   String    @id @default(cuid())
   userId               String
@@ -1549,41 +1677,41 @@ enum BillStatus {
 
 // ─── INSURANCE POLICIES ──────────────────────────────────
 model InsurancePolicy {
-  id               String           @id @default(cuid())
-  propertyId       String
-  property         Property         @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  id                    String           @id @default(cuid())
+  propertyId            String
+  property              Property         @relation(fields: [propertyId], references: [id], onDelete: Cascade)
   // Set when this policy was created from (or linked to) an INSURANCE-category
   // utility account, so the two stay in sync — carrier name and active status
   // flow from the utility account; premium/dates/documents are still managed
   // here. SetNull (not Cascade) so deleting the utility account never deletes
   // policy history, only unlinks it.
-  utilityAccountId String?          @unique
-  utilityAccount   UtilityAccount?  @relation(fields: [utilityAccountId], references: [id], onDelete: SetNull)
-  carrier          String
-  policyNumber     String?
-  policyType       InsuranceType    @default(PROPERTY)
+  utilityAccountId      String?          @unique
+  utilityAccount        UtilityAccount?  @relation(fields: [utilityAccountId], references: [id], onDelete: SetNull)
+  carrier               String
+  policyNumber          String?
+  policyType            InsuranceType    @default(PROPERTY)
   // premiumAmount is what one bill asks for at premiumFrequency. A policy
   // quoted as a year's total but paid monthly has the installment here and
   // the year's figure in termPremium — reporting the annual total as if it
   // were a monthly payment overstates cost twelvefold, and the reverse
   // understates it.
-  premiumAmount    Decimal          @db.Decimal(10, 2)
-  premiumFrequency PremiumFrequency @default(ANNUAL)
+  premiumAmount         Decimal          @db.Decimal(10, 2)
+  premiumFrequency      PremiumFrequency @default(ANNUAL)
   // The whole term's premium, when the policy is written as a term total and
   // billed in installments. Null when premiumAmount already is the total.
-  termPremium      Decimal?         @db.Decimal(10, 2)
+  termPremium           Decimal?         @db.Decimal(10, 2)
   // Paid at the start of the term; the rest is the installments. termPremium = downPayment + installments.
-  downPayment      Decimal?         @db.Decimal(10, 2)
-  downPaymentDate  DateTime?
+  downPayment           Decimal?         @db.Decimal(10, 2)
+  downPaymentDate       DateTime?
   // Coverage, as printed on the declarations page. All optional: a liability
   // policy has no dwelling limit, a flood policy no loss-of-use.
-  dwellingLimit         Decimal? @db.Decimal(12, 2)
-  otherStructuresLimit  Decimal? @db.Decimal(12, 2)
-  personalPropertyLimit Decimal? @db.Decimal(12, 2)
-  lossOfUseLimit        Decimal? @db.Decimal(12, 2)
-  liabilityLimit        Decimal? @db.Decimal(12, 2)
-  medicalPaymentsLimit  Decimal? @db.Decimal(12, 2)
-  deductible            Decimal? @db.Decimal(10, 2)
+  dwellingLimit         Decimal?         @db.Decimal(12, 2)
+  otherStructuresLimit  Decimal?         @db.Decimal(12, 2)
+  personalPropertyLimit Decimal?         @db.Decimal(12, 2)
+  lossOfUseLimit        Decimal?         @db.Decimal(12, 2)
+  liabilityLimit        Decimal?         @db.Decimal(12, 2)
+  medicalPaymentsLimit  Decimal?         @db.Decimal(12, 2)
+  deductible            Decimal?         @db.Decimal(10, 2)
   // Wind/hail and named-storm deductibles are often a percentage of the
   // dwelling limit rather than a dollar figure, so both forms are kept.
   windHailDeductible    String?
@@ -1595,12 +1723,21 @@ model InsurancePolicy {
   agentEmail            String?
   namedInsured          String?
   mortgageePayee        String?
-  effectiveDate    DateTime?
-  expirationDate   DateTime?
-  documentUrl      String?
-  notes            String?
-  isPersonal       Boolean          @default(false)
-  isActive         Boolean          @default(true)
+  effectiveDate         DateTime?
+  expirationDate        DateTime?
+  /// The policy's own document (declarations, a broker's signed proposal): a storage key, opened by a signed link.
+  documentUrl           String?
+  /// What the term costs, part by part as printed ([{ label, amount }]): the base premium, each tax and fee, the agency fee.
+  premiumLinesJson      Json?
+  /// A broker's or agency's own fee on top of the company's premium and fees; termPremium includes it.
+  agencyFee             Decimal?         @db.Decimal(10, 2)
+  /// Every limit the coverage section prints ([{ label, amount, note }]), beyond the named limit columns.
+  coverageJson          Json?
+  /// The billing account whose documents gave it, kept after a renewal unlinks it (its history on that account).
+  accountRef            String?
+  notes                 String?
+  isPersonal            Boolean          @default(false)
+  isActive              Boolean          @default(true)
 
   @@index([propertyId])
   @@map("insurance_policies")
@@ -1609,29 +1746,29 @@ model InsurancePolicy {
 /// A claim against a policy: the loss, where it stands, what was paid, and
 /// the adjuster — kept so a renewal or a sale can show the loss history.
 model InsuranceClaim {
-  id               String    @id @default(cuid())
-  propertyId       String
-  property         Property  @relation(fields: [propertyId], references: [id], onDelete: Cascade)
-  policyId         String?
-  claimNumber      String?
-  dateOfLoss       DateTime?
-  reportedOn       DateTime?
+  id                String    @id @default(cuid())
+  propertyId        String
+  property          Property  @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  policyId          String?
+  claimNumber       String?
+  dateOfLoss        DateTime?
+  reportedOn        DateTime?
   /// FIRE | WATER | WIND | HAIL | FLOOD | THEFT | VANDALISM | LIABILITY | OTHER
-  cause            String    @default("OTHER")
-  description      String?
+  cause             String    @default("OTHER")
+  description       String?
   /// OPEN | IN_REVIEW | APPROVED | PAID | DENIED | CLOSED
-  status           String    @default("OPEN")
-  amountClaimed    Decimal?  @db.Decimal(12, 2)
-  amountPaid       Decimal?  @db.Decimal(12, 2)
-  deductibleApplied Decimal? @db.Decimal(12, 2)
-  adjusterName     String?
-  adjusterPhone    String?
-  adjusterEmail    String?
-  nextStep         String?
-  nextStepDate     DateTime?
-  notes            String?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  status            String    @default("OPEN")
+  amountClaimed     Decimal?  @db.Decimal(12, 2)
+  amountPaid        Decimal?  @db.Decimal(12, 2)
+  deductibleApplied Decimal?  @db.Decimal(12, 2)
+  adjusterName      String?
+  adjusterPhone     String?
+  adjusterEmail     String?
+  nextStep          String?
+  nextStepDate      DateTime?
+  notes             String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
   @@index([propertyId])
   @@map("insurance_claims")
@@ -1726,57 +1863,57 @@ model PropertyReport {
 
 // ─── TAX ASSESSMENTS ─────────────────────────────────────
 model TaxAssessment {
-  id               String    @id @default(cuid())
-  propertyId       String
-  property         Property  @relation(fields: [propertyId], references: [id], onDelete: Cascade)
-  taxYear          String
-  assessedValue    Decimal?  @db.Decimal(14, 2)
-  annualTaxAmount  Decimal   @db.Decimal(12, 2)
-  installment1Due  DateTime?
-  installment2Due  DateTime?
-  installment1Paid DateTime?
-  installment2Paid DateTime?
-  status           TaxStatus @default(UNPAID)
-  notes            String?
+  id                     String               @id @default(cuid())
+  propertyId             String
+  property               Property             @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  taxYear                String
+  assessedValue          Decimal?             @db.Decimal(14, 2)
+  annualTaxAmount        Decimal              @db.Decimal(12, 2)
+  installment1Due        DateTime?
+  installment2Due        DateTime?
+  installment1Paid       DateTime?
+  installment2Paid       DateTime?
+  status                 TaxStatus            @default(UNPAID)
+  notes                  String?
   /// What the bill itself prints, so the record reads like the bill.
-  apn                String?
-  taxingAuthority    String?
-  installment1Amount Decimal?  @db.Decimal(12, 2)
-  installment2Amount Decimal?  @db.Decimal(12, 2)
+  apn                    String?
+  taxingAuthority        String?
+  installment1Amount     Decimal?             @db.Decimal(12, 2)
+  installment2Amount     Decimal?             @db.Decimal(12, 2)
   /// The tax bill PDF (S3 key; read through a signed URL only).
-  documentS3Key      String?
+  documentS3Key          String?
   /// Paid by the mortgage lender from escrow, not by the owner directly.
-  escrowLoanId       String?
+  escrowLoanId           String?
   /// The days each installment turns delinquent, as the bill prints them
   /// (the state's rule when it does not).
   installment1Delinquent DateTime?
   installment2Delinquent DateTime?
-  billNumber         String?
+  billNumber             String?
   /// Values on the roll. assessedValue is the net taxable value.
-  landValue          Decimal?  @db.Decimal(14, 2)
-  improvementValue   Decimal?  @db.Decimal(14, 2)
+  landValue              Decimal?             @db.Decimal(14, 2)
+  improvementValue       Decimal?             @db.Decimal(14, 2)
   /// Just / market value where the roll prints one beside the assessed value (FL).
-  marketValue        Decimal?  @db.Decimal(14, 2)
-  exemptionsValue    Decimal?  @db.Decimal(14, 2)
+  marketValue            Decimal?             @db.Decimal(14, 2)
+  exemptionsValue        Decimal?             @db.Decimal(14, 2)
   /// "Homeowners' exemption", "Homestead", "Save Our Homes cap" …
-  exemptionsNote     String?
+  exemptionsNote         String?
   /// California Prop 13 base year (or a state's equivalent cap year).
-  baseYear           String?
+  baseYear               String?
   /// Total rate, percent (1.1034 = 1.1034%).
-  taxRate            Decimal?  @db.Decimal(8, 5)
+  taxRate                Decimal?             @db.Decimal(8, 5)
   /// Direct charges and special assessments on the bill, Mello-Roos / CDD
   /// included: [{ name, amount, phone?, cfd? }].
   specialAssessmentsJson Json?
   /// What is owed now beyond the installments (penalties and costs), and the
   /// whole balance, as of lookedUpAt.
-  penaltiesOwed      Decimal?  @db.Decimal(12, 2)
-  balanceOwed        Decimal?  @db.Decimal(12, 2)
+  penaltiesOwed          Decimal?             @db.Decimal(12, 2)
+  balanceOwed            Decimal?             @db.Decimal(12, 2)
   /// Where the figures came from (the county's page) and when they were read.
-  sourceUrl          String?
+  sourceUrl              String?
   /// Where on the county's site the lookup read this year ("current bill page", "defaulted bill").
-  sourceNote         String?
-  lookedUpAt         DateTime?
-  payments           PropertyTaxPayment[]
+  sourceNote             String?
+  lookedUpAt             DateTime?
+  payments               PropertyTaxPayment[]
 
   @@unique([propertyId, taxYear])
   @@map("tax_assessments")
@@ -1787,37 +1924,39 @@ model TaxAssessment {
 /// Florida's tax certificate (number, holder, rate, deed-application date),
 /// a lien elsewhere. One row per property and year.
 model TaxDefault {
-  id                 String    @id @default(cuid())
-  propertyId         String
-  property           Property  @relation(fields: [propertyId], references: [id], onDelete: Cascade)
-  taxYear            String
+  id                String               @id @default(cuid())
+  propertyId        String
+  property          Property             @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  taxYear           String
   /// OPEN | PLAN | REDEEMED | SOLD
-  status             String    @default("OPEN")
-  defaultNumber      String?
-  defaultDate        DateTime?
+  status            String               @default("OPEN")
+  defaultNumber     String?
+  defaultDate       DateTime?
   /// The defaulted tax, and the penalties and costs it carried.
-  taxAmount          Decimal?  @db.Decimal(12, 2)
-  penalties          Decimal?  @db.Decimal(12, 2)
-  costs              Decimal?  @db.Decimal(12, 2)
+  taxAmount         Decimal?             @db.Decimal(12, 2)
+  penalties         Decimal?             @db.Decimal(12, 2)
+  costs             Decimal?             @db.Decimal(12, 2)
   /// What the county says redeems it, and the last day that figure holds.
-  amountToRedeem     Decimal?  @db.Decimal(12, 2)
-  redeemGoodThrough  DateTime?
+  amountToRedeem    Decimal?             @db.Decimal(12, 2)
+  redeemGoodThrough DateTime?
   /// When the county may sell, or a certificate holder apply for a deed, as stated.
-  powerToSellDate    DateTime?
+  powerToSellDate   DateTime?
   /// Installment plan of redemption: { started, installment, nextDue, remaining, balance }.
-  payPlanJson        Json?
+  payPlanJson       Json?
   /// Florida tax certificate / lien.
-  certificateNumber  String?
-  certificateHolder  String?
-  certificateRate    Decimal?  @db.Decimal(6, 3)
-  certificateIssued  DateTime?
-  redeemedOn         DateTime?
-  notes              String?
-  sourceUrl          String?
-  lookedUpAt         DateTime?
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
-  payments           PropertyTaxPayment[]
+  certificateNumber String?
+  certificateHolder String?
+  certificateRate   Decimal?             @db.Decimal(6, 3)
+  certificateIssued DateTime?
+  redeemedOn        DateTime?
+  notes             String?
+  /// Later years left unpaid that this default's redemption also pays (California adds each to the parcel's default).
+  coversYears       String[]             @default([])
+  sourceUrl         String?
+  lookedUpAt        DateTime?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  payments          PropertyTaxPayment[]
 
   @@unique([propertyId, taxYear])
   @@map("tax_defaults")
@@ -1827,6 +1966,41 @@ model TaxDefault {
 /// equipment installment plan (T-Mobile's EIPs), equipment on a utility bill. The bill already holds the
 /// monthly payment, so costs never count it again; this says what is left, how many payments, and when it is
 /// paid off. `paymentsMade` and `remaining` were true on `asOf`; each month since is one more payment.
+/// A credit the provider promised on an account (a charge waived — a hauler's contamination charge, a late fee
+/// taken off) that shows on a later bill (lib/promisedCredits.ts, services/promisedCredits.ts). While PENDING it
+/// comes off what is owed; the first bill printed after it has had time to post decides it: APPLIED (a credit line
+/// of the amount, or a carried balance that much lower than the bill before less the payments since) or MISSING
+/// (an alert and a to-do with the words to send). CANCELLED: the owner took it back.
+model PromisedCredit {
+  id                 String         @id @default(cuid())
+  userId             String
+  user               User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  utilityAccountId   String
+  utilityAccount     UtilityAccount @relation(fields: [utilityAccountId], references: [id], onDelete: Cascade)
+  amount             Decimal        @db.Decimal(10, 2)
+  /// What was waived, in the owner's words ("Contamination charge").
+  reason             String
+  /// The bill whose charge it takes off, when the owner picked one.
+  forStatementId     String?
+  /// The day the provider agreed to it.
+  promisedOn         DateTime
+  /// The bill it should be on: the first bill dated on or after this day decides it.
+  expectedBy         DateTime?
+  /// A ticket or confirmation number, the person who agreed to it.
+  reference          String?
+  notes              String?
+  status             String         @default("PENDING")
+  /// The bill that showed it (APPLIED) or did not (MISSING), and how Sollux decided.
+  checkedStatementId String?
+  checkedAt          DateTime?
+  checkNote          String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  @@index([utilityAccountId, status])
+  @@map("promised_credits")
+}
+
 model FinancedItem {
   id               String         @id @default(cuid())
   userId           String
@@ -1915,7 +2089,7 @@ model Improvement {
   /// Not on the county's record: the assessor's beds, baths, size or units do not show it (work done
   /// without a permit, or permitted and not assessed yet). The property report then values the property
   /// twice — as the records describe it, and as it is with these changes (services/propertyReport.ts).
-  notOnRecord    Boolean  @default(false)
+  notOnRecord    Boolean   @default(false)
   /// Done with a permit (true), without one (false), or not known (null).
   permitted      Boolean?
   /// What the change added to the building, when it added any.
@@ -2019,6 +2193,9 @@ model LegalEvent {
   legalMatter   LegalMatter @relation(fields: [legalMatterId], references: [id], onDelete: Cascade)
   date          DateTime
   eventType     String // FILING | SERVICE | HEARING | MOTION | JUDGMENT | APPEAL | SETTLEMENT | LOCKOUT | NOTICE | CORRESPONDENCE | OTHER
+  /// On an eviction, the step this is (lib/eviction.ts EVICTION_STEPS: NOTICE, NOTICE_EXPIRED, FILED, SERVED, ANSWER,
+  /// HEARING, JUDGMENT, WRIT, LOCKOUT, COLLECTED); one event per step.
+  step          String?
   title         String
   notes         String?
   outcome       String?
@@ -2090,17 +2267,18 @@ model BankAccount {
   createdAt            DateTime        @default(now())
   updatedAt            DateTime        @updatedAt
 
-  balances             BankBalance[]
-  incomingTransactions IncomingTransaction[]
-  outgoingTransactions OutgoingTransaction[]
-  rentPayments         RentPayment[]
+  balances              BankBalance[]
+  incomingTransactions  IncomingTransaction[]
+  outgoingTransactions  OutgoingTransaction[]
+  bankLines             BankLine[]
+  rentPayments          RentPayment[]
   reimbursementPayments ReimbursementPayment[]
-  leaseDeposits        LeaseDeposit[]
-  legalFees            LegalFee[]
-  utilityPayments      Payment[]
-  pendingOutflows      PendingOutflow[]
-  loansPaidFrom        Loan[]          @relation("LoanPayFrom")
-  autopayAccounts      UtilityAccount[] @relation("AutopayFrom")
+  leaseDeposits         LeaseDeposit[]
+  legalFees             LegalFee[]
+  utilityPayments       Payment[]
+  pendingOutflows       PendingOutflow[]
+  loansPaidFrom         Loan[]                 @relation("LoanPayFrom")
+  autopayAccounts       UtilityAccount[]       @relation("AutopayFrom")
 
   @@index([userId])
   @@index([plaidItemId])
@@ -2109,35 +2287,68 @@ model BankAccount {
 
 // ─── INCOMING P2P TRANSACTIONS (rent via Zelle/Venmo/PayPal/Cash App) ───────
 model IncomingTransaction {
-  id                 String      @id @default(cuid())
+  id                 String       @id @default(cuid())
   userId             String
-  user               User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user               User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   // Null for a payment read from a Zelle/Venmo/Cash App email whose
   // "deposited to account ending ..." matches none of the owner's accounts.
   bankAccountId      String?
   bankAccount        BankAccount? @relation(fields: [bankAccountId], references: [id], onDelete: Cascade)
   // Plaid's id, or "email:<message id>" for one read from a payment email.
-  plaidTransactionId String      @unique
-  amount             Decimal     @db.Decimal(10, 2)
+  plaidTransactionId String       @unique
+  amount             Decimal      @db.Decimal(10, 2)
   date               DateTime
   name               String // Plaid's transaction name/counterparty description, or the payer named in the email
-  source             String      @default("bank") // bank | email
+  source             String       @default("bank") // bank | email
   confirmation       String? // the app's confirmation / transaction number, from the email
   memo               String? // what the payer wrote, e.g. Oct rent
   depositLast4       String? // last 4 of the account the email says it was deposited to
   channel            String? // ZELLE | VENMO | PAYPAL | CASH_APP | APPLE_CASH | OTHER
   matchedLeaseId     String?
-  matchedLease       Lease?      @relation(fields: [matchedLeaseId], references: [id], onDelete: SetNull)
-  status             String      @default("UNMATCHED") // UNMATCHED | SUGGESTED | APPLIED | IGNORED
+  matchedLease       Lease?       @relation(fields: [matchedLeaseId], references: [id], onDelete: SetNull)
+  status             String       @default("UNMATCHED") // UNMATCHED | SUGGESTED | APPLIED | IGNORED
   rentPaymentId      String? // set once applied, for traceability
   // What applying it recorded — { rent: [ids], utilities: [ids], deposits: [ids] } — so Undo removes exactly that.
   appliedRefsJson    Json?
   // Why it waits for the owner, or what was done with an overpayment (services/incomingRent.ts).
   reviewNote         String?
-  createdAt          DateTime    @default(now())
+  createdAt          DateTime     @default(now())
 
   @@index([userId, status])
   @@map("incoming_transactions")
+}
+
+// ─── EVERY BANK LINE (Money → Where it went → Bank check) ───────────────────
+/// Every line the bank reports on the owner's connected accounts (Plaid), kept by the sync and a backfill
+/// (services/bankLines.ts) — not only the ones matched to rent, loans or wallets — so each account's balance can be
+/// squared over a period and the money that left with no record in Sollux found (lib/bankTrail.ts).
+model BankLine {
+  id                 String      @id @default(cuid())
+  userId             String
+  bankAccountId      String
+  bankAccount        BankAccount @relation(fields: [bankAccountId], references: [id], onDelete: Cascade)
+  plaidTransactionId String      @unique
+  date               DateTime
+  /// Plaid's sign: positive is money out of the account, negative money in.
+  amount             Decimal     @db.Decimal(12, 2)
+  name               String
+  merchantName       String?
+  /// Plaid's personal_finance_category: primary (LOAN_PAYMENTS) and detailed (LOAN_PAYMENTS_CREDIT_CARD_PAYMENT).
+  category           String?
+  detailedCategory   String?
+  /// Plaid's payment_channel: online | in store | other.
+  channel            String?
+  checkNumber        String?
+  pending            Boolean     @default(false)
+  /// What the owner says it was (a group on Where it went, "Between your accounts", "Not spending") and a note.
+  ownerKind          String?
+  ownerNote          String?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  @@index([userId, date])
+  @@index([bankAccountId, date])
+  @@map("bank_lines")
 }
 
 // ─── OUTGOING EXPENSE TRANSACTIONS (hardware stores, utility payments) ──────
@@ -2315,25 +2526,25 @@ model ClickUpConnection {
 /// utilities: a percentage of each water/electric bill, a flat monthly trash
 /// charge, and so on. Not every lease has this — only those configured here.
 model UtilityReimbursement {
-  id            String   @id @default(cuid())
-  leaseId       String   @unique
-  lease         Lease    @relation(fields: [leaseId], references: [id], onDelete: Cascade)
-  enabled       Boolean  @default(true)
+  id                  String   @id @default(cuid())
+  leaseId             String   @unique
+  lease               Lease    @relation(fields: [leaseId], references: [id], onDelete: Cascade)
+  enabled             Boolean  @default(true)
   /// [{ category, mode: PERCENT | FULL | FLAT_MONTHLY, value, label? }]
-  rulesJson     Json
+  rulesJson           Json
   /// Restrict to specific utility accounts; empty means every account on the
   /// property in the rules\' categories (excluding meters tied to other units).
-  accountIdsJson Json?
+  accountIdsJson      Json?
   /// Tenant overpayment carried forward to the next invoice.
-  creditBalance Decimal  @default(0) @db.Decimal(10, 2)
-  notes         String?
+  creditBalance       Decimal  @default(0) @db.Decimal(10, 2)
+  notes               String?
   /// Defaults for the next invoice's payment terms: whom the tenant makes the
   /// payment out to, and how to pay. They differ by lease, so they live here
   /// rather than on the owner's letterhead.
   payableTo           String?
   paymentInstructions String?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   invoices ReimbursementInvoice[]
 
@@ -2341,26 +2552,26 @@ model UtilityReimbursement {
 }
 
 model ReimbursementInvoice {
-  id              String   @id @default(cuid())
-  reimbursementId String
-  reimbursement   UtilityReimbursement @relation(fields: [reimbursementId], references: [id], onDelete: Cascade)
-  periodStart     DateTime
-  periodEnd       DateTime
-  subtotal        Decimal  @db.Decimal(10, 2)
-  creditApplied   Decimal  @default(0) @db.Decimal(10, 2)
-  total           Decimal  @db.Decimal(10, 2)
-  paidAmount      Decimal  @default(0) @db.Decimal(10, 2)
-  paidAt          DateTime?
+  id                  String               @id @default(cuid())
+  reimbursementId     String
+  reimbursement       UtilityReimbursement @relation(fields: [reimbursementId], references: [id], onDelete: Cascade)
+  periodStart         DateTime
+  periodEnd           DateTime
+  subtotal            Decimal              @db.Decimal(10, 2)
+  creditApplied       Decimal              @default(0) @db.Decimal(10, 2)
+  total               Decimal              @db.Decimal(10, 2)
+  paidAmount          Decimal              @default(0) @db.Decimal(10, 2)
+  paidAt              DateTime?
   /// DRAFT | SENT | PARTIAL | PAID
-  status          String   @default("DRAFT")
-  notes           String?
+  status              String               @default("DRAFT")
+  notes               String?
   /// Set by hand, or not at all: an invoice with no due date prints none,
   /// and no payment-details block.
   dueDate             DateTime?
   payableTo           String?
   paymentInstructions String?
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
 
   lines ReimbursementInvoiceLine[]
 
@@ -2372,19 +2583,19 @@ model ReimbursementInvoice {
 /// A statement can be billed to a tenant once — the unique statementId is
 /// what stops a bill appearing on two invoices.
 model ReimbursementInvoiceLine {
-  id           String   @id @default(cuid())
+  id           String               @id @default(cuid())
   invoiceId    String
   invoice      ReimbursementInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   /// STATEMENT | FLAT
   kind         String
   category     String
   label        String
-  statementId  String?  @unique
+  statementId  String?              @unique
   periodStart  DateTime?
   periodEnd    DateTime?
-  baseAmount   Decimal  @db.Decimal(10, 2)
+  baseAmount   Decimal              @db.Decimal(10, 2)
   sharePercent Float?
-  amount       Decimal  @db.Decimal(10, 2)
+  amount       Decimal              @db.Decimal(10, 2)
   sortKey      DateTime
 
   @@map("reimbursement_invoice_lines")
@@ -2519,6 +2730,31 @@ model DevelopmentProject {
   @@map("development_projects")
 }
 
+/// A one-time cost still to pay (the second half of a demolition due this month), so Where it went shows what is
+/// coming. Paid, it becomes the record it is: a property's or a personal expense, or a project's transfer (paidRef).
+model PlannedSpend {
+  id          String    @id @default(cuid())
+  userId      String
+  amount      Decimal   @db.Decimal(12, 2)
+  dueDate     DateTime
+  description String
+  /// The expense category it will be (REPAIRS_MAINTENANCE, CAPITAL_IMPROVEMENT, OTHER…); a project's purpose for a project.
+  category    String?
+  propertyId  String?
+  projectId   String?
+  personal    Boolean   @default(false)
+  /// Who it is paid to.
+  payee       String?
+  paidAt      DateTime?
+  /// expense:<id> | transfer:<id>
+  paidRef     String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([userId, dueDate])
+  @@map("planned_spends")
+}
+
 model ProjectTransfer {
   id            String             @id @default(cuid())
   projectId     String
@@ -2554,45 +2790,45 @@ model ProjectTransfer {
 /// someone. Taxpayer IDs are never stored in full: only the last four
 /// digits; the document itself is read through a signed URL.
 model TaxDocument {
-  id            String    @id @default(cuid())
-  userId        String
-  taxYear       Int
+  id              String    @id @default(cuid())
+  userId          String
+  taxYear         Int
   /// FEDERAL, or a state's two-letter code.
-  jurisdiction  String    @default("FEDERAL")
+  jurisdiction    String    @default("FEDERAL")
   /// 1040, 540, W-9, W-2, 1099-NEC, 1099-MISC, 1099-INT, 1099-DIV, 1099-K,
   /// 1099-R, 1098, 1098-E, K-1, NOTICE, OTHER …
-  formType      String
+  formType        String
   /// RECEIVED (sent to you) | FILED (a return you filed) | ISSUED (you sent it)
-  direction     String    @default("RECEIVED")
+  direction       String    @default("RECEIVED")
   /// EXPECTED | RECEIVED | FILED
-  status        String    @default("RECEIVED")
+  status          String    @default("RECEIVED")
   /// Who issued it: the lender on a 1098, the payer on a 1099, the
   /// contractor on a W-9.
-  issuerName    String?
-  recipientName String?
-  businessName  String?
+  issuerName      String?
+  recipientName   String?
+  businessName    String?
   /// Individual/sole proprietor, LLC, C corp, S corp, partnership … (W-9)
-  entityType    String?
-  tinLast4      String?
-  address       String?
-  propertyId    String?
-  property      Property? @relation(fields: [propertyId], references: [id], onDelete: SetNull)
-  loanId        String?
+  entityType      String?
+  tinLast4        String?
+  address         String?
+  propertyId      String?
+  property        Property? @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+  loanId          String?
   /// The form's main figure: interest on a 1098, the amount on a 1099,
   /// wages on a W-2, total tax on a return.
-  amount          Decimal? @db.Decimal(14, 2)
-  federalWithheld Decimal? @db.Decimal(14, 2)
-  stateWithheld   Decimal? @db.Decimal(14, 2)
+  amount          Decimal?  @db.Decimal(14, 2)
+  federalWithheld Decimal?  @db.Decimal(14, 2)
+  stateWithheld   Decimal?  @db.Decimal(14, 2)
   /// On a return: refund (positive) or amount owed (negative).
-  refundOrDue     Decimal? @db.Decimal(14, 2)
+  refundOrDue     Decimal?  @db.Decimal(14, 2)
   /// Every other box as printed, { "Box 1": 1234.56, … } — never a TIN.
-  boxes         Json?
-  filedDate     DateTime?
-  dueDate       DateTime?
-  documents     Json?
-  notes         String?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  boxes           Json?
+  filedDate       DateTime?
+  dueDate         DateTime?
+  documents       Json?
+  notes           String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   @@index([userId, taxYear])
   @@index([userId, formType])
@@ -2628,70 +2864,70 @@ model TaxPayment {
 /// rewards, autopay and authorized users. Balances and terms are kept in
 /// step by the newest statement imported. Never the card number: last 4.
 model CreditCard {
-  id                    String    @id @default(cuid())
-  userId                String
+  id                       String    @id @default(cuid())
+  userId                   String
   /// The household member the card belongs to (Personal → people); null is the owner.
-  memberId              String?
-  name                  String
-  issuer                String?
+  memberId                 String?
+  name                     String
+  issuer                   String?
   /// Visa | Mastercard | American Express | Discover
-  network               String?
-  last4                 String?
-  cardholderName        String?
+  network                  String?
+  last4                    String?
+  cardholderName           String?
   /// A business card; optionally the property or entity it is used for.
-  isBusiness            Boolean   @default(false)
-  propertyId            String?
+  isBusiness               Boolean   @default(false)
+  propertyId               String?
   /// The payment-source entry (Settings > bank accounts) for this card, if one exists.
-  bankAccountId         String?
+  bankAccountId            String?
   /// ACTIVE | FROZEN | CLOSED
-  status                String    @default("ACTIVE")
-  openedDate            DateTime?
-  closedDate            DateTime?
+  status                   String    @default("ACTIVE")
+  openedDate               DateTime?
+  closedDate               DateTime?
   /// MM/YY
-  expiration            String?
-  creditLimit           Decimal?  @db.Decimal(12, 2)
-  cashAdvanceLimit      Decimal?  @db.Decimal(12, 2)
+  expiration               String?
+  creditLimit              Decimal?  @db.Decimal(12, 2)
+  cashAdvanceLimit         Decimal?  @db.Decimal(12, 2)
   /// The balance right now, when known more recently than the last statement.
-  currentBalance        Decimal?  @db.Decimal(12, 2)
-  balanceAsOf           DateTime?
-  statementClosingDay   Int?
-  paymentDueDay         Int?
-  purchaseApr           Decimal?  @db.Decimal(6, 3)
-  cashAdvanceApr        Decimal?  @db.Decimal(6, 3)
-  balanceTransferApr    Decimal?  @db.Decimal(6, 3)
-  penaltyApr            Decimal?  @db.Decimal(6, 3)
-  introApr              Decimal?  @db.Decimal(6, 3)
+  currentBalance           Decimal?  @db.Decimal(12, 2)
+  balanceAsOf              DateTime?
+  statementClosingDay      Int?
+  paymentDueDay            Int?
+  purchaseApr              Decimal?  @db.Decimal(6, 3)
+  cashAdvanceApr           Decimal?  @db.Decimal(6, 3)
+  balanceTransferApr       Decimal?  @db.Decimal(6, 3)
+  penaltyApr               Decimal?  @db.Decimal(6, 3)
+  introApr                 Decimal?  @db.Decimal(6, 3)
   /// PURCHASE | BALANCE_TRANSFER | BOTH
-  introAprType          String?
-  introAprEndDate       DateTime?
-  annualFee             Decimal?  @db.Decimal(10, 2)
+  introAprType             String?
+  introAprEndDate          DateTime?
+  annualFee                Decimal?  @db.Decimal(10, 2)
   /// 1–12: the month the annual fee posts.
-  annualFeeMonth        Int?
+  annualFeeMonth           Int?
   /// Percent of each foreign transaction.
-  foreignTransactionFee Decimal?  @db.Decimal(5, 2)
-  lateFee               Decimal?  @db.Decimal(10, 2)
-  balanceTransferFee    Decimal?  @db.Decimal(5, 2)
-  cashAdvanceFee        Decimal?  @db.Decimal(5, 2)
-  rewardsProgram        String?
+  foreignTransactionFee    Decimal?  @db.Decimal(5, 2)
+  lateFee                  Decimal?  @db.Decimal(10, 2)
+  balanceTransferFee       Decimal?  @db.Decimal(5, 2)
+  cashAdvanceFee           Decimal?  @db.Decimal(5, 2)
+  rewardsProgram           String?
   /// POINTS | MILES | CASHBACK
-  rewardsType           String?
-  rewardsBalance        Decimal?  @db.Decimal(14, 2)
+  rewardsType              String?
+  rewardsBalance           Decimal?  @db.Decimal(14, 2)
   /// Cents each point or mile is worth (1.0 = a cent; cash back = 100).
-  rewardsCentsPerPoint  Decimal?  @db.Decimal(6, 3)
+  rewardsCentsPerPoint     Decimal?  @db.Decimal(6, 3)
   /// Earn rates as the issuer states them ("3x dining, 2x travel, 1x else").
-  rewardsEarnRates      String?
+  rewardsEarnRates         String?
   /// NONE | MINIMUM | STATEMENT_BALANCE | FULL_BALANCE | FIXED
-  autopay               String    @default("NONE")
-  autopayAmount         Decimal?  @db.Decimal(12, 2)
+  autopay                  String    @default("NONE")
+  autopayAmount            Decimal?  @db.Decimal(12, 2)
   autopayFromBankAccountId String?
   /// [{ name, last4 }]
-  authorizedUsers       Json?
-  loginUrl              String?
-  phone                 String?
-  notes                 String?
-  sortOrder             Int       @default(0)
-  createdAt             DateTime  @default(now())
-  updatedAt             DateTime  @updatedAt
+  authorizedUsers          Json?
+  loginUrl                 String?
+  phone                    String?
+  notes                    String?
+  sortOrder                Int       @default(0)
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
 
   statements   CardStatement[]
   payments     CardPayment[]
@@ -2840,23 +3076,23 @@ model CardTransaction {
 // tenant. Drafted nightly; the owner reviews, copies or opens it in their
 // email or text app, and marks it sent. Sollux never sends it itself.
 model MessageDraft {
-  id         String    @id @default(cuid())
-  userId     String
-  leaseId    String?
+  id        String    @id @default(cuid())
+  userId    String
+  leaseId   String?
   // REMINDER (a few days late) | FIRM (past the grace period, fee and notice mentioned)
-  kind       String
-  toName     String?
-  toEmail    String?
-  toPhone    String?
-  subject    String?
-  body       String // the email
-  sms        String? // the short text version
-  amountDue  Decimal?  @db.Decimal(10, 2)
+  kind      String
+  toName    String?
+  toEmail   String?
+  toPhone   String?
+  subject   String?
+  body      String // the email
+  sms       String? // the short text version
+  amountDue Decimal?  @db.Decimal(10, 2)
   // DRAFT | SENT | DISMISSED
-  status     String    @default("DRAFT")
-  dedupeKey  String    @unique
-  createdAt  DateTime  @default(now())
-  sentAt     DateTime?
+  status    String    @default("DRAFT")
+  dedupeKey String    @unique
+  createdAt DateTime  @default(now())
+  sentAt    DateTime?
 
   @@index([userId, status])
   @@map("message_drafts")
@@ -2868,33 +3104,33 @@ model MessageDraft {
 // The server never sees the passphrase or the plaintext: it stores the
 // browser's ciphertext, and encrypts that again with ENCRYPTION_KEY at rest.
 model VaultKey {
-  id                 String   @id @default(cuid())
-  userId             String   @unique
+  id                  String   @id @default(cuid())
+  userId              String   @unique
   // PBKDF2-SHA256 parameters for the passphrase.
-  salt               String
-  iterations         Int
+  salt                String
+  iterations          Int
   // The random data key, wrapped (AES-GCM) by the passphrase key and by the
   // recovery key. Server-encrypted again at rest.
   wrappedByPassphrase String
   wrappedByRecovery   String
   recoverySalt        String
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   @@map("vault_keys")
 }
 
 model VaultItem {
-  id         String   @id @default(cuid())
-  userId     String
+  id        String   @id @default(cuid())
+  userId    String
   // BANK_ACCOUNT | CARD | LOGIN | ID_DOCUMENT | NOTE — the only thing
   // stored in the clear, so the list can be grouped before unlocking.
-  kind       String
+  kind      String
   // Everything else — label, numbers, notes — as one AES-GCM ciphertext
   // from the browser (iv:ciphertext, base64), server-encrypted at rest.
-  payload    String
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  payload   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([userId])
   @@map("vault_items")
@@ -2904,7 +3140,7 @@ model VaultItem {
 model VaultAccessLog {
   id        String   @id @default(cuid())
   userId    String
-  action    String   // UNLOCK | UNLOCK_FAILED | REVEAL | COPY | CREATE | UPDATE | DELETE | SETUP | PASSPHRASE_CHANGED | RECOVERED
+  action    String // UNLOCK | UNLOCK_FAILED | REVEAL | COPY | CREATE | UPDATE | DELETE | SETUP | PASSPHRASE_CHANGED | RECOVERED
   itemId    String?
   ip        String?
   userAgent String?
@@ -2997,29 +3233,28 @@ model PortalRecipe {
   @@map("portal_recipes")
 }
 
-
 // ─── TENANT PORTAL ───────────────────────────────────────
 // A tenant's sign-in to the portal: invited by the owner from the tenant's
 // page with a one-time link, claimed by whoever signs in with it. A tenant
 // sees only their own leases, payments and repair requests.
 model TenantPortalAccess {
-  id               String    @id @default(cuid())
-  tenantId         String    @unique
-  ownerUserId      String
-  email            String?
-  inviteToken      String?   @unique
-  inviteExpiresAt  DateTime?
-  invitedAt        DateTime  @default(now())
-  acceptedAt       DateTime?
-  clerkUserId      String?   @unique
+  id                String    @id @default(cuid())
+  tenantId          String    @unique
+  ownerUserId       String
+  email             String?
+  inviteToken       String?   @unique
+  inviteExpiresAt   DateTime?
+  invitedAt         DateTime  @default(now())
+  acceptedAt        DateTime?
+  clerkUserId       String?   @unique
   // Stripe customer on the platform, for saved payment methods and autopay.
-  stripeCustomerId String?
-  autopay          Boolean   @default(false)
-  autopayMethodId  String?
+  stripeCustomerId  String?
+  autopay           Boolean   @default(false)
+  autopayMethodId   String?
   // 'card' | 'us_bank_account'
   autopayMethodType String?
-  autopayLabel     String?   // "Visa ··4242", "Chase ··6789"
-  disabled         Boolean   @default(false)
+  autopayLabel      String? // "Visa ··4242", "Chase ··6789"
+  disabled          Boolean   @default(false)
 
   @@index([ownerUserId])
   @@map("tenant_portal_access")
@@ -3035,52 +3270,52 @@ model TenantPortalAccess {
 /// a past-due bill). Sollux marks one done when its records show it (checkJson, lib/todoChecks.ts); what it
 /// cannot confirm waits for the owner's word (REVIEW: approve or deny). services/todos.ts, routes/todos.ts.
 model PropertyTask {
-  id              String    @id @default(cuid())
-  userId          String
-  propertyId      String?
-  property        Property? @relation(fields: [propertyId], references: [id], onDelete: Cascade)
-  title           String
-  detail          String?
+  id               String    @id @default(cuid())
+  userId           String
+  propertyId       String?
+  property         Property? @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  title            String
+  detail           String?
   /// BILL | REPAIR | TENANT | TAX | INSURANCE | LOAN | LEGAL | PAPERWORK | OTHER
-  category        String    @default("OTHER")
+  category         String    @default("OTHER")
   /// HIGH | NORMAL | LOW
-  priority        String    @default("NORMAL")
-  dueDate         DateTime?
+  priority         String    @default("NORMAL")
+  dueDate          DateTime?
   /// OPEN | REVIEW (waits on the owner's word) | DONE | DISMISSED
-  status          String    @default("OPEN")
+  status           String    @default("OPEN")
   /// OWNER | EMAIL | SOLLUX
-  source          String    @default("OWNER")
+  source           String    @default("OWNER")
   /// What it came from — email:<gmail id>:<n>, notice:<id>, tax:<id>:<n>, … — so one source makes one to-do.
-  sourceRef       String?
-  sourceFrom      String?
-  sourceSubject   String?
+  sourceRef        String?
+  sourceFrom       String?
+  sourceSubject    String?
   /// The email in Gmail.
-  sourceUrl       String?
-  sourceAt        DateTime?
+  sourceUrl        String?
+  sourceAt         DateTime?
   /// How Sollux tells it is done from its own records, or null when it cannot.
-  checkJson       Json?
+  checkJson        Json?
   /// What it is about, for links to the page that holds it.
   utilityAccountId String?
-  leaseId         String?
-  loanId          String?
-  policyId        String?
-  noticeId        String?
-  repairId        String?
-  taxAssessmentId String?
+  leaseId          String?
+  loanId           String?
+  policyId         String?
+  noticeId         String?
+  repairId         String?
+  taxAssessmentId  String?
   /// Why it waits on the owner, and what showed it may be done.
-  reviewReason    String?
-  reviewEvidence  String?
-  reviewAt        DateTime?
+  reviewReason     String?
+  reviewEvidence   String?
+  reviewAt         DateTime?
   /// The owner said it is not done: the evidence turned down is not asked about again.
-  deniedEvidence  String?
-  deniedAt        DateTime?
-  doneAt          DateTime?
+  deniedEvidence   String?
+  deniedAt         DateTime?
+  doneAt           DateTime?
   /// OWNER | SOLLUX
-  doneBy          String?
-  doneNote        String?
-  lastCheckedAt   DateTime?
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  doneBy           String?
+  doneNote         String?
+  lastCheckedAt    DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
   @@unique([userId, sourceRef])
   @@index([userId, status])
@@ -3248,14 +3483,14 @@ model AppSetting {
 /// Personal (a parent's or a sibling's cards, loans and bills). The owner
 /// is not a row: anything with no member is theirs.
 model HouseholdMember {
-  id        String   @id @default(cuid())
-  userId    String
-  name      String
+  id          String   @id @default(cuid())
+  userId      String
+  name        String
   /// Their own Sollux login on this account (shared family access), when they have one:
   /// signed in as them, "Me" is this person and the owner shows by name.
   loginUserId String?
-  sortOrder Int      @default(0)
-  createdAt DateTime @default(now())
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
 
   @@index([userId])
   @@map("household_members")
@@ -3295,6 +3530,8 @@ model WalletMovement {
   /// The paired movement in the other wallet, for TO_WALLET / FROM_WALLET.
   pairId        String?
   description   String?
+  /// The owner's note of what it was for ("Cash for the plumber at Unit B"), kept apart from what the bank or the email said.
+  note          String?
   /// 'email' (read from the app's transfer email), 'bank' (a bank line, services/walletBankLines) or 'manual';
   /// "+bank" / "+email" when the other one saw the same move too. sourceRef: the email's Message-ID, or plaid:<transaction id>.
   source        String?

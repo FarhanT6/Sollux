@@ -85,7 +85,8 @@ test('recorded: rent as checks deposited into the account, utilities on the invo
   assert.equal(u.status, 200);
   assert.equal(await db.rentPayment.count({ where: { leaseId: { in: [ids.a, ids.b, ids.c] } } }), 0);
   assert.equal(Number((await db.reimbursementInvoice.findUnique({ where: { id: ids.inv_A } }))!.paidAmount), 0);
-  assert.equal((await db.incomingTransaction.findUnique({ where: { id: ids.line } }))!.status, 'UNMATCHED');
+  // The bank's deposit line waits again in Check deposits, to be read or worked out (services/checkDeposits.ts).
+  assert.equal((await db.incomingTransaction.findUnique({ where: { id: ids.line } }))!.status, 'DEPOSIT');
   assert.equal((await draftDeposit(ids.user, read)).recorded, null);
 });
 

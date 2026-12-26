@@ -39,7 +39,7 @@ import { intakeBill, type ReviewItem, type IntakeResult } from '../services/docu
 import { BaseScraperProvider } from './base';
 import { cardIssuerSite, cardStartUrl } from '../lib/cardIssuerSites';
 import { SESSION_ENDED_TEXT, SESSION_ENDED_URL, AUTH_STEP_URL, SITE_ERROR_TEXT } from '../lib/signInPages';
-import { withoutDetours, cycleDaysOf, routeGotTheBill } from '../lib/fetchRoute';
+import { withoutDetours, cycleDaysOf, routeGotTheBill, pdfStillWanted } from '../lib/fetchRoute';
 import { endingsOf, whichAccount, accountLine, withUniqueEndings, CHECK_DIGIT_SITES } from '../lib/siteAccount';
 
 // A run that needs more than this is lost, not nearly done; each step resends
@@ -118,6 +118,11 @@ const TOOLS: Anthropic.Tool[] = [
   { name: 'goto', description: "Open a URL on the provider's own site.", input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
   { name: 'download_statement', description: 'Click element [n] that downloads or opens one statement PDF, and keep it. Give the statement date if shown.', input_schema: { type: 'object', properties: { ref: { type: 'number' }, statementDate: { type: 'string' }, account: { type: 'string', description: 'When several accounts were listed: the last 4 of the account whose statement this is (the one open now).' } }, required: ['ref'] } },
   { name: 'save_page_as_statement', description: "The portal has no statement PDFs, but the page now open shows the bill itself: the amount due and due date, or a payment schedule / payment history with the latest installment (premium financing, some lenders and insurers). Saves this page as a PDF and files it like a statement — fees included (a late fee, an NSF fee), so they are caught every time it is fetched. For each account save the payment schedule / payment history page (every installment, payment and fee charged) — on an insurer's policy page with tabs, the installments / billing schedule tab (AmTrust's \"Policy Installments\": every installment and fee with its date), not the \"Payments Made\" tab, which lists only what was paid and, when it shows a current amount due or fees due, the account's main summary page too. Only when there is no statement document to download. statementDate: the date of the bill it shows (the current installment's due date), YYYY-MM-DD.", input_schema: { type: 'object', properties: { statementDate: { type: 'string' }, account: { type: 'string', description: 'When several accounts were listed: the last 4 of the account whose page this is.' } }, required: ['statementDate'] } },
+  { name: 'note_account_activity', description: "Only when the page open now already shows the account's activity — its charges with what is still open of each, and the payments received (\"Account Activity\", \"Transaction History\", \"Open charges\" / \"Payments & Credits\") — pass its rows here once, as printed (the last 12 months at most), so Sollux can check each payment went on the right charge. Never go to another page for it. Not a statement: still download the statements.", input_schema: { type: 'object', properties: {
+    account: { type: 'string', description: 'When several accounts were listed: the last 4 of the account whose activity this is.' },
+    charges: { type: 'array', items: { type: 'object', properties: { date: { type: 'string', description: 'YYYY-MM-DD' }, description: { type: 'string' }, amount: { type: 'number', description: 'its whole amount, when printed (leave out otherwise)' }, balance: { type: 'number', description: 'what is still open of it; 0 when closed' } }, required: ['date', 'description', 'balance'] } },
+    payments: { type: 'array', items: { type: 'object', properties: { date: { type: 'string', description: 'YYYY-MM-DD' }, amount: { type: 'number' }, reference: { type: 'string' }, credit: { type: 'boolean', description: 'a credit or adjustment the provider gave, not money paid in' } }, required: ['date', 'amount'] } },
+  }, required: ['charges', 'payments'] } },
   { name: 'ask_owner_for_code', description: "The portal sent a verification code. Reads it from the owner's email (up to 2 minutes), else asks the owner (up to 5 more). Say where it was sent.", input_schema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] } },
   { name: 'open_emailed_link', description: 'The portal emailed a link that signs you in, instead of a code ("magic link", "Access your account", "check your email to log in"). Finds that link in the owner\'s email (up to 2 minutes) and opens it in this browser; returns the page afterwards.', input_schema: { type: 'object', properties: {} } },
   { name: 'type_code', description: 'Type the verification code into field [ref] (a code split into one-digit boxes: give the first box), tick [rememberRef] ("remember this device") if given, then click [submitRef].', input_schema: { type: 'object', properties: { ref: { type: 'number' }, rememberRef: { type: 'number' }, submitRef: { type: 'number' } }, required: ['ref'] } },
@@ -154,7 +159,7 @@ export async function pageAsPdf(page: Page): Promise<Buffer | null> {
 const portalGivesPdfs = (accountIds: string[], host?: string | null) => accountGivesPdfs(accountIds, host);
 
 /** The tools for an account found by its biller's lookup page: no way to sign in. */
-const LOOKUP_TOOLS = TOOLS.filter(t => !['fill_login', 'ask_owner_for_code', 'open_emailed_link', 'type_code'].includes(t.name));
+const LOOKUP_TOOLS = TOOLS.filter(t => !['fill_login', 'ask_owner_for_code', 'open_emailed_link', 'type_code', 'note_account_activity'].includes(t.name));
 const SIGN_IN_URL = /log-?in|log-?on|sign-?in|sign-?on|register|auth/i;
 /** A sign-in page, whatever its address: a password box is showing. */
 const onSignIn = (page: Page) => page.locator('input[type="password"]').first().isVisible().catch(() => false);
@@ -719,9 +724,10 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   const fetchFrom = async (id: string, lastPdf: Date | null | undefined): Promise<string | null> => {
     // A portal's page saved in place of a PDF still to come (services/pageSaved.ts) is not on file: its
     // PDF is fetched. City of Oceanside's bills were all such pages, and each run looked only past the newest.
-    const standIn = (raw: unknown) => { const r = (raw ?? {}) as Record<string, unknown>; return !!r.pageSaved && r.pdfToCome === true; };
+    // Nor is a recent bill known only from its email (pdfStillWanted): SDG&E's Oct 29 bill came by email, the
+    // Dec 1 one after it, and the run looked only past Oct 29 — the Oct PDF was never fetched.
     const bills = isCard ? [] : (await db.statement.findMany({ where: { utilityAccountId: id, isScheduled: false, statementDate: { lte: new Date() } }, orderBy: { statementDate: 'desc' }, take: 40, select: { statementDate: true, pdfS3Key: true, rawDataJson: true } }))
-      .filter(r => !standIn(r.rawDataJson));
+      .filter(r => !pdfStillWanted(r));
     const rows = isCard
       ? (await db.cardStatement.findMany({ where: { cardId: id, closingDate: { lte: new Date() } }, orderBy: { closingDate: 'desc' }, take: 2, select: { closingDate: true } })).map(r => ({ statementDate: r.closingDate }))
       : bills.slice(0, 2);
@@ -731,6 +737,11 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
     return d ? d.toISOString().slice(0, 10) : null;
   };
   const since = await fetchFrom(account.id, account.statements[0]?.statementDate);
+  // Bills on file whose PDF is still wanted (pdfStillWanted), by date, for the agent to fetch by name.
+  const pdfsWantedOf = async (id: string): Promise<string[]> => isCard ? [] : (await db.statement.findMany({
+    where: { utilityAccountId: id, isScheduled: false, pdfS3Key: null, statementDate: { gte: new Date(Date.now() - 120 * 86_400_000), lte: new Date() } },
+    orderBy: { statementDate: 'desc' }, take: 6, select: { statementDate: true, pdfS3Key: true, rawDataJson: true },
+  })).filter(r => pdfStillWanted(r)).map(r => r.statementDate.toISOString().slice(0, 10));
   // The other accounts this login holds: fetched in the same visit — one
   // sign-in and one code instead of one each (SDG&E turned away twelve
   // sign-ins in five minutes).
@@ -752,6 +763,14 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   });
   const byLast4 = (byId: [string, string][]) => Object.fromEntries(byId.flatMap(([id, r]) => { const k = forAccounts.find(f => f.id === id)?.last4; return k ? [[k, r]] : []; }));
   const othersFrom = await Promise.all(others.map(async o => ({ ...o, from: await fetchFrom(o.id, o.statements[0]?.statementDate) })));
+  const wanted = [
+    ...(await pdfsWantedOf(account.id)).map(d => ({ d, who: forAccounts[0] })),
+    ...(await Promise.all(others.map(async o => (await pdfsWantedOf(o.id)).map(d => ({ d, who: forAccounts.find(f => f.id === o.id)! }))))).flat(),
+  ];
+  // A bill Sollux has only from its email: its statement PDF is on the site — named, so a newer bill found first is not the end of it.
+  const wantedNote = wanted.length
+    ? `On file only from the bill email, without the statement PDF — download each of these statements too, even though newer ones are on the site: ${wanted.map(w => `${w.d}${others.length ? ` (${accountLine(w.who)})` : ''}`).join('; ')}.\n`
+    : '';
   const n = 1 + others.length;
   const maxDownloads = Math.min(MAX_DOWNLOADS * n, 24);
   const batchId = `portal-${account.id}-${Date.now()}`;
@@ -1029,6 +1048,8 @@ async function runAgent(target: { kind: 'utility' | 'card'; id: string }, opts: 
   let toldAccounts = false;
   // Told once to look for the statement PDF before saving the bill's page (a portal that may give one).
   let toldToExplore = false;
+  // Accounts whose activity page was noted this run (services/providerActivity.ts): once each.
+  const activityNoted = new Set<string>();
   // Where in the recorded steps the first real statement PDF came down; whether a page was saved.
   let pdfStepAt: number | null = null;
   // The click that gave that first PDF: kept as the saved route's last step, so the next run downloads with it (lib/fetchRoute.ts).
@@ -1190,7 +1211,7 @@ ${others.length ? `This login holds several of the owner's accounts. Fetch every
 - ${accountLine(forAccounts[0])}: after ${since ?? 'the last 12 months'}
 ${othersFrom.map(o => `- ${accountLine(forAccounts.find(f => f.id === o.id)!)}: after ${o.from ?? 'the last 12 months'}`).join('\n')}
 The site may number the accounts differently from the owner's bills (SDG&E's account picker shows the bill's number without its last digit): find each by its number first, else by its service address. Give download_statement and save_page_as_statement the account's ending as listed here (account) for each one, so it is filed to that account. At most ${maxDownloads} downloads in all. An account the portal does not list is not an error: say so and carry on. Finish with outcome done when every listed account is checked, and fill in accounts with each one's result (downloaded, nothing_new, not_listed, or not_checked if you did not get to it) — an account is only nothing_new if you opened its own statement history.` : lookup ? `Goal: this account's bills are found on the biller's lookup page you start on, by account number and the name on the bill — never by signing in. Do not open a sign-in or register page, even if one is offered. Sollux fills in the lookup fields and presses Search for you where it can; otherwise fill them with fill_account_number (part 'customer' for a Customer ID field, 'name' for a name field), then open the invoices / bill history and download each statement PDF dated after ${since ?? 'the last 12 months'} — newest first, at most ${MAX_DOWNLOADS}. If the lookup shows the bills but offers no statement PDF (Tyler Munis self service shows each bill as a page, not a document), open each bill dated after ${since ?? 'the last 12 months'} — its bill or charges detail, showing the amount, due date and charges — and call save_page_as_statement on it with that bill's date; if there is only an account summary with the current bill, save that. A "ZIP Code" / "Mailing ZIP Code" field takes fill_account_number part 'zip'; a policy number field takes the full number, spaces and all. If an "I'm not a robot" box is there, call tick_captcha, then press Next / Search. A make-a-payment page (an insurer's, the California FAIR Plan's) shows what is due once the policy is found: save that page with save_page_as_statement, giving the due date it shows as statementDate (today's date if it shows none) — and go no further: never choose a payment amount or method, or enter any payment details. If the lookup says the account was not found, finish with blocked and quote what it said. If there is nothing newer, finish with outcome done.` : isCard ? `Goal: log in, open this card's statements ("Statements", "Statements & documents", "Documents", "View statements"), and ${since ? `download each monthly statement PDF with a closing date after ${since} — newest first, at most ${MAX_DOWNLOADS}` : 'download the newest monthly statement PDF only — older ones are brought in separately'}; give download_statement the statement's closing date. ${cardLast4 ? `If the login holds several cards, open the one ending ${cardLast4} and download only its statements.` : ''} If there is nothing newer, finish with outcome done.` : NO_PDF_PORTALS.test(start.hostname) ? `Goal: log in and open the bills (Utility Billing → Manage / View & Pay Bills, with Show Past Bills). This site shows each bill as a page, not a PDF: for each bill dated after ${since ?? 'the last 12 months'} — every one, the newest too, even if it was issued today — open its Bill Details and call save_page_as_statement with that bill's date (its Bill Date). At most ${MAX_DOWNLOADS}. If there is nothing newer, finish with outcome done.` : `Goal: log in, open the billing / statement history, and download each statement PDF dated after ${since ?? 'the last 12 months'} — newest first, at most ${MAX_DOWNLOADS}. If there is nothing newer, finish with outcome done.`}
-${routeFor(start.hostname) ? `On this site (${routeFor(start.hostname)!.name}): ${routeFor(start.hostname)!.route}\n` : ''}Rules: use fill_login for credentials (you never see them). If the portal offers where to send a verification code, choose email over text or a phone call. If it emails a sign-in link instead of a code, call open_emailed_link (the owner is never asked for it); if none arrives, finish with no_code. When a code has been sent, call ask_owner_for_code (it reads the code from the owner's email, or asks the owner), then type_code. Pass any "Remember this device", "Trust this browser", "Keep me signed in" or "Don't ask again" checkbox as rememberRef so the next visit is not asked again. Never pay, enroll, change settings, accept offers or send messages. If a "Verify you are human" / "I'm not a robot" checkbox is on the page, call tick_captcha before submitting. If the page you start on asks for an account number (a bill lookup), use fill_account_number there rather than going to the sign-in. If the sign-in stays blocked by such a check, look for a way in without signing in — "Pay as guest", "Quick pay", "View bill", "Find my account" — and use fill_account_number (with the property's ZIP code if asked); statements found that way count the same. If a captcha still blocks you (a picture puzzle, or the check keeps failing), finish with captcha (on the owner's own computer they may solve it, and you are then shown the page to carry on). If the login you submit is rejected, finish with bad_login. An "incorrect username or password" message already on the page before you have submitted anything is left over from an earlier visit: sign in anyway, once. If a code you entered is rejected, ask_owner_for_code once more for a fresh one; after a second rejection finish with no_code — never start the login over.
+${wantedNote}${routeFor(start.hostname) ? `On this site (${routeFor(start.hostname)!.name}): ${routeFor(start.hostname)!.route}\n` : ''}Rules: use fill_login for credentials (you never see them). If the portal offers where to send a verification code, choose email over text or a phone call. If it emails a sign-in link instead of a code, call open_emailed_link (the owner is never asked for it); if none arrives, finish with no_code. When a code has been sent, call ask_owner_for_code (it reads the code from the owner's email, or asks the owner), then type_code. Pass any "Remember this device", "Trust this browser", "Keep me signed in" or "Don't ask again" checkbox as rememberRef so the next visit is not asked again. Never pay, enroll, change settings, accept offers or send messages. If a "Verify you are human" / "I'm not a robot" checkbox is on the page, call tick_captcha before submitting. If the page you start on asks for an account number (a bill lookup), use fill_account_number there rather than going to the sign-in. If the sign-in stays blocked by such a check, look for a way in without signing in — "Pay as guest", "Quick pay", "View bill", "Find my account" — and use fill_account_number (with the property's ZIP code if asked); statements found that way count the same. If a captcha still blocks you (a picture puzzle, or the check keeps failing), finish with captcha (on the owner's own computer they may solve it, and you are then shown the page to carry on). If the login you submit is rejected, finish with bad_login. An "incorrect username or password" message already on the page before you have submitted anything is left over from an earlier visit: sign in anyway, once. If a code you entered is rejected, ask_owner_for_code once more for a fresh one; after a second rejection finish with no_code — never start the login over.
 Once you are signed in (you see the account, a greeting, a Log out button), an error after that — a bill viewer that fails, "unable to process your request" on one page — is not the site refusing the browser: go back and try another way to the statements ("View bill", "Billing history", "Documents", "View policy documents", "Statements"), and finish with blocked, saying which page failed, only when none works. Before signing in: if the site refuses the browser itself (Access Denied, "invalid request", "unable to process your request" right after submitting the sign-in, a bot check), finish with turned_away at once: never submit the login a second time — each retry makes the site more suspicious and can lock the owner's account.
 If the portal says a statement's PDF is not available yet ("not available at this time", "try again later") for a bill from the last ten days, save that bill's page with save_page_as_statement (its own bill date) so the bill is on file — Sollux comes back for the PDF and it replaces the page — then carry on with the other bills. Every bill dated after the one on file is wanted: do not stop at the first.
 If the portal has no statement documents at all (premium financing, some lenders), use save_page_as_statement on each account's payment schedule / history page, and on its main summary page when that shows an amount due or fees due (late fee, NSF fee) — so new fees are caught on every fetch.
@@ -1505,6 +1526,20 @@ Always end with the finish tool, never with a message. If the page seems gone or
               content = await after('Opened.');
               break;
             }
+            case 'note_account_activity': {
+              // The provider's own record of which charge each payment went on: a payment put on a newer charge,
+              // or not credited, alerts the owner (services/providerActivity.ts). Nothing to click.
+              if (isCard) { content = 'Not for a card — carry on.'; break; }
+              const whose = forAccounts.length === 1 ? forAccounts[0].id : whichAccount(i.account, forAccounts)?.id;
+              if (!whose) { content = 'Which account is this activity for? Call note_account_activity again with account set to its last 4.'; break; }
+              if (activityNoted.has(whose)) { content = 'Already noted for this account — carry on.'; break; }
+              activityNoted.add(whose);
+              const credits = await import('../services/providerActivity');
+              const checked = await credits.checkProviderActivity(userId, whose, credits.cleanActivity(i)).catch(err => { console.warn('[Credits] activity check failed:', err?.message ?? err); return null; });
+              const wrong = checked?.findings.filter(f => f.kind === 'misapplied' || f.kind === 'not_credited').length ?? 0;
+              content = `Noted${checked ? ` — ${wrong ? `${wrong} payment(s) not on the right charge; the owner is told` : 'every payment on the right charge'}` : ''}. Carry on with the statements.`;
+              break;
+            }
             case 'save_page_as_statement':
             case 'download_statement': {
               if (run.downloads >= maxDownloads) { content = `Limit of ${maxDownloads} reached — finish.`; break; }
@@ -1544,7 +1579,8 @@ Always end with the finish tool, never with a message. If the page seems gone or
               const onFile = day && !isCard ? await db.statement.findMany({ where: { utilityAccountId: { in: whose ? [whose] : forAccounts.map(a => a.id) }, isScheduled: false, statementDate: { gte: new Date(day.getTime() - 36e5 * 36), lte: new Date(day.getTime() + 36e5 * 36) } }, select: { utilityAccountId: true, pdfS3Key: true, statementDate: true, rawDataJson: true } }) : [];
               // On file with its PDF, or an older month on file without one (only the newest may still need its PDF).
               // The portal's page saved in its place is not the PDF: the PDF is still wanted.
-              const settled = await Promise.all(onFile.map(async r => (!!r.pdfS3Key && !(r.rawDataJson as Record<string, unknown> | null)?.pageSaved) || !!(await db.statement.findFirst({ where: { utilityAccountId: r.utilityAccountId, isScheduled: false, statementDate: { gt: new Date(r.statementDate.getTime() + 36e5 * 36), lte: new Date() } }, select: { id: true } }))));
+              // A recent bill known only from its email still wants its PDF, newer bills or not (pdfStillWanted).
+              const settled = await Promise.all(onFile.map(async r => (!!r.pdfS3Key && !(r.rawDataJson as Record<string, unknown> | null)?.pageSaved) || (!pdfStillWanted(r) && !!(await db.statement.findFirst({ where: { utilityAccountId: r.utilityAccountId, isScheduled: false, statementDate: { gt: new Date(r.statementDate.getTime() + 36e5 * 36), lte: new Date() } }, select: { id: true } })))));
               // A card's statement for that closing date (a few days either way), saved with its PDF.
               if (day && isCard) {
                 const near = await db.cardStatement.findMany({ where: { cardId: account.id, closingDate: { gte: new Date(day.getTime() - 3 * 864e5), lte: new Date(day.getTime() + 3 * 864e5) } }, select: { documents: true, fromEmail: true } });

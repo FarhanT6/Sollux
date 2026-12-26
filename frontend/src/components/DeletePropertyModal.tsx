@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { deleteProperty, getProperties, mergeProperty } from '../api/client';
 import type { Property } from '../types';
+import Overlay from './ui/Overlay';
 
 /**
  * Delete a property — or, when it is a duplicate, fold it into the real one
@@ -51,7 +52,7 @@ export default function DeletePropertyModal({ property, onClose, onDeleted }: {
   const label = (p: Property) => `${p.nickname ? `${p.nickname} — ` : ''}${p.address}, ${p.city}`;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <div className="w-full max-w-md rounded-2xl p-6 space-y-4" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <h3 className="text-sm font-semibold text-white">Remove {property.nickname || property.address}?</h3>
 
@@ -102,6 +103,6 @@ export default function DeletePropertyModal({ property, onClose, onDeleted }: {
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }

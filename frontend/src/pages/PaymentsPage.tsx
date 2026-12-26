@@ -6,6 +6,7 @@ import { PageHeader, Pill, EmptyState, Skeleton, LoadFailed } from '../component
 import { CategoryGlyph } from '../ios';
 import { format } from 'date-fns';
 import { fmtDate } from '../lib/date';
+import { useDataRefresh } from '../lib/dataChanged';
 
 interface ServiceGroup {
   providerName: string;
@@ -63,8 +64,9 @@ export default function PaymentsPage({ embedded }: { embedded?: boolean } = {}) 
   const [loading, setLoading] = useState(true);
 
   const [loadError, setLoadError] = useState<unknown>(null);
-  const load = () => { setLoadError(null); setLoading(true); getPayments({}).then(setPayments).catch(setLoadError).finally(() => setLoading(false)); };
+  const load = (quiet = false) => { setLoadError(null); if (!quiet) setLoading(true); getPayments({}).then(setPayments).catch(setLoadError).finally(() => setLoading(false)); };
   useEffect(load, []);
+  useDataRefresh(() => load(true));
 
   // Every payment, newest first (the paid / pending / failed filter was taken off).
   const filtered = payments;

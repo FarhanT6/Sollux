@@ -5,6 +5,7 @@ import { fmtMoney } from '../lib/money';
 import { fmtDate, fmtMoment } from '../lib/date';
 import { describeApiError } from '../lib/apiError';
 import { toast } from '../lib/toast';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const STATES: { key: FetchMonthState; label: string; color: string; hint: string }[] = [
   { key: 'late', label: 'Late', color: '#ef4444', hint: 'Expected more than 5 days ago and not on file' },
@@ -35,6 +36,7 @@ export default function FetchMonthCard() {
   const load = useCallback(() => getFetchMonth(month).then(d => { setData(d); setError(null); return d; })
     .catch(e => { setError(describeApiError(e, 'Could not load this month’s statements')); return null; }), [month]);
   useEffect(() => { void load(); }, [load]);
+  useDataRefresh(() => { void load(); });
   // While something is being fetched, refresh every few seconds.
   const running = !!data?.accounts.some(a => a.running);
   useEffect(() => {

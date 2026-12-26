@@ -159,13 +159,21 @@ export async function buildPayPlan(userId: string, opts: {
    * no utility bill.
    */
   loans?: { loanId: string; amount: number; dueDate: string }[];
+  /**
+   * Exactly these bill accounts' payments, as the owner picked them (Bills → pick bills): each account's amount
+   * (its picked bills together) and the earliest due date given. With `loans` or `bills`, nothing else is planned.
+   */
+  bills?: { accountId: string; amount: number; dueDate: string }[];
   /** Cash or app money the owner has put toward payments themselves (by the wallet's label): not there to deposit. */
   fundsHeld?: Record<string, number>;
 } = {}): Promise<PayPlan> {
   const horizonDays = Math.max(1, Math.min(90, opts.horizonDays ?? 14));
   const cushion = Math.max(0, opts.cushion ?? 0);
-  const picked = opts.loans?.filter(x => x.amount > 0.005) ?? null;
-  const includeUtilities = picked ? false : opts.includeUtilities ?? true;
+  // Payments the owner picked: those alone, at the amounts and dates given.
+  const exact = !!opts.loans || !!opts.bills;
+  const picked = exact ? (opts.loans ?? []).filter(x => x.amount > 0.005) : null;
+  const pickedBills = exact ? (opts.bills ?? []).filter(x => x.amount > 0.005) : [];
+  const includeUtilities = exact ? false : opts.includeUtilities ?? true;
   const now = new Date();
   const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   const horizonEnd = new Date(today.getTime() + horizonDays * DAY);
@@ -322,6 +330,33 @@ export async function buildPayPlan(userId: string, opts: {
   // ── Obligations: utility bills ──────────────────────────────────────────
   // Bills on autopay, by the account autopay draws them from: placed there like the owner's own choice.
   const autopayFrom = new Map<string, string>();
+  // The bills the owner picked, by account: what to pay and the earliest due date given.
+  if (pickedBills.length) {
+    const rows = await db.utilityAccount.findMany({
+      where: { id: { in: pickedBills.map(b => b.accountId) }, property: { userId } },
+      select: {
+        id: true, providerName: true, providerSlug: true, loginUrl: true, category: true, autopay: true, autopayBankAccountId: true, autopayDaysBefore: true,
+        property: { select: { id: true, address: true, nickname: true } },
+        payments: { where: { bankAccountId: { not: null } }, orderBy: { paymentDate: 'desc' }, take: 1, select: { bankAccountId: true } },
+      },
+    });
+    for (const b of pickedBills) {
+      const a = rows.find(r => r.id === b.accountId);
+      if (!a) { warnings.push('A bill picked is not on file — left out.'); continue; }
+      const due = new Date(`${b.dueDate.slice(0, 10)}T00:00:00.000Z`);
+      const autoDay = a.autopay ? new Date(due.getTime() - a.autopayDaysBefore * DAY) : null;
+      if (a.autopay && a.autopayBankAccountId) autopayFrom.set(`utility:${a.id}`, a.autopayBankAccountId);
+      obligations.push({
+        key: `utility:${a.id}`, kind: 'UTILITY', id: a.id, label: a.providerName,
+        detail: a.property ? (a.property.nickname || a.property.address) : null, propertyId: a.property?.id ?? null,
+        amount: r2(b.amount), dueDate: due.toISOString(), daysUntil: Math.round((due.getTime() - today.getTime()) / DAY),
+        status: 'DUE', preferredAccountId: (a.autopay ? a.autopayBankAccountId : null) ?? a.payments[0]?.bankAccountId ?? null,
+        payFrom: [], reason: '', link: `/properties/${a.property?.id}/utilities/${a.id}`,
+        howToPay: autoDay ? `Autopay takes it on ${autoDay.toISOString().slice(0, 10)} — nothing to do but keep the money there` : null,
+        payUrl: websiteFor(a)?.url ?? null,
+      });
+    }
+  }
   if (includeUtilities) {
     try {
       const priorities = await getPaymentPriorities(userId);

@@ -8,6 +8,7 @@ import PortalCodeBanner from './utility/PortalCodeBanner';
 import ConnectorCard from './ConnectorCard';
 import FetchMonthCard from './FetchMonthCard';
 import { toast } from '../lib/toast';
+import { useDataRefresh } from '../lib/dataChanged';
 
 /** A Claude call often costs a fraction of a cent; fmtMoney would show $0.00. */
 const fmtCost = (n: number) => (n >= 1 ? fmtMoney(n) : `$${n.toFixed(n >= 0.01 ? 3 : 4)}`);
@@ -50,6 +51,7 @@ export default function AiSpendPanel() {
     }, 3000);
   };
   useEffect(() => { void load().then(t => { if (t?.run && !t.run.finishedAt) poll(); }); return () => { if (timer.current) window.clearTimeout(timer.current); }; }, []);
+  useDataRefresh(() => { void load(); });
 
   // While a fetch is queued or running, refresh its status every few seconds.
   const filling = !!portal?.lookupFill && portal.lookupFill.done < portal.lookupFill.total;

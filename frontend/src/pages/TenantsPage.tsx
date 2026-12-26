@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { LoadFailed } from '../components/ui';
 import { getTenants, createTenant, deleteTenant } from '../api/client';
 import type { Tenant } from '../types';
+import { useDataRefresh } from '../lib/dataChanged';
 
 function formatPhone(phone?: string | null): string {
   if (!phone) return '';
@@ -23,8 +24,9 @@ export default function TenantsPage({ embedded }: { embedded?: boolean } = {}) {
   const [saving, setSaving] = useState(false);
 
   const [loadError, setLoadError] = useState<unknown>(null);
-  const load = () => { setLoadError(null); setLoading(true); getTenants().then(setTenants).catch(setLoadError).finally(() => setLoading(false)); };
+  const load = (quiet = false) => { setLoadError(null); if (!quiet) setLoading(true); getTenants().then(setTenants).catch(setLoadError).finally(() => setLoading(false)); };
   useEffect(load, []);
+  useDataRefresh(() => load(true));
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();

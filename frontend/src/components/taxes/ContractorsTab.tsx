@@ -4,6 +4,7 @@ import type { Property } from '../../types';
 import { EXPENSE_CATEGORY_LABELS, type ExpenseCategory } from '../../types';
 import { fmtMoney } from '../../lib/money';
 import { TaxDocEditor, emptyDoc, docToForm, openTaxDoc, type DocForm } from './IncomeTaxTab';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 /**
  * W-9s and the 1099-NECs they make possible. Anyone paid $600 or more in a
@@ -24,6 +25,7 @@ export default function ContractorsTab() {
     setRows(c.contractors); setW9s(d.documents.filter(x => x.formType === 'W-9'));
   }
   useEffect(() => { void load(); }, [year]);
+  useDataRefresh(() => { void load(); });
   useEffect(() => { void getProperties().then(setProperties); }, []);
 
   const needing = (rows ?? []).filter(r => r.needs1099);

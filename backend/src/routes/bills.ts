@@ -10,6 +10,7 @@ import { Router } from 'express';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
 import { websiteFor } from '../lib/providerDirectory';
+import { billMonthsFor } from '../services/billMonths';
 
 const router = Router();
 router.use(attachDbUser);
@@ -60,6 +61,8 @@ router.get('/', async (req, res, next) => {
         orderBy: { paymentDate: 'desc' },
       }),
     ]);
+    // Each bill's month: the month billed, two in one month told apart (services/billMonths.ts).
+    const { of: monthOf } = await billMonthsFor(accountIds);
     const stmtsBy = new Map<string, any[]>();
     for (const s of statements) {
       const list = stmtsBy.get(s.utilityAccountId) ?? [];
@@ -68,6 +71,7 @@ router.get('/', async (req, res, next) => {
         amountDue: num(s.amountDue), amountPaid: num(s.amountPaid), pastDueCarried: num(s.pastDueCarried), balance: num(s.balance),
         trueUpDeferred: num(s.trueUpDeferred), paymentPlanAmount: num(s.paymentPlanAmount), paidOverride: s.paidOverride,
         isScheduled: s.isScheduled, isDownPayment: s.isDownPayment, hasPdf: !!s.pdfS3Key, pageSaved: s.pageSaved,
+        billMonth: monthOf.get(s.id)?.month ?? null, billNth: monthOf.get(s.id)?.nth ?? null,
       });
       stmtsBy.set(s.utilityAccountId, list);
     }

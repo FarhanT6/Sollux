@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getSetupChecklist, type SetupItem } from '../api/client';
 import { LoadFailed } from './ui';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const MARK: Record<SetupItem['state'], { glyph: string; color: string; label: string }> = {
   done: { glyph: '✓', color: '#34d399', label: 'Done' },
@@ -20,6 +21,7 @@ export default function SetupChecklist() {
   const [error, setError] = useState<unknown>(null);
   const load = () => { setError(null); getSetupChecklist().then(setData).catch(setError); };
   useEffect(load, []);
+  useDataRefresh(() => { load(); });
   if (error) return <LoadFailed what="the setup checklist" error={error} onRetry={load} />;
   if (!data) return <p className="px-6 py-5 text-sm text-gray-500">Loading…</p>;
   const order: SetupItem['state'][] = ['warn', 'todo', 'optional', 'done'];
@@ -55,6 +57,7 @@ export default function SetupChecklist() {
 export function SetupNudge({ className = '' }: { className?: string }) {
   const [data, setData] = useState<{ done: number; total: number; items: SetupItem[] } | null>(null);
   useEffect(() => { getSetupChecklist().then(setData).catch(() => setData(null)); }, []);
+  useDataRefresh(() => { getSetupChecklist().then(setData).catch(() => {}); });
   if (!data || data.done >= data.total) return null;
   const next = data.items.find(i => i.state === 'warn') ?? data.items.find(i => i.state === 'todo');
   return (

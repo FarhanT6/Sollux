@@ -55,6 +55,8 @@ import PropertyTaxes from '../components/taxes/PropertyTaxes';
 import AddressInput from '../components/AddressInput';
 import { openFetched } from '../lib/native';
 import { scrollIntoRoot } from '../lib/scrollIntoRoot';
+import Overlay from '../components/ui/Overlay';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const LEASE_DOC_CATEGORIES = ['LEASE', 'APPLICATION', 'IDENTITY', 'SCREENING', 'OTHER'] as const;
 
@@ -221,6 +223,9 @@ export default function PropertyHubPage() {
     }
     p?.catch(fail);
   }, [id, property?.id, activeTab, tabRetry]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Something changed (a payment logged, a lease edited, here or in another tab): the property and the tab on
+  // screen load again in place; the other tabs load again when opened.
+  useDataRefresh(() => { loadProperty(); loaded.current.clear(); setTabRetry(n => n + 1); });
 
   if (loading) return (
     <div className="flex items-center justify-center h-64 text-gray-500 text-sm">Loading…</div>
@@ -460,7 +465,7 @@ function ReportExportModal({ kind, propertyId, propertyName, onClose }: {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div className="w-full max-w-md rounded-2xl p-6 max-h-[85vh] overflow-y-auto" style={{ background: '#1a1a1a', border: '1px solid rgba(255,255,255,0.1)' }}>
         <div className="flex justify-between items-center mb-1">
           <h3 className="text-lg font-semibold text-white">{kind === 'rentroll' ? 'Export Rent Roll' : 'Export T-12'}</h3>
@@ -510,7 +515,7 @@ function ReportExportModal({ kind, propertyId, propertyName, onClose }: {
           </button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -618,7 +623,7 @@ function PropertyEditModal({ property, onClose, onSave }: {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div className="rounded-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto"
         style={{ background: '#1a1a1a', border: '1px solid rgba(255,255,255,0.1)' }}>
         <div className="sticky top-0 z-10 flex items-center justify-between px-6 py-4 border-b border-white/8" style={{ background: '#1a1a1a' }}>
@@ -741,7 +746,7 @@ function PropertyEditModal({ property, onClose, onSave }: {
           <button onClick={handleSave} disabled={saving || !form.address || !form.city} className="btn btn-primary text-sm">{saving ? '…' : 'Save changes'}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -815,7 +820,10 @@ function OverviewTab({ property, pnl, leases, loans, onPropertyChange }: {
       {/* P&L & key metrics */}
       {pnl && (
         <div>
-          <p className="section-label">Performance (trailing 12 months)</p>
+          <div className="flex items-center justify-between">
+            <p className="section-label">Performance (trailing 12 months)</p>
+            <Link to={`/pnl/${property.id}`} className="text-xs text-amber-400 hover:text-amber-300" title="Income and operating costs line by line, with what you leave out — to print or send">P&amp;L statement →</Link>
+          </div>
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
             {[
               { label: 'Rental income', value: money(pnl.rentalIncome), color: 'text-white' },
@@ -1192,6 +1200,11 @@ function TenantsTab({ propertyId, leases, setLeases, propertyType }: {
     // Only the accounts actually available to attribute a deposit to.
     getBankAccounts().then(bs => setBankAccounts(bs.filter(b => b.isActive)));
   }, [propertyId]);
+  // Each lease's payments that have been opened, and the units, load again after any change.
+  useDataRefresh(() => {
+    getUnits({ propertyId }).then(setUnits).catch(() => {});
+    for (const leaseId of Object.keys(payments)) getRentPayments({ leaseId }).then(p => setPayments(prev => ({ ...prev, [leaseId]: p }))).catch(() => {});
+  });
 
   // ?editLease=<id> (from a tenant's page): open that lease in this editor once the leases are in.
   useEffect(() => {
@@ -1204,7 +1217,8 @@ function TenantsTab({ propertyId, leases, setLeases, propertyType }: {
     openEditLease(lease);
     const next = new URLSearchParams(leaseParams); next.delete('editLease');
     setLeaseParams(next, { replace: true });
-    setTimeout(() => scrollIntoRoot(document.getElementById(`lease-${id}`)), 100);
+    // Once the editor under the card is laid out, so the scroll is measured against the page as it will stand.
+    setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => scrollIntoRoot(document.getElementById(`lease-${id}`)))), 100);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leases, leaseParams]);
 
@@ -3125,7 +3139,7 @@ function NewLeaseModal({ propertyId, isCommercial, onClose, onCreated }: {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div className="rounded-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto" style={{ background: '#1a1a1a', border: '1px solid rgba(255,255,255,0.1)' }}>
         <div className="sticky top-0 z-10 flex items-center justify-between px-6 py-4 border-b border-white/8" style={{ background: '#1a1a1a' }}>
           <h2 className="text-base font-semibold text-white">New lease</h2>
@@ -3401,7 +3415,7 @@ function NewLeaseModal({ propertyId, isCommercial, onClose, onCreated }: {
           <button onClick={handleSave} disabled={saving || creatingUnit} className="btn btn-primary text-sm">{saving || creatingUnit ? '…' : 'Create lease'}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -4132,6 +4146,7 @@ function ScannedDocuments({ propertyId, category }: { propertyId: string; catego
   useEffect(() => {
     getDocuments({ propertyId, category }).then(setDocs);
   }, [propertyId, category]);
+  useDataRefresh(() => { getDocuments({ propertyId, category }).then(setDocs).catch(() => {}); });
 
   async function view(doc: Document) {
     await openFetched(() => getDocumentUrl(doc.id));

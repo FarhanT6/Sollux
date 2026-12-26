@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import api from '../../api/client';
 import { fmtDate } from '../../lib/date';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 interface AuditRequest {
   id: string; name: string; email: string; phone: string | null; properties: number | null;
@@ -14,6 +15,7 @@ export default function AuditRequestsPanel() {
   const [rows, setRows] = useState<AuditRequest[] | null>(null);
   const [error, setError] = useState('');
   useEffect(() => { api.get<AuditRequest[]>('/admin/audit-requests').then(r => setRows(r.data)).catch(e => setError(e?.response?.data?.error ?? 'Could not load requests.')); }, []);
+  useDataRefresh(() => { api.get<AuditRequest[]>('/admin/audit-requests').then(r => setRows(r.data)).catch(() => {}); });
   const setStatus = (id: string, status: string) =>
     api.patch(`/admin/audit-requests/${id}`, { status }).then(() => setRows(rs => rs?.map(r => r.id === id ? { ...r, status } : r) ?? null));
 

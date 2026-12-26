@@ -5,6 +5,7 @@ import { describeApiError } from '../../lib/apiError';
 import { fmtMoney } from '../../lib/money';
 import { fmtDate, todayISO } from '../../lib/date';
 import type { Improvement } from '../../types';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 const whole = (n: number | null | undefined) => (n == null ? '—' : fmtMoney(Math.round(n)).replace(/\.00$/, ''));
 const range = (r: MoneyRange | null | undefined) => (!r ? '—' : r.low === r.high ? whole(r.low) : `${whole(r.low)}–${whole(r.high)}`);
@@ -336,6 +337,7 @@ function ChangesNotOnRecord({ propertyId, reported, onChanged }: { propertyId: s
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => { getImprovements({ propertyId }).then(setItems).catch(() => setItems([])); }, [propertyId]);
   useEffect(load, [load]);
+  useDataRefresh(load);
   const n = (v: string) => (v.trim() === '' ? null : Number(v));
   const permittedOf = (v: string) => (v === 'yes' ? true : v === 'no' ? false : null);
   async function patch(id: string, data: Partial<Improvement>) {
@@ -435,6 +437,7 @@ export default function PropertyStrategy({ propertyId }: { propertyId: string })
     getPropertyFacts(propertyId).then(setFacts).catch(e => setErr(describeApiError(e, 'Could not load the property’s numbers.')));
     load();
   }, [propertyId, load]);
+  useDataRefresh(() => { getPropertyFacts(propertyId).then(setFacts).catch(() => {}); load(); });
   const running = run?.latest?.status === 'RUNNING';
   useEffect(() => {
     if (!running) return;

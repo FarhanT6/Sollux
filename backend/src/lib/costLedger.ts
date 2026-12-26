@@ -24,6 +24,7 @@
  */
 import { db } from '../config/db';
 import { dueBy } from './loanStart';
+import { billMonthsFor } from '../services/billMonths';
 
 import {
   typeOfAccount, typeOfExpense, monthsBetween, operatingCharge, ym, n, r2,
@@ -54,10 +55,11 @@ export async function buildLedger(userId: string, from: string, to: string, prop
       where: { propertyId: { in: ids }, escrowLoanId: null, isPersonal: false },
       select: { id: true, propertyId: true, providerName: true, category: true, accountNumber: true, isActive: true },
     }),
+    // Bills billed from two months before the range to two after: a bill's month can be its neighbour's (services/billMonths.ts).
     db.statement.findMany({
       where: {
         utilityAccount: { propertyId: { in: ids }, escrowLoanId: null, isPersonal: false }, isDownPayment: false,
-        OR: [{ dueDate: { gte: start, lt: end } }, { dueDate: null, statementDate: { gte: start, lt: end } }],
+        statementDate: { gte: new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() - 2, 1)), lt: new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 2, 1)) },
       },
       select: { id: true, utilityAccountId: true, statementDate: true, dueDate: true, amountDue: true, trueUpDeferred: true, paymentPlanAmount: true },
     }),
@@ -75,7 +77,7 @@ export async function buildLedger(userId: string, from: string, to: string, prop
       where: { userId, propertyId: { in: ids }, isPersonal: false, utilityAccountId: null },
       select: {
         id: true, propertyId: true, lender: true, loanType: true, accountLast4: true, isActive: true, monthlyPayment: true, escrowAmount: true,
-        originationDate: true, firstPaymentDate: true, createdAt: true, maturityDate: true,
+        originationDate: true, firstPaymentDate: true, createdAt: true, maturityDate: true, paidOffAt: true,
         loanPayments: { where: { date: { gte: start, lt: end } }, select: { amount: true, date: true } },
       },
     }),
@@ -95,7 +97,9 @@ export async function buildLedger(userId: string, from: string, to: string, prop
     const f = line.months[month]; if (f) f[k] = r2(f[k] + v);
   };
 
-  // Accounts: bills charged by month due, payments by month paid.
+  // Accounts: bills charged by the month they are named for (the month billed, two in one month told apart — the
+  // Bills page's column), payments by month paid.
+  const { of: monthOf } = await billMonthsFor([...new Set(statements.map(s => s.utilityAccountId))]);
   const byAccount = new Map<string, LedgerLine>();
   for (const a of accounts) {
     const type = typeOfAccount(a.category, a.providerName);
@@ -110,7 +114,7 @@ export async function buildLedger(userId: string, from: string, to: string, prop
   }
   for (const s of statements) {
     const line = byAccount.get(s.utilityAccountId); if (!line) continue;
-    add(line, ym(s.dueDate ?? s.statementDate), 'charged', operatingCharge(s));
+    add(line, monthOf.get(s.id)?.month || ym(s.statementDate), 'charged', operatingCharge(s));
   }
   for (const p of payments) {
     const line = byAccount.get(p.utilityAccountId); if (!line) continue;
@@ -146,11 +150,13 @@ export async function buildLedger(userId: string, from: string, to: string, prop
       link: `/loans/${l.id}`, months: blank(),
     };
     const due = n(l.monthlyPayment) + n(l.escrowAmount);
-    if (l.isActive && due > 0) {
+    // A loan paid off (a refinance) ran until the month before its payoff: the payoff settled that month.
+    if ((l.isActive || l.paidOffAt) && due > 0) {
       line.schedule = {};
       for (const m of months) {
         if (!dueBy(l, m)) continue;
         if (l.maturityDate && ym(l.maturityDate) < m) continue;
+        if (!l.isActive && l.paidOffAt && ym(l.paidOffAt) <= m) continue;
         line.schedule[m] = r2(due);
         if (m <= thisMonth) add(line, m, 'charged', due);
       }

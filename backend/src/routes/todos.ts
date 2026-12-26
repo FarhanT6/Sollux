@@ -5,6 +5,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { attachDbUser } from '../middleware/requireAuth';
+import { db } from '../config/db';
+import { uploadDocument, getSignedDocumentUrl } from '../services/s3Service';
 import { actOnTodo, createTodo, listTodos, refreshTodos, removeTodo, todoCounts, updateTodo, TodoError } from '../services/todos';
 
 const router = Router();
@@ -63,12 +65,48 @@ router.patch('/:id', async (req, res, next) => {
   } catch (err) { fail(res, next, err); }
 });
 
+// Papers kept with a to-do (a receipt, a confirmation, the letter that settled it): on the property's Documents tab too.
+router.post('/:id/documents', async (req, res, next) => {
+  try {
+    const b = z.object({ fileData: z.string().min(1), filename: z.string().max(200).optional() }).parse(req.body);
+    const t = await db.propertyTask.findFirst({ where: { id: req.params.id, userId: req.dbUserId! } });
+    if (!t) return res.status(404).json({ error: 'To-do not found' });
+    const buffer = Buffer.from(b.fileData, 'base64');
+    if (buffer.length > 15 * 1024 * 1024) return res.status(413).json({ error: 'That file is over 15 MB' });
+    const filename = (b.filename || 'file').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
+    const key = `${req.dbUserId}/${t.propertyId ?? 'general'}/todos/${t.id}/${Date.now()}_${filename}`;
+    await uploadDocument(key, buffer);
+    const doc = await db.document.create({ data: {
+      userId: req.dbUserId!, propertyId: t.propertyId, category: 'OTHER', title: b.filename || filename,
+      s3Key: key, sourceType: 'UPLOAD', linkedType: 'PropertyTask', linkedId: t.id, notes: t.title.slice(0, 300),
+    } });
+    res.status(201).json({ id: doc.id, title: doc.title });
+  } catch (err) { next(err); }
+});
+router.get('/:id/documents/:docId/url', async (req, res, next) => {
+  try {
+    const doc = await db.document.findFirst({ where: { id: req.params.docId, userId: req.dbUserId!, linkedType: 'PropertyTask', linkedId: req.params.id } });
+    if (!doc) return res.status(404).json({ error: 'Not found' });
+    res.json({ url: await getSignedDocumentUrl(doc.s3Key) });
+  } catch (err) { next(err); }
+});
+router.delete('/:id/documents/:docId', async (req, res, next) => {
+  try {
+    const doc = await db.document.findFirst({ where: { id: req.params.docId, userId: req.dbUserId!, linkedType: 'PropertyTask', linkedId: req.params.id } });
+    if (!doc) return res.status(404).json({ error: 'Not found' });
+    await db.document.delete({ where: { id: doc.id } });
+    res.status(204).send();
+  } catch (err) { next(err); }
+});
+
 // POST /api/todos/:id/done | approve | deny | dismiss | reopen
 router.post('/:id/:action', async (req, res, next) => {
   try {
     const action = req.params.action;
     if (!['done', 'approve', 'deny', 'dismiss', 'reopen'].includes(action)) return res.status(404).json({ error: 'Not found' });
-    const t = await actOnTodo(req.dbUserId!, req.params.id, action as 'done');
+    // Done with a note of what showed it ("Paid by check #1042", "Filed from the receipt").
+    const note = action === 'done' && typeof req.body?.note === 'string' ? req.body.note : null;
+    const t = await actOnTodo(req.dbUserId!, req.params.id, action as 'done', note);
     if (!t) return res.status(404).json({ error: 'To-do not found' });
     res.json(t);
   } catch (err) { fail(res, next, err); }

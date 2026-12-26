@@ -13,12 +13,14 @@ import { describeApiError } from '../../lib/apiError';
 import { onLoansTab } from '../../lib/loanGroups';
 import MonthPicker, { monthsAround } from '../payments/MonthPicker';
 import LoanSelectionPanel from './LoanSelectionPanel';
+import Overlay from '../ui/Overlay';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 /** Ways of paying by check: it stays pending until it is cashed. */
 const CHECK_METHODS = ['CHECK', 'CHECK_DROPPED'];
 const MORTGAGE_TYPES = ['MORTGAGE', 'HELOC', 'SELLER_FINANCING', 'DSCR', 'COMMERCIAL', 'HARD_MONEY'];
 const STATUSES: (LoanTrackerStatus | 'all')[] = ['all', 'late', 'due', 'upcoming', 'partial', 'paid'];
-const STATUS_LABEL: Record<LoanTrackerStatus, string> = { paid: 'paid', partial: 'partial', upcoming: 'not due yet', due: 'in grace', late: 'late', none: '—', closing: 'paid at closing' };
+const STATUS_LABEL: Record<LoanTrackerStatus, string> = { paid: 'paid', partial: 'partial', upcoming: 'not due yet', due: 'in grace', late: 'late', none: '—', closing: 'paid at closing', payoff: 'paid off' };
 const STATUS_CLS: Record<LoanTrackerStatus, string> = {
   paid: 'bg-emerald-900/40 text-emerald-500',
   partial: 'bg-amber-900/50 text-amber-500',
@@ -27,9 +29,10 @@ const STATUS_CLS: Record<LoanTrackerStatus, string> = {
   late: 'bg-red-900/50 text-red-500',
   none: 'text-gray-600',
   closing: 'bg-white/5 text-gray-400',
+  payoff: 'bg-sky-900/40 text-sky-300',
 };
 const CELL_BG: Record<LoanTrackerStatus, string> = {
-  paid: 'rgba(16,185,129,0.18)', partial: 'rgba(245,166,35,0.18)', upcoming: 'transparent', due: 'rgba(245,166,35,0.10)', late: 'rgba(239,68,68,0.18)', none: 'transparent', closing: 'rgba(255,255,255,0.04)',
+  paid: 'rgba(16,185,129,0.18)', partial: 'rgba(245,166,35,0.18)', upcoming: 'transparent', due: 'rgba(245,166,35,0.10)', late: 'rgba(239,68,68,0.18)', none: 'transparent', closing: 'rgba(255,255,255,0.04)', payoff: 'rgba(56,189,248,0.12)',
 };
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const money0 = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -83,6 +86,7 @@ export default function LoanPaymentTracker({ month: fixedMonth }: { month?: stri
     else getLoanTrackerMonth(month, todayISO()).then(setData).catch(e => setErr(describeApiError(e, 'Could not load the tracker.')));
   }, [view, month, year]);
   useEffect(() => { load(); }, [load]);
+  useDataRefresh(() => { void load(); });
 
   // Mortgages and private notes only, like the Loans list: consumer and
   // utility-billed loans are tracked on the Bills page with their accounts.
@@ -209,7 +213,7 @@ export default function LoanPaymentTracker({ month: fixedMonth }: { month?: stri
                     </span>
                   </div>
                 </button>
-                {r.status !== 'paid' && r.status !== 'none' && <button onClick={() => setLogRow(r)} className="text-xs text-amber-400 hover:text-amber-300 mt-1.5">Log payment</button>}
+                {r.status !== 'paid' && r.status !== 'none' && r.status !== 'payoff' && <button onClick={() => setLogRow(r)} className="text-xs text-amber-400 hover:text-amber-300 mt-1.5">Log payment</button>}
                 {open === r.loanId && <div className="mt-2 pt-2 border-t border-white/5">{details(r)}</div>}
                 </div>
               </div>
@@ -259,7 +263,7 @@ export default function LoanPaymentTracker({ month: fixedMonth }: { month?: stri
                       <td className="py-2 pl-3 text-xs text-gray-400">{methodsShort(r.paymentMethods) || '—'}</td>
                       <td className="py-2 pl-3"><span className={`text-xs px-2 py-0.5 rounded-full whitespace-nowrap ${STATUS_CLS[r.status]}`}>{STATUS_LABEL[r.status]}</span>{r.returned?.length ? <span className="block text-[11px] text-red-300 mt-0.5 whitespace-nowrap">a payment came back</span> : null}</td>
                       <td className="py-2 text-right">
-                        {r.status !== 'paid' && r.status !== 'none' && <button onClick={() => setLogRow(r)} className="text-xs text-amber-400 hover:text-amber-300 whitespace-nowrap">Log payment</button>}
+                        {r.status !== 'paid' && r.status !== 'none' && r.status !== 'payoff' && <button onClick={() => setLogRow(r)} className="text-xs text-amber-400 hover:text-amber-300 whitespace-nowrap">Log payment</button>}
                       </td>
                     </tr>
                     {open === r.loanId && (
@@ -332,6 +336,7 @@ export default function LoanPaymentTracker({ month: fixedMonth }: { month?: stri
                           : c.status === 'late' ? <span className="text-red-400">✕</span>
                           : c.status === 'due' ? <span className="text-amber-400">•</span>
                           : c.status === 'closing' ? <span className="text-gray-500 text-[10px]">closing</span>
+                          : c.status === 'payoff' ? <span className="text-sky-300 text-[10px]">paid off</span>
                           : <span className="text-gray-700">·</span>}
                       </button>
                     </td>
@@ -456,7 +461,7 @@ function LogLoanPaymentModal({ row, month, payment, onClose, onSaved }: { row: L
   const input = 'input-dark w-full text-sm';
   const label = 'block text-xs text-gray-500 mb-1';
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="card p-5 w-full max-w-md space-y-3 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
         <div>
           <p className="text-sm font-semibold text-white">{payment ? 'Edit payment' : 'Log payment'} — {row.lender}</p>
@@ -510,7 +515,7 @@ function LogLoanPaymentModal({ row, month, payment, onClose, onSaved }: { row: L
           <button onClick={save} disabled={saving} className="btn btn-primary text-xs disabled:opacity-50">{saving ? 'Saving…' : payment ? 'Save' : 'Log payment'}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -583,7 +588,7 @@ function ReturnedModal({ row, payment, onClose, onSaved }: { row: LoanTrackerRow
   const input = 'input-dark w-full text-sm';
   const label = 'block text-xs text-gray-500 mb-1';
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="card p-5 w-full max-w-md space-y-3" onClick={e => e.stopPropagation()}>
         <div>
           <p className="text-sm font-semibold text-white">{isCheck ? 'Check bounced' : 'Payment came back'} — {row.lender}</p>
@@ -615,6 +620,6 @@ function ReturnedModal({ row, payment, onClose, onSaved }: { row: LoanTrackerRow
           <button onClick={() => void save()} disabled={saving || !/^\d{4}-\d{2}-\d{2}$/.test(returnedOn)} className="btn btn-primary text-xs disabled:opacity-50">{saving ? 'Saving…' : isCheck ? 'Mark bounced' : 'Mark returned'}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }

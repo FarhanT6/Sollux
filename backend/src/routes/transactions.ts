@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { undoDeposit } from '../services/bankDeposit';
 import { Prisma } from '@prisma/client';
 import { logSplitPayment, SplitError, SplitPartsSchema } from '../services/paymentSplit';
 import { db } from '../config/db';
@@ -17,7 +18,8 @@ router.get('/', async (req, res, next) => {
   try {
     const { status } = req.query;
     const transactions = await db.incomingTransaction.findMany({
-      where: { userId: req.dbUserId!, ...(status ? { status: status as string } : {}) },
+      // Check deposits waiting to be worked out have their own list (GET /api/deposits/waiting).
+      where: { userId: req.dbUserId!, ...(status ? { status: status as string } : { status: { not: 'DEPOSIT' } }) },
       include: {
         bankAccount: { select: { id: true, name: true, bank: true } },
         matchedLease: {
@@ -233,6 +235,12 @@ router.post('/:id/undo', async (req, res, next) => {
     const tx = await db.incomingTransaction.findFirst({ where: { id: req.params.id, userId: req.dbUserId! } });
     if (!tx) return res.status(404).json({ error: 'Transaction not found' });
     if (tx.status !== 'APPLIED') return res.status(400).json({ error: 'Not applied' });
+    // A deposit recorded check by check (read, or worked out from its total): the whole deposit is taken back.
+    const depositKey = ((tx.appliedRefsJson ?? {}) as { depositKey?: string }).depositKey;
+    if (depositKey) {
+      const removed = await undoDeposit(req.dbUserId!, depositKey);
+      return res.json({ ...(await db.incomingTransaction.findUniqueOrThrow({ where: { id: tx.id } })), removed, kept: 0 });
+    }
     const r = await undoIncoming(req.dbUserId!, tx.id);
     if (r?.leaseId) await forgetSender(r.leaseId, tx.name, tx.source);
     const updated = await db.incomingTransaction.findUniqueOrThrow({ where: { id: tx.id } });
@@ -258,6 +266,8 @@ router.post('/:id/unignore', async (req, res, next) => {
     const tx = await db.incomingTransaction.findFirst({ where: { id: req.params.id, userId: req.dbUserId! } });
     if (!tx) return res.status(404).json({ error: 'Transaction not found' });
     if (tx.status !== 'IGNORED') return res.status(400).json({ error: 'Not ignored' });
+    // A check deposit goes back to the deposits waiting to be worked out.
+    if (tx.channel === 'DEPOSIT') return res.json(await db.incomingTransaction.update({ where: { id: tx.id }, data: { status: 'DEPOSIT', reviewNote: null } }));
     let leaseId = tx.matchedLeaseId;
     if (!leaseId && tx.name) leaseId = (await matchPayer(tx.source === 'email' ? tx.name : extractCounterpartyName(tx.name), memoOf(tx), req.dbUserId!).catch(() => null))?.leaseId ?? null;
     const updated = await db.incomingTransaction.update({ where: { id: tx.id }, data: { status: leaseId ? 'SUGGESTED' : 'UNMATCHED', matchedLeaseId: leaseId } });

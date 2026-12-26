@@ -1,5 +1,7 @@
 import { db } from '../config/db';
-import { downPaymentDue } from '../lib/planDownPayment';
+import { cancelledDeferred } from '../lib/planCheck';
+import { pendingCreditTotal } from '../lib/promisedCredits';
+import { downPaymentDue, planProgress } from '../lib/planDownPayment';
 import { notOnBill } from '../lib/notOnBill';
 import { normaliseLabel, isFeeLikeCharge } from './chargeAnalytics';
 
@@ -165,7 +167,8 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
         orderBy: { paymentDate: 'desc' }, take: 24,
         select: { amount: true, paymentDate: true, statementId: true, status: true, lateFeeAdded: true, feesAddedJson: true },
       },
-      paymentPlan: { select: { monthlyAmount: true, installmentFee: true, remainingBalance: true, endDate: true, description: true, status: true, downPayment: true, downPaymentDue: true, downPaymentPaidAt: true, startDate: true } },
+      paymentPlan: { select: { monthlyAmount: true, installmentFee: true, remainingBalance: true, endDate: true, description: true, status: true, downPayment: true, downPaymentDue: true, downPaymentPaidAt: true, startDate: true, cancelledAt: true, totalAmount: true, remainderOn: true } },
+      promisedCredits: { where: { status: 'PENDING' }, select: { amount: true, status: true, reason: true } },
     },
   });
 
@@ -202,6 +205,13 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
       const linked = account.payments.filter(p => p.statementId === latest.id).reduce((t, p) => t + num(p.amount), 0);
       balanceToCurrent = Math.max(balanceToCurrent, currentCharges - linked);
     }
+    // A cancelled arrangement whose installments were on the bills: what it still deferred is owed beside them, past
+    // due, until the provider's next bill adds it to the carried balance (lib/planCheck.ts cancelledDeferred).
+    const deferredBack = cancelledDeferred(account.paymentPlan, statements);
+    if (deferredBack > 0) balanceToCurrent = Math.round((balanceToCurrent + deferredBack) * 100) / 100;
+    // A credit the provider promised and has not billed yet: it will not be collected, so it is not owed (services/promisedCredits.ts).
+    const credited = pendingCreditTotal(account.promisedCredits);
+    if (credited > 0) balanceToCurrent = Math.max(0, Math.round((balanceToCurrent - credited) * 100) / 100);
 
     // An arrears arrangement changes the question. The carried balance is
     // still owed, but it is not overdue: the provider has agreed to take it
@@ -222,7 +232,8 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
     const pastDueOffPlan = plan && !installmentBilled ? Math.max(0, pastDue - onPlan) : pastDue;
     // What of it is still owed: money paid since the bill goes to the oldest charges first. "$960.00 past due" stayed
     // beside "$310.00 to pay" once the past due was paid.
-    const pastDueStill = pastDueOffPlan > 0 ? Math.max(0, Math.round((pastDueOffPlan - paidSince) * 100) / 100) : pastDueOffPlan;
+    // A promised credit takes off the oldest charges first, as a payment does (the charges it waives are past due).
+    const pastDueStill = pastDueOffPlan > 0 ? Math.max(0, Math.round((pastDueOffPlan - paidSince - credited) * 100) / 100) : pastDueOffPlan;
     // The plan's per-installment fee is paid each month with the
     // installment; it never comes off the balance.
     const planFee = plan && !installmentBilled && onPlan > 0 ? num(plan.installmentFee) : 0;
@@ -231,9 +242,11 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
     // Installments start with the first bill after the plan began (SDG&E's go on the bills that follow it): one made
     // after the newest bill asks for no installment yet — it added $50 to "this month" for a plan made days before.
     const installmentsStarted = !!plan && latest.statementDate >= plan.startDate;
-    const planPart = down ? Math.min(down.amount, onPlan) : installmentsStarted ? Math.min(num(plan?.monthlyAmount), onPlan) + planFee : 0;
+    // The next installment as the schedule has it: the one carrying the leftover ($490.40 as the 12th) asks for it all.
+    const nextInstallment = plan ? (planProgress(plan).next ?? num(plan.monthlyAmount)) : 0;
+    const planPart = down ? Math.min(down.amount, onPlan) : installmentsStarted ? Math.min(nextInstallment, onPlan) + planFee : 0;
     const payThisMonth = latest.paidOverride === 'PAID' ? 0 : plan && !installmentBilled
-      ? Math.max(0, currentCharges + pastDueOffPlan + planPart - paidSince - statementPaid)
+      ? Math.max(0, currentCharges + pastDueOffPlan + planPart - paidSince - statementPaid - credited)
       : balanceToCurrent;
     // Urgency is judged on what is actually late: the charge and any arrears
     // outside the plan.
@@ -347,6 +360,8 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
     } else {
       reasons.push('Nothing owed');
     }
+    if (deferredBack > 0) reasons.push(`${deferredBack.toFixed(2)} the cancelled payment arrangement still deferred is due again`);
+    if (credited > 0) reasons.push(`${credited.toFixed(2)} credit promised (${account.promisedCredits.map(c => c.reason).join(', ')}) is left out until the next bill shows it`);
     if (plan && onPlan > 0) {
       reasons.push(`${onPlan.toFixed(2)} is deferred on a payment plan: ${num(plan.monthlyAmount).toFixed(2)}/month${installmentBilled ? ', billed inside each statement' : ''}${plan.endDate ? ` until ${plan.endDate.toISOString().slice(0, 10)}` : ''}`);
     }
@@ -360,7 +375,7 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
       category: account.category,
       balanceToCurrent,
       currentCharges,
-      pastDue: pastDueStill,
+      pastDue: Math.round((pastDueStill + deferredBack) * 100) / 100,
       paymentPlan: plan ? { monthlyAmount: num(plan.monthlyAmount), installmentFee: num(plan.installmentFee), remainingBalance: num(plan.remainingBalance), endDate: plan.endDate?.toISOString() ?? null, description: plan.description, downPaymentDue: down } : null,
       onPlan,
       installmentBilled,

@@ -6,6 +6,7 @@ import { NAV, TAB_BAR } from '../../components/layout/AppLayout';
 import { useModules, type ModuleKey } from '../../lib/modules';
 import { getDashboardSummary, getTodoCounts } from '../../api/client';
 import { useThemeChoice, type ThemeChoice } from '../../lib/theme';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 // Settings-style colored squares for each section.
 const COLORS: Record<string, string> = {
@@ -24,6 +25,10 @@ export default function MoreScreen() {
   // To-dos waiting on the owner's word or past their date.
   const [todoBadge, setTodoBadge] = useState(0);
   useEffect(() => { getTodoCounts().then(c => setTodoBadge(c.review + c.overdue)).catch(() => {}); }, []);
+  useDataRefresh(() => {
+    getDashboardSummary().then(s => setUnread(s.unreadInsights)).catch(() => {});
+    getTodoCounts().then(c => setTodoBadge(c.review + c.overdue)).catch(() => {});
+  });
 
   const initials = `${user?.firstName?.[0] ?? ''}${user?.lastName?.[0] ?? ''}` || '·';
   // Pages not on the tab bar, from the modules this account has turned on.

@@ -67,6 +67,10 @@ export interface UtilityAccountView {
   openPortalLogin: () => void;
   /** On the provider's autopay, or turn it on (components/utility/AutopayDialog.tsx). */
   openAutopay: () => void;
+  /** Check against the provider's account activity (components/utility/ProviderActivityDialog.tsx). */
+  openActivityCheck?: () => void;
+  /** Log a credit the provider promised (a charge waived), checked against the next bill. */
+  openCreditPromised?: () => void;
   /** The website is a bill lookup page: the name on the bill instead of a login. */
   lookupPage: boolean;
   /** What the lookup page asks for beside the account number ("Customer ID", "Name on the bill"), and its saved value. */
@@ -293,6 +297,8 @@ export default function UtilityAccountScreen(v: UtilityAccountView) {
           {!v.hasPlan && <Row title="Add a payment plan" subtitle="For arrears on an installment arrangement" onClick={() => { setActions(false); v.addPlan(); }} />}
           {!v.hasLoan && <Row title="Add loan details" subtitle="Interest rate, term, maturity" onClick={() => { setActions(false); v.addLoan(); }} />}
           <Row title="Add a statement by hand" onClick={() => { setActions(false); v.editStatement({}); }} />
+          {v.openActivityCheck && <Row title="Check against their account activity" subtitle="Was each payment put on the right charge?" onClick={() => { setActions(false); v.openActivityCheck!(); }} />}
+          {v.openCreditPromised && <Row title="Credit promised" subtitle="A charge they agreed to take off — checked on the next bill" onClick={() => { setActions(false); v.openCreditPromised!(); }} />}
           {account.category !== 'PHONE' && v.addFinanced && <Row title="Something financed on this bill" subtitle="Equipment you pay off with it" onClick={() => { setActions(false); v.addFinanced!(); }} />}
         </Section>
         <Section footer={account.isActive === false ? 'Inactive accounts keep their history and are not synced.' : 'Deactivating keeps all history and pauses syncing.'}>

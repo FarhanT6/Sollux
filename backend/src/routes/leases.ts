@@ -3,7 +3,7 @@ import { repairStoredFile } from '../services/repairUploads';
 import { z } from 'zod';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
-import { arrearsAsOf } from '../lib/arrearsAsOf';
+import { arrearsAsOf, arrearsFromTotal, thisMonthOwed } from '../lib/arrearsAsOf';
 import { pastDueAfterPayments } from '../lib/pastDueLedger';
 import { homeToday } from '../lib/rentDueState';
 import { uploadDocument, getSignedDocumentUrl } from '../services/s3Service';
@@ -13,6 +13,7 @@ import { rerollChangedMonths } from '../services/rentPaymentService';
 import { splitFacts } from '../services/paymentSplit';
 import { rentLedgerOf, rentLedgerPdf, rentLedgerFileName } from '../services/rentLedger';
 import { rentLedgerCsv } from '../lib/rentLedger';
+import { quickPlaces, addTenantQuick, updateLeaseTenants, QuickLeaseError } from '../services/quickLease';
 
 const router = Router();
 
@@ -120,6 +121,45 @@ router.get('/', async (req, res, next) => {
     });
     res.json(leases);
   } catch (err) { next(err); }
+});
+
+// A tenant added where their payment turned up (Read a bank deposit → + New tenant): the properties and units to pick
+// from, and the people, unit and lease made in one step (services/quickLease.ts).
+router.get('/quick/places', async (req, res, next) => {
+  try { res.json(await quickPlaces(req.dbUserId!)); } catch (err) { next(err); }
+});
+router.post('/quick', async (req, res, next) => {
+  try {
+    const body = z.object({
+      propertyId: z.string(),
+      unitId: z.string().optional().nullable(),
+      unitLabel: z.string().max(80).optional().nullable(),
+      names: z.array(z.string().max(120)).min(1).max(4),
+      rentAmount: z.number().positive().max(1_000_000),
+      rentDueDay: z.number().int().min(1).max(31).optional().nullable(),
+      startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+    }).parse(req.body ?? {});
+    res.status(201).json(await addTenantQuick(req.dbUserId!, body));
+  } catch (err) {
+    if (err instanceof z.ZodError) return res.status(400).json({ error: 'Give the tenant’s name, the unit and the rent a month.' });
+    if (err instanceof QuickLeaseError) return res.status(400).json({ error: err.message });
+    next(err);
+  }
+});
+
+// The lease's people corrected where a check showed the real names: renamed, and others on the check added.
+router.post('/:id/tenant-names', async (req, res, next) => {
+  try {
+    const body = z.object({
+      rename: z.array(z.object({ tenantId: z.string(), fullName: z.string().max(120) })).max(6).optional(),
+      add: z.array(z.string().max(120)).max(3).optional(),
+    }).parse(req.body ?? {});
+    res.json(await updateLeaseTenants(req.dbUserId!, req.params.id, body));
+  } catch (err) {
+    if (err instanceof z.ZodError) return res.status(400).json({ error: 'Give each name.' });
+    if (err instanceof QuickLeaseError) return res.status(400).json({ error: err.message });
+    next(err);
+  }
 });
 
 router.get('/:id', async (req, res, next) => {
@@ -352,22 +392,24 @@ router.post('/:id/arrears-as-of', async (req, res, next) => {
   try {
     const body = z.object({
       amount: z.number().min(0),
-      through: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
-      asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      // What he owes in all today, this month included (lib/arrearsAsOf.ts arrearsFromTotal); else a figure as of a date.
+      total: z.boolean().default(false),
+      through: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
+      asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       save: z.boolean().default(false),
-    }).parse(req.body);
+    }).refine(b => b.total || (b.through && b.asOf), { message: 'Give the month the figure covers and its date.' }).parse(req.body);
     const lease = await db.lease.findFirst({
       where: { id: req.params.id, unit: { property: { userId: req.dbUserId! } } },
       include: { rentPayments: true, rentCharges: true },
     });
     if (!lease) return res.status(404).json({ error: 'Lease not found' });
-    const today = new Date().toISOString().slice(0, 10);
-    if (body.through >= today.slice(0, 7)) return res.status(400).json({ error: 'Choose a month that has ended: this month\'s rent is counted on its own, not in back rent.' });
-    const result = arrearsAsOf({
-      lease, amount: body.amount, through: body.through, asOf: body.asOf, today,
-      payments: lease.rentPayments.map(p => ({ id: p.id, amount: Number(p.amount), appliedToArrears: Number(p.appliedToArrears), periodDate: p.periodDate, paidDate: p.paidDate, status: p.status, applyTo: p.applyTo })),
-      charges: lease.rentCharges.map(c => ({ amount: Number(c.amount), periodDate: c.periodDate })),
-    });
+    const today = homeToday();
+    if (!body.total && body.through! >= today.slice(0, 7)) return res.status(400).json({ error: 'Choose a month that has ended: this month\'s rent is counted on its own, not in back rent.' });
+    const payments = lease.rentPayments.map(p => ({ id: p.id, amount: Number(p.amount), appliedToArrears: Number(p.appliedToArrears), periodDate: p.periodDate, paidDate: p.paidDate, status: p.status, applyTo: p.applyTo }));
+    const charges = lease.rentCharges.map(c => ({ amount: Number(c.amount), periodDate: c.periodDate }));
+    const result = body.total
+      ? arrearsFromTotal({ lease, amount: body.amount, today, payments, charges })
+      : { ...arrearsAsOf({ lease, amount: body.amount, through: body.through!, asOf: body.asOf!, today, payments, charges }), thisMonth: thisMonthOwed({ lease, today, payments, charges }).owed };
     if (body.save) {
       await db.lease.update({
         where: { id: lease.id },

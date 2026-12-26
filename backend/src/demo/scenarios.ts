@@ -10,8 +10,9 @@
  */
 import type { PrismaClient, Prisma } from '@prisma/client';
 import { saveStatement, buildRawData } from '../services/saveStatement';
-import type { ExtractedBillData } from '../services/pdfImportService';
+import { applyPolicyDocument, fillPolicyFromFinance, type ExtractedBillData } from '../services/pdfImportService';
 import { settleCarriedFees } from '../services/carriedFees';
+import { checkBillCredited } from '../services/providerActivity';
 import { linkBilledLoans } from '../services/billedLoans';
 import { recheckStoredStatements } from '../services/textRecheck';
 import { repairNoticesFiledAsBills } from '../services/noticesAsBills';
@@ -434,6 +435,43 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       `${P.seaview.nickname} → Harbor Premium Finance; Money → Loans (inactive copy)`);
   }
 
+  // ── 5b. Insurance is insurance: premium financing as how a policy is paid; a policy document read in full ──────
+  // Add made a premium finance agreement's account a LOAN account (its bills counted as debt service, no policy),
+  // and a broker's signed proposal was filed as one month's bill with nothing saying what the premium was made of.
+  {
+    await db.loan.updateMany({ where: { utilityAccountId: c.premiumFinanceAccountId }, data: { originationDate: addMonths(TODAY, -3), downPayment: 1_100, notes: 'Premium finance agreement #7654321 — finance charge $212.40 over the term' } });
+    // Set up from the finance company's papers: its policy took the agreement's number and no term.
+    const placeholder = { carrier: 'Seabright Property & Casualty', policyType: 'PROPERTY' as const, policyNumber: '7654321', premiumAmount: 0, termPremium: null, effectiveDate: null, expirationDate: null, downPayment: null, isActive: true };
+    await db.insurancePolicy.upsert({ where: { utilityAccountId: c.premiumFinanceAccountId }, create: { propertyId: P.seaview.id, utilityAccountId: c.premiumFinanceAccountId, ...placeholder }, update: placeholder });
+    await fillPolicyFromFinance(c.premiumFinanceAccountId);
+    // Last year's term: the broker's proposal with the carrier's quote — premium, taxes and fees, the agency fee, limits.
+    const start = addMonths(TODAY, -15), end = addMonths(start, 12);
+    const premium = 3_880, tax = 116.4, stamp = 6.98, fee = 150, agency = 75, company = r2(premium + tax + stamp + fee);
+    const docKey = `${userId}/documents/seaview-liability-proposal.pdf`;
+    const written = await c.writePdf(docKey, 'Sample Brokerage — proposal and carrier quote', [
+      ['Proposal for', 'Driftwood Holdings LLC'], ['Effective date', ymd(start)], ['Company Premium and Fees', money(company)], ['Agency Fee', money(agency)], ['Total Amount', money(r2(company + agency))],
+      ['Each Occurrence Limit', '$1,000,000'], ['General Aggregate Limit', '$2,000,000'], ['Deductible', '$1,000'],
+      ['Premium', money(premium)], ['Surplus Lines Tax', money(tax)], ['Stamping Fee', money(stamp)], ['Policy Fee', money(fee)], ['Premium including Taxes and Fees', money(company)],
+    ]);
+    await applyPolicyDocument(c.premiumFinanceAccountId, {
+      providerName: 'Sample Brokerage', documentKind: 'policy_document', statementDate: ymd(addDays(start, -24)), accountNumber: null, utilityType: 'other',
+      insurance: {
+        policyNumber: 'SGL4410998', coverageStart: ymd(start), coverageEnd: ymd(end), termPremium: company, totalCost: r2(company + agency), agencyFee: agency,
+        installment: null, serviceCharge: null, installmentsRemaining: null, renewedOn: null, insuranceType: 'LIABILITY', carrier: 'Sample Surplus Insurance Co',
+        premiumLines: [{ label: 'Premium', amount: premium }, { label: 'Surplus Lines Tax', amount: tax }, { label: 'Stamping Fee', amount: stamp }, { label: 'Policy Fee', amount: fee }, { label: 'Agency fee', amount: agency }],
+        coverageLimits: [{ label: 'Each Occurrence', amount: 1_000_000 }, { label: 'General Aggregate', amount: 2_000_000 }, { label: 'Medical Expense', amount: 5_000, note: 'any one person' }], deductible: 1_000,
+      },
+    } as unknown as ExtractedBillData, written ?? docKey);
+    // A declarations page uploaded on the property's Documents tab, not read yet: Read it puts it on its policy.
+    const decKey = `${userId}/documents/seaview-declarations.pdf`;
+    const decWritten = await c.writePdf(decKey, 'Seabright Property & Casualty — declarations', [['Policy number', 'SPC4471020'], ['Policy period', `${ymd(addMonths(TODAY, -3))} to ${ymd(addMonths(TODAY, 9))}`], ['Dwelling', '$1,200,000'], ['Premium', '$4,240.00']]);
+    await db.document.create({ data: { userId, propertyId: P.seaview.id, category: 'INSURANCE', title: 'Seabright declarations.pdf', s3Key: decWritten ?? decKey, sourceType: 'UPLOAD' } });
+    c.bump('documents');
+    scn('insurance-not-loan', 'Insurance paid through premium financing, and a policy document read in full',
+      'A premium finance agreement’s account is insurance: the policy shows first, and the agreement below it as how the premium is paid (APR, finance charge, payments left) — counted as insurance, never a loan; an account Add made a LOAN account before is put back once. Last year’s broker proposal filled that term’s policy part by part — premium, surplus lines tax, stamping and policy fees, the agency’s fee, a month of it, each limit and the deductible — kept as the account’s history with its document, and billed as one Term premium covering the term. On the property’s Documents tab that proposal is listed once (not again for its bill), and the declarations uploaded there has Read it, which puts an uploaded policy on its account.',
+      `${P.seaview.nickname} → Harbor Premium Finance (Policy → Previous; the Term premium bill); ${P.seaview.nickname} → Documents → Insurance`);
+  }
+
   // ── 6. An insurer's installments read wrong; line them up with the insurer's records ────────────
   {
     const a = await db.utilityAccount.create({ data: { propertyId: P.imperial.id, providerName: 'Granite Shield Insurance', providerSlug: 'gmail-fallback', category: 'INSURANCE', accountNumber: 'GSH1234567', billingCadence: 'MONTHLY', notes: 'Pays the policy in installments with the insurer' } });
@@ -664,9 +702,14 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     const written = await c.writePdf(key, 'First Harbor Bank — deposit details', [['Deposit to Operating Checking ··4821', ''], ['Posted:', ymd(addDays(TODAY, -3))], ['Total:', money(3_120)], ['', ''], ...checks.map(ch => [`Check #${ch.number} — ${ch.who}:`, `${money(ch.amount)}  memo "${ch.memo}"`] as [string, string])], 'Upload in Read a bank deposit… — the bank feed shows only the total.');
     await db.document.create({ data: { userId, propertyId: P.imperial.id, title: 'Deposit details — 2 checks, $3,120.00', category: 'OTHER', s3Key: written ?? key, pageCount: 1, sourceType: 'UPLOAD' } });
     c.bump('documents');
+    // The bank feed's line for it: kept as a check deposit to work out (services/checkDeposits.ts), not dropped.
+    await db.incomingTransaction.create({ data: {
+      userId, bankAccountId: B.operating.id, plaidTransactionId: `demo-${userId}-deposit-checks`, amount: 3_120, date: addDays(TODAY, -3),
+      name: 'DEPOSIT ID NUMBER 100245', source: 'bank', channel: 'DEPOSIT', status: 'DEPOSIT',
+    } });
     scn('deposit', 'A bank deposit of several checks matches no one’s rent',
-      'The feed shows one $3,120.00 DEPOSIT; this month’s rent from the Sandpiper and Palo Verde unit 3 tenants isn’t logged. Read a bank deposit… with the deposit details (Documents) splits it into the two checks, rent first and the rest utilities.',
-      'Money → Income → Incoming payments → Read a bank deposit…; Documents');
+      'The feed shows one $3,120.00 DEPOSIT; this month’s rent from the Sandpiper and Palo Verde unit 3 tenants isn’t logged. Incoming payments → Check deposits keeps it and works out which tenants’ payments add up to it — one set of tenants who pay by check, each paying what they owe and no other set fitting, is logged on its own with Undo; one it is less sure of is offered with Record these — and Read the checks… opens Read a bank deposit for it, where the deposit details (Documents) split it into the two checks, rent first and the rest utilities; a check from someone not in Sollux yet has + New tenant on its row (the name from the check, the property, a space with no tenant or a new one, the rent most there pay).',
+      'Money → Income → Incoming payments → Check deposits; Documents');
   }
 
   // ── 18. Checks and deposits in flight; cleared lately; one kept as still pending ────────────────
@@ -685,6 +728,51 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'Settings → Banking; Ask Sollux → pay plan');
   }
 
+  // ── 18b. A rent check that bounced; another the bank says came back, not sure whose ─────────────
+  {
+    const front = leaseAt(P.orchard, 'Front');
+    const thisPeriod = firstOf(TODAY);
+    let pay = await db.rentPayment.findFirst({ where: { leaseId: front.id, periodDate: thisPeriod } });
+    if (!pay) { pay = await db.rentPayment.create({ data: { leaseId: front.id, periodDate: thisPeriod, amount: front.spec.rent, paidDate: addDays(TODAY, -6), method: 'CHECK', status: 'RECEIVED', bankAccountId: B.operating.id } }); c.bump('rentPayments'); }
+    await db.rentPayment.update({ where: { id: pay.id }, data: { method: 'CHECK', bankAccountId: B.operating.id, notes: 'Check #4410' } });
+    const ret = await db.returnedDeposit.create({ data: {
+      userId, bankAccountId: B.operating.id, amount: pay.amount, returnedOn: addDays(TODAY, -2), checkNumber: '4410', reason: 'NSF', bankFee: 12,
+      source: 'EMAIL+BANK', refs: `email:demo-returned-${userId},plaid:demo-${userId}-returned`, detail: 'DEPOSITED ITEM RETURNED CHK 4410',
+    } });
+    const { markRentBounced } = await import('../services/bouncedRent');
+    await markRentBounced(userId, [pay.id], { returnedOn: ymd(addDays(TODAY, -2)), reason: 'NSF', bankFee: 12, tenantFee: 25, source: 'EMAIL+BANK', returnedDepositId: ret.id });
+    // The bank's email says a check came back but not into which account: two checks could be it.
+    const back = leaseAt(P.orchard, 'Back');
+    const backPay = await db.rentPayment.findFirst({ where: { leaseId: back.id, periodDate: thisPeriod } });
+    if (backPay) {
+      await db.rentPayment.update({ where: { id: backPay.id }, data: { method: 'CHECK' } });
+      await db.returnedDeposit.create({ data: {
+        userId, bankAccountId: null, amount: backPay.amount, returnedOn: addDays(TODAY, -1), source: 'EMAIL', refs: `email:demo-returned-2-${userId}`,
+        detail: 'Returned Deposited Item Notice',
+      } });
+    }
+    c.bump('bouncedRentPayments');
+    scn('bounced', 'A tenant’s rent check bounced',
+      `Orchard Lane Front’s ${money(Number(pay.amount))} check #4410 came back for not enough money: the bank’s email and its DEPOSITED ITEM RETURNED line were one return, tied to the check by its number and marked bounced on its own — off the rent (owed again), the bank’s $12 fee an expense, a $25 returned-check fee charged to the tenant, shown struck through in the payment history with Undo, as paid then returned on the ledger and as Bounced on the timeline. Another returned check from an email that named no account waits in Bounced checks and Needs you for the owner to say whose. Any payment’s Edit has Bounced… (when it came back, why, the fees; the same check’s other payments go with it).`,
+      'Money → Income → Incoming payments → Bounced checks; Rent → Orchard Lane Front’s row → payment history; its Ledger; Overview → Needs you');
+  }
+
+  // ── 18c. Bills named by the month billed; two billed in one month ─────────────────────────────
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.storefront.id, providerName: 'Ridgeline Propane (demo)', providerSlug: 'gmail-fallback', category: 'GAS', accountNumber: '55-120934', billingCadence: 'MONTHLY' } });
+    c.bump('utilityAccounts');
+    const last = firstOf(addMonths(TODAY, -1)), before = firstOf(addMonths(TODAY, -2)), three = firstOf(addMonths(TODAY, -3));
+    const bills: [Date, number][] = [[addDays(three, 13), 64.1], [addDays(before, 13), 71.35], [addDays(last, 3), 88.2], [addDays(last, 28), 92.75]];
+    for (const [on, amount] of bills) {
+      await db.statement.create({ data: { utilityAccountId: a.id, statementDate: on, dueDate: addDays(on, 21), billingPeriodEnd: addDays(on, -5), amountDue: amount } });
+      c.bump('statements');
+    }
+    const name = (d: Date) => d.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' });
+    scn('bill-months', 'Bills named by the month they were billed',
+      `Ridgeline Propane's bills are named and placed by the month billed, not the month due (one out the 14th and due early the next month is that month's). ${name(last)} has two — the 4th and the 29th — and ${name(before)} has its own, so the one out the 29th is named and placed as next month's; had ${name(before)} had none, the one out the 4th would have been its. Costs charge each bill in that month too. Two that cannot be told apart (the months on both sides have bills) both stay, the later reads "(2nd)", and Needs you lists the month.`,
+      `Bills → ${P.storefront.nickname} → Ridgeline Propane; the account's statements; Money → Costs`);
+  }
+
   // ── 19. Wallets: moves seen in the bank and the app's email are one entry ──────────────────────
   {
     const venmo = await db.wallet.findFirst({ where: { userId, kind: 'VENMO' } });
@@ -694,13 +782,13 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     if (venmo) await db.walletMovement.create({ data: { walletId: venmo.id, date: addDays(TODAY, -6), amount: -1_850, type: 'TO_BANK', bankAccountId: B.operating.id, description: 'Transfer to Operating Checking', source: 'email+bank', sourceRef: `plaid:${plaidId}`, seenRefs: [`email:demo-venmo-${userId}`, `plaid:${plaidId}`] } });
     const atm = `demo-${userId}-atm`;
     await db.outgoingTransaction.create({ data: { userId, bankAccountId: B.operating.id, plaidTransactionId: atm, amount: 300, date: addDays(TODAY, -8), name: 'ATM WITHDRAWAL 4821', status: 'IGNORED' } });
-    if (cash) await db.walletMovement.create({ data: { walletId: cash.id, date: addDays(TODAY, -8), amount: 300, type: 'FROM_BANK', bankAccountId: B.operating.id, description: 'ATM withdrawal', source: 'bank', sourceRef: `plaid:${atm}`, seenRefs: [`plaid:${atm}`] } });
+    if (cash) await db.walletMovement.create({ data: { walletId: cash.id, date: addDays(TODAY, -8), amount: 300, type: 'FROM_BANK', bankAccountId: B.operating.id, description: 'ATM withdrawal', note: 'Cash for the plumber at Unit B', source: 'bank', sourceRef: `plaid:${atm}`, seenRefs: [`plaid:${atm}`] } });
     // A cash balance typed in by hand before the Cash wallet: shown, not counted.
     const pool = await db.bankAccount.create({ data: { userId, name: 'Cash on hand (typed in)', accountType: 'CASH_POOL', sortOrder: 9 } });
     await db.bankBalance.create({ data: { bankAccountId: pool.id, balance: 900, asOfDate: addDays(TODAY, -200), source: 'manual' } });
     c.bump('walletMovements', 2); c.bump('bankAccounts');
     scn('wallets', 'Cash, checks on hand and app balances were invisible',
-      'A Venmo cash-out seen in both the bank feed and Venmo’s email is one move (never read as rent); an ATM withdrawal went into Cash; cash and check rent shows in the wallets until deposited; an old typed-in cash balance is shown but not counted.',
+      'A Venmo cash-out seen in both the bank feed and Venmo’s email is one move (never read as rent); an ATM withdrawal went into Cash, with the owner’s note of what it was for (any entry takes one: + note); cash and check rent shows in the wallets until deposited; an old typed-in cash balance is shown but not counted.',
       'Money → Cash, checks & apps; Settings → Banking; Overview → Cash position');
   }
 
@@ -927,6 +1015,88 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
   scn('loan-selection', 'Paying several loans at once',
     'Tick loans on Payments by month and Review and pay: what they add up to this month, their balance and interest rate weighted by it, this month\'s interest and principal, what is late and the late fees at stake, which mature within a year; where to pay each from by the bank balances — each from one account, cash and checks on hand deposited first where one comes up short, a transfer for the rest, any account picked by hand followed — and Log them as paid together (pending on each account until the bank shows it; one already logged is skipped and named). Copy the list to work through.',
     'Money → Finances → Loans → Payments by month → tick loans → Review and pay…');
+  scn('bills-pick', 'Picking bills to pay together',
+    'On the Bills sheet, Pick bills to pay… and tap the bills and loan months to pay (All overdue, Everything due by a date, All open on screen): Review and pay shows what they add up to — overdue, due within the week, not due yet, on autopay, by kind and by property — and where to pay each from by the bank balances: each account\'s bills (and each loan\'s months) one payment from one account, autopay kept on its own account, cash and checks deposited first where one comes up short. Log them paid together: one payment an account, split over its bills, pending on the account until the bank shows it; one already logged is skipped and named. Untick Mortgages to leave the mortgages and property loans off the sheet, its totals and the pick.',
+    'Bills & accounts → Bills → By month → Pick bills to pay… → Review and pay…');
+  // ── 29f-2. A payment the provider put on the wrong charge ─────────────────────────────────────────
+  // The owner paid the older bill to the cent; the provider put the money on the newer one, so the older one read as
+  // two months unpaid and a fee followed. The new bill's aging table gives it away as it is filed: an alert, a to-do
+  // with the words to send, and Check against the account activity… on the account to see it charge by charge.
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.orchard.id, providerName: 'Valley Springs Water', providerSlug: 'gmail-fallback', category: 'WATER', accountNumber: '123456-654321', billingCadence: 'MONTHLY' } });
+    c.bump('utilityAccounts');
+    const at = (n: number) => addDays(TODAY, -n);
+    const bill = async (n: number, amountDue: number, pastDueCarried: number, extra: object = {}) => {
+      c.bump('statements');
+      return db.statement.create({ data: { utilityAccountId: a.id, statementDate: at(n), dueDate: at(n - 20), amountDue, pastDueCarried, sourceType: 'MANUAL', rawDataJson: { demo: true }, ...extra } });
+    };
+    const s1 = await bill(92, 210, 0);
+    await bill(62, 245.10, 0);
+    await bill(32, 300, 245.10);
+    await db.payment.create({ data: { utilityAccountId: a.id, statementId: s1.id, amount: 210, paymentDate: at(85), paymentMethod: 'CARD', status: 'PAID', confirmationNumber: '400000000010', bankAccountId: B.operating.id } });
+    await db.payment.create({ data: { utilityAccountId: a.id, amount: 245.10, paymentDate: at(16), paymentMethod: 'CARD', status: 'PAID', confirmationNumber: '400000000011', bankAccountId: B.operating.id, notes: 'For the older bill' } });
+    c.bump('payments', 2);
+    const newest = await bill(2, 325, 300, { penaltiesFees: 25, agingBuckets: { current: 325, days30: 54.90, days60: 245.10, days90plus: 0 } });
+    await checkBillCredited(newest.id).catch(() => []);
+    scn('payment-wrong-charge', 'A payment the provider put on the wrong charge',
+      'The owner paid the older bill to the cent (with its confirmation); the provider put it on the newer bill, so the older one read as two months unpaid and an "Additional Service Charge" followed. Filing the next bill, Sollux saw its aging table still count the paid month as two months old: an alert, and a to-do on the account with the message to send them (the payment, its confirmation, the charge it was for, and the fee to take off). On the account, More… → Check against the provider\'s account activity… reads their Account Activity page (a screenshot, PDF or pasted text) and shows it charge by charge — a payment on the wrong charge, one not credited, payments either side lacks, and what each says is open. A portal fetch that passes an activity page is checked the same way.',
+      `${P.orchard.nickname} → Valley Springs Water; Home → To do; Insights`);
+  }
+  // ── 29f-3. A payment arrangement the provider cancelled without saying so ──────────────────────────
+  // The installment on one bill was missed, and a disconnection notice followed: Sollux asks on the account whether
+  // the arrangement was cancelled (It was cancelled / It's still on), with an alert and a to-do; marked cancelled,
+  // what it deferred is past due again and Owed now asks for all of it.
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.orchard.id, providerName: 'Harbor Light & Power', providerSlug: 'gmail-fallback', category: 'ELECTRIC', accountNumber: '123456-654321', billingCadence: 'MONTHLY' } });
+    c.bump('utilityAccounts');
+    const at = (n: number) => addDays(TODAY, -n);
+    const bill = async (n: number, amountDue: number, pastDueCarried: number, paymentPlanAmount: number | null) => {
+      c.bump('statements');
+      return db.statement.create({ data: { utilityAccountId: a.id, statementDate: at(n), dueDate: at(n - 19), amountDue, pastDueCarried, paymentPlanAmount, sourceType: 'MANUAL', rawDataJson: { demo: true } } });
+    };
+    await bill(102, 188.4, 640, null);
+    await db.paymentPlan.create({ data: { utilityAccountId: a.id, totalAmount: 600, remainingBalance: 450, monthlyAmount: 150, startDate: at(95), description: 'Past-due balance in four installments on the bills', status: 'ACTIVE' } });
+    const b1 = await bill(72, 201.15, 40, 150);
+    await bill(42, 176.9, 0, 150);
+    await db.payment.create({ data: { utilityAccountId: a.id, statementId: b1.id, amount: 201.15, paymentDate: at(56), paymentMethod: 'ONLINE', status: 'PAID', bankAccountId: B.operating.id } });
+    c.bump('payments');
+    await bill(12, 163.3, 326.9, 150);
+    await db.serviceNotice.create({ data: { userId, utilityAccountId: a.id, kind: 'DISCONNECTION', provider: 'Harbor Light & Power', noticeDate: at(8), cutoffDate: addDays(TODAY, 6), amountDemanded: 776.9, summary: 'Past due balance of $776.90 must be paid to avoid disconnection.', status: 'OPEN' } });
+    await import('../services/planCheck').then(m => m.settlePlanCheck(a.id)).catch(() => null);
+    scn('plan-cancelled-check', 'A payment arrangement the provider may have cancelled',
+      'An installment on one bill was missed and a disconnection notice came after it. The account\'s balance asks whether the provider cancelled the arrangement, with what showed it (It was cancelled / It\'s still on), and there is an alert and a to-do. Marked cancelled — or on its own when a notice says so — the balance reads "Payment arrangement cancelled by … — the $450.00 it deferred is past due again", Owed now and the pay planner ask for all of it, the shut-off notice is no longer read as answered by the plan, and Reinstated? puts it back. The SDG&E Apartments account at the storefront shows one already cancelled.',
+      `${P.orchard.nickname} → Harbor Light & Power; Home → To do`);
+  }
+  // ── 29f-4. Credits a hauler promised: one on the bill since, one waiting for the next ────────────────
+  // The owner called about a contamination charge and an overage charge: both were waived, to show on later bills.
+  // The first is on the bill filed since (an "Account adjustment" line); the second is still waiting, so it is left
+  // out of Owed now, and the account's to-do follows it until the bill around its day is filed.
+  {
+    const a = await db.utilityAccount.create({ data: { propertyId: P.orchard.id, providerName: 'Ridgeline Disposal', providerSlug: 'gmail-fallback', category: 'TRASH', accountNumber: '765-432-1', billingCadence: 'MONTHLY' } });
+    c.bump('utilityAccounts');
+    const at = (n: number) => addDays(TODAY, -n);
+    const bill = async (n: number, amountDue: number, pastDueCarried: number, chargeBreakdown: Record<string, number>) => {
+      c.bump('statements');
+      return db.statement.create({ data: { utilityAccountId: a.id, statementDate: at(n), dueDate: at(n - 20), amountDue, pastDueCarried, sourceType: 'MANUAL', rawDataJson: { demo: true, chargeBreakdown } } });
+    };
+    await bill(64, 196.4, 0, { 'Trash service': 98.5, 'Contamination charge': 60, 'Overage charge': 37.9 });
+    await db.payment.create({ data: { utilityAccountId: a.id, amount: 98.5, paymentDate: at(50), paymentMethod: 'CARD', status: 'PAID', bankAccountId: B.operating.id, notes: 'The service only — the extra charges disputed' } });
+    c.bump('payments');
+    const { addCredit } = await import('../services/promisedCredits');
+    await addCredit(userId, a.id, { amount: 60, reason: 'Contamination charge', promisedOn: at(45), expectedBy: at(36), reference: 'Ticket 20260001' });
+    await bill(34, 38.5, 97.9, { 'Trash service': 98.5, 'Account adjustment': -60 });
+    await import('../services/promisedCredits').then(m => m.checkPromisedCredits(a.id));
+    await addCredit(userId, a.id, { amount: 37.9, reason: 'Overage charge', promisedOn: at(10), expectedBy: addDays(TODAY, 20), reference: 'Ticket 20260002' });
+    scn('promised-credit', 'Charges a provider agreed to waive, checked on the next bill',
+      'The owner called the hauler about a contamination charge and an overage charge; both were waived, to show on later bills. Logged on the account as credits promised (More… → Credit promised…: the amount, what was waived, the day it was agreed, a ticket number, the bill it should be on), each comes off Owed now and what to pay while it waits, and a to-do follows it. When the bill it should be on is filed, Sollux reads it: the contamination credit was on the bill since ("Account adjustment" −$60.00), so it is marked as credited and its to-do closed; had it not been, there would be an alert and a to-do with the words to send them. The overage credit is still waiting for next month\'s bill.',
+      `${P.orchard.nickname} → Ridgeline Disposal (Credits promised, under the balance)`);
+  }
+  scn('back-rent-in-all', 'Back rent from what the tenant owes in all today',
+    'Set back rent… takes the figure an owner keeps — what is owed right now, this month included — and counts this month\'s rent still owed on its own, so back rent is the rest and the rent row adds up to that figure. From a notice or an older figure, its date follows the month it covers (a balance kept at the end of June is dated July 1, so the payments since come off); dated months later, the dialog says the payments in between are taken as already in it and offers the right date.',
+    'Rent & tenants → a late tenant\'s ▾ → Set back rent…');
+  scn('pnl-coverage', 'Property tax and insurance by the months each covers',
+    'On the billed basis a calendar year\'s P&L counts half of the tax year that ended in June and half of the one that began in July (July to June in California), and each policy\'s premium by the day of its term — a premium financed through a premium finance agreement from the agreement, its finance charge a kind of charge of its own. Months no tax year or policy on file covers are estimated from the nearest one and named above the statement, with what to do: look the year up or add its bill, add the earlier policy or upload its declarations page, enter a figure, use the estimate, or leave the months out. Records puts the bills back by the month billed.',
+    `${P.orchard.nickname} → Money → Finances → P&L → Billed basis, this year (the policies began in June and July: January to June is estimated)`);
   scn('loan-selection-money', 'Every account and the cash, to allocate by',
     'Review and pay lists every checking and savings account (balance, pending out, what it can spend, what these payments take, what is left) and the cash and app balances; Pay from shows each account\'s spendable amount and offers Cash and the apps for a lender paid that way — a payment from Cash comes out of the Cash wallet when logged, and the plan does not also deposit that cash. An account already below zero from pending items, with nothing planned from it, is not told to take a deposit.',
     'Money → Finances → Loans → Payments by month → tick loans → Review and pay… → Your money');
@@ -1037,6 +1207,141 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
   scn('three-day-notice', 'A 3-day notice in the owner’s own form',
     'Seaview C’s notice from last month as the PDF and the Word file in the owner’s form — Times New Roman, the form’s margins, one line per month owed on its due day — and + New notice (or 3-day notice… on a late tenant’s rent row) fills one in from the lease with a live preview of the PDF.',
     'Tenants & rent → 3-day notices');
+  scn('eviction', 'An eviction followed step by step',
+    'Seaview C did not cure the 3-day notice: the eviction is a case on Legal with each step on its date — the notice served, the unlawful detainer filed (court and case number), the summons served, the answer filed, the trial set 12 days out — with the next step marked, its costs (filing fee, process server, attorney) and papers kept by step. The rent row carries an Eviction badge; Eviction… opens the steps, Done… records one, and saving the lockout marks the tenant evicted and ends the lease (Clear puts it back); Ended another way… for paid and stayed, moved out, settled or dismissed. A case entered on Legal reads into the same steps by its events.',
+    'Tenants & rent → Rent → Seaview C → Eviction…; the tenant’s page (Eviction); the property’s Legal tab; Timeline');
+  // ── A refinance: a loan on two properties paid off from a new loan under a lender on file ──────
+  {
+    const ymd = (d: Date) => d.toISOString().slice(0, 10);
+    const lastMonth = new Date(Date.UTC(TODAY.getUTCFullYear(), TODAY.getUTCMonth() - 1, 4, 12));
+    const old = await db.loan.create({ data: {
+      userId, propertyId: P.brawley.id, lender: 'Desert Bridge Lending', loanType: 'HARD_MONEY', originalAmount: 180_000, currentBalance: 180_000,
+      interestRate: 11.5, paymentType: 'INTEREST_ONLY', monthlyPayment: 1_725, dueDay: 1, gracePeriodDays: 10, originationDate: D(y - 2, 10, 1),
+      maturityDate: D(y + 1, 10, 1), paymentMethods: ['ONLINE'], collateral: { create: [{ propertyId: P.lot.id }] },
+    } });
+    // Paid every month until the refinance; the payoff settled the month it closed in.
+    const payoffMonth = new Date(Date.UTC(lastMonth.getUTCFullYear(), lastMonth.getUTCMonth(), 1));
+    for (let m = new Date(Date.UTC(y - 2, 10, 1, 12)); m < payoffMonth; m = new Date(Date.UTC(m.getUTCFullYear(), m.getUTCMonth() + 1, 1, 12))) {
+      await db.loanPayment.create({ data: { loanId: old.id, date: m, periodDate: m, amount: 1_725, interest: 1_725, principal: 0, method: 'ONLINE' } });
+    }
+    const crest = loanOf('Pacific Crest Bank');
+    const { createRefinance } = await import('../services/refinance');
+    const r = await createRefinance(userId, {
+      date: ymd(lastMonth), amount: 200_000,
+      payoffs: [{ loanId: old.id, amount: 180_000 }],
+      newLoan: { mode: 'create', lenderFrom: crest.id, lender: 'Pacific Crest Bank (88 Mesquite Ln)', loanType: 'HARD_MONEY', interestRate: 9.5, paymentType: 'INTEREST_ONLY', monthlyPayment: 1_583.33, dueDay: 1, gracePeriodDays: 10, maturityDate: ymd(new Date(Date.UTC(lastMonth.getUTCFullYear() + 2, lastMonth.getUTCMonth(), 4))) },
+      keep: [P.brawley.id], escrow: 'drop',
+      uses: [
+        { kind: 'PROPERTY_TAX', amount: 1_480, propertyId: P.brawley.id, label: 'Delinquent installment paid at closing' },
+        { kind: 'CLOSING_COSTS', amount: 4_900, label: 'Two points and the lender’s fees' },
+        { kind: 'HELD_BY_LENDER', amount: 3_200, label: 'Two months’ interest reserve' },
+        { kind: 'CASH_OUT', amount: 10_420, bankAccountId: B.operating.id, inAccount: true },
+      ],
+      notes: 'Closed through a title company (made-up).',
+    });
+    // The new loan's first payment, this month.
+    await db.loanPayment.create({ data: { loanId: r.newLoanId, date: new Date(Date.UTC(y, TODAY.getUTCMonth(), 1, 12)), periodDate: new Date(Date.UTC(y, TODAY.getUTCMonth(), 1, 12)), amount: 1_583.33, method: 'ONLINE' } });
+    c.bump('loans', 2);
+    scn('refinance', 'A loan on two properties refinanced',
+      'Desert Bridge Lending’s $180,000 loan was secured by Mesquite Cottage and the Ocotillo Lot. A $200,000 loan from Pacific Crest Bank — a lender already on file, so the new loan is paid the way their other loan is — paid it off: $1,480 of property tax at closing, $4,900 of closing costs (an expense), $3,200 held back as an interest reserve, the rest kept as cash. The old loan reads Refinanced (paid off on the closing day, kept as history, Paid off in the tracker that month); the new loan is secured by Mesquite Cottage alone and the lot is released, free and clear. Refinance… on any loan records one; Secured by adds or releases a property; Undo takes a refinance back.',
+      'Money → Finances → Loans → Desert Bridge Lending and Pacific Crest Bank (88 Mesquite Ln); Payments by month');
+  }
+
+  // ── A property's P&L with charges left out: a hauler's contamination charge, late fees ───────
+  {
+    const rep = acct(P.orchard, 'Republic Services');
+    // Two of the hauler's bills charged for contamination: part of what they billed, printed on its own line.
+    const bills = await db.statement.findMany({ where: { utilityAccountId: rep.id }, orderBy: { statementDate: 'desc' }, take: 6 });
+    let marked = 0;
+    for (const b of bills.filter((_, i) => i === 1 || i === 4)) {
+      const raw = (b.rawDataJson ?? {}) as Record<string, any>;
+      const lines = { ...(raw.chargeBreakdown ?? {}) } as Record<string, number>;
+      const main = Object.keys(lines).find(k => /trash|service/i.test(k));
+      if (!main || lines[main] < 40) continue;
+      lines[main] = Math.round((lines[main] - 38.5) * 100) / 100;
+      lines['Contamination charge'] = 38.5;
+      await db.statement.update({ where: { id: b.id }, data: { rawDataJson: { ...raw, chargeBreakdown: lines } } });
+      marked++;
+    }
+    scn('pnl-statement', 'A property’s P&L with charges left out',
+      `Quail Run Duplex + ADU’s profit and loss, line by line: rent by unit, the utilities paid back, each bill account. Republic Services’ bills carry a contamination charge (${marked} of them) and the late fees its partly paid bills picked up: open its kinds of charge and untick Contamination charge to leave it out while the rest of the bill stays, or tick Leave out every late fee and penalty to drop every fee on every account at once. Untick a whole line, count the utilities tenants pay back as income, take them off the utilities, leave them out, or leave them out with the bills they pay; add debt service or capital only when wanted. Count each part from the records, from one month (Rent and utilities from Dec: the rent roll × 12, a bill billed every two months or once a year as its month’s share) or the average month; set a line’s figure by hand; + Add an expense (Landscaping, $150 a month) or income; put on a lender’s vacancy, management and reserves. Cash or billed basis, this year, last year, the last 12 months (T-12) or months picked; the choices are kept for the property. The PDF and CSV are for a lender or buyer: units, never tenants’ names, and nothing about what was left out — plain, on the Sollux letterhead (the property statement: income and operating expenses in boxed tables, net operating income, the result in a dark band; with Each month, a month-by-month table — a quarterly report, a T-12 like an owner’s own sheet) or the owner summary (net operating income large with each month’s or quarter’s, income, operating expenses and the margin, income and expenses side by side with the share of income); every line or totals by kind, the total, or a month and a year with each line’s share of income.`,
+      'Money → Finances → P&L → P&L statement (or Quail Run Duplex + ADU → Overview → P&L statement)');
+  }
+
+  // ── Where it went: a large check, the regular costs it did not need to cover, and the one-time costs ─────────
+  {
+    const checkDay = addDays(TODAY, -20);
+    await db.otherIncome.create({ data: { userId, category: 'OTHER', amount: 60_000, receivedDate: checkDay, description: 'Check from the land sale', method: 'CHECK' } });
+    await db.expense.create({ data: { userId, propertyId: P.imperial.id, category: 'CAPITAL_IMPROVEMENT', amount: 4_500, date: addDays(TODAY, -12), vendor: 'Desert Demolition Co', description: 'Demolition of the burned shed and excavation — first half', isCapEx: true } });
+    await db.expense.create({ data: { userId, propertyId: P.seaview.id, category: 'SUPPLIES', amount: 386.4, date: addDays(TODAY, -6), vendor: 'Coastal Lumber', description: 'Deck boards and fasteners' } });
+    await db.plannedSpend.create({ data: { userId, amount: 4_500, dueDate: addDays(TODAY, 6), description: 'Demolition and excavation — second half', category: 'CAPITAL_IMPROVEMENT', propertyId: P.imperial.id, payee: 'Desert Demolition Co' } });
+    const project = await db.developmentProject.findFirst({ where: { userId }, select: { id: true } });
+    if (project) await db.projectTransfer.create({ data: { projectId: project.id, date: addDays(TODAY, -9), amountUsd: 8_000, feeUsd: 4.99, method: 'TapTap Send', recipient: 'Site manager', purpose: 'STRUCTURE' } });
+    c.bump('expenses', 2);
+    scn('where-it-went', 'Where the money went: a large check, the regular costs and the one-time costs',
+      'Money → Where it went puts what came in against what went out: rent and regular income against the regular costs (loans, bills, cards), and the one-time costs — a demolition, materials, money sent to the project abroad by TapTap Send, a property tax installment, cash spent on personal things — by kind, with the date, what it was, what it was for and how it was paid. Start from the $60,000 check: what the one-time costs took of it, whether rent covered the regular costs, and what is left of it. The second half of the demolition is Coming up until it is marked paid, when it becomes the property’s expense. + One-time cost and + Money in add them there.',
+      'Money → Where it went → Start from money that came in: $60,000 · Check from the land sale');
+  }
+
+  // ── The bank check: every line of the operating account, squared against its balance, and what left with no record ──
+  // Lines built from the demo's own records (rent into the account, bills and loans paid from it, the land-sale check,
+  // the demolition, the TapTap transfer), plus what Sollux has no record of: card payments, Zelle to someone, a check,
+  // cash taken out, shopping, a tax payment, a wire the owner said was for the project, a transfer to savings.
+  {
+    const operating = await db.bankAccount.findFirst({ where: { userId, name: 'Operating Checking' } });
+    const reserve = await db.bankAccount.findFirst({ where: { userId, name: 'Reserve Savings' } });
+    if (operating && reserve) {
+      const since = addDays(TODAY, -75);
+      let k = 0;
+      const made: { bankAccountId: string; amount: number }[] = [];
+      const line = async (acct: { id: string }, date: Date, amount: number, name: string, extra: Record<string, unknown> = {}) => {
+        if (date > TODAY) return;
+        await db.bankLine.create({ data: { userId, bankAccountId: acct.id, plaidTransactionId: `demo-${userId}-bl-${++k}`, date: new Date(`${ymd(date)}T00:00:00.000Z`), amount, name, ...extra } });
+        if (!extra.pending) made.push({ bankAccountId: acct.id, amount });
+      };
+      const rent = await db.rentPayment.findMany({ where: { bankAccountId: operating.id, status: 'RECEIVED', OR: [{ paidDate: { gte: since } }, { depositedAt: { gte: since } }] }, select: { amount: true, paidDate: true, depositedAt: true, method: true } });
+      for (const r of rent) await line(operating, r.depositedAt ?? r.paidDate, -Number(r.amount), r.method === 'ZELLE' ? 'ZELLE FROM A TENANT (demo)' : r.depositedAt ? 'MOBILE DEPOSIT' : 'ACH CREDIT RENT (demo)');
+      const bills = await db.payment.findMany({ where: { bankAccountId: operating.id, status: 'PAID', splitGroupId: null, paymentDate: { gte: since, lte: TODAY } }, select: { amount: true, feeAmount: true, paymentDate: true, utilityAccount: { select: { providerName: true } } } });
+      for (const b of bills) await line(operating, b.paymentDate, r2(Number(b.amount) + Number(b.feeAmount ?? 0)), `${b.utilityAccount.providerName.toUpperCase()} BILL PAY`);
+      const loanPays = await db.loanPayment.findMany({ where: { date: { gte: since, lte: TODAY }, method: { not: 'CHECK' }, loan: { userId, utilityAccountId: null, payFromBankAccountId: operating.id } }, select: { amount: true, date: true, loan: { select: { lender: true } } } });
+      for (const l of loanPays) await line(operating, l.date, Number(l.amount), `${l.loan.lender.replace(/\(.*\)/, '').trim().toUpperCase()} ONLINE PMT`);
+      await line(operating, addDays(TODAY, -19), -60_000, 'MOBILE DEPOSIT');
+      await line(operating, addDays(TODAY, -11), 4_500, 'DESERT DEMOLITION CO');
+      await line(operating, addDays(TODAY, -9), 8_004.99, 'TAPTAP SEND*TRANSFER');
+      // Not in Sollux.
+      await line(operating, addDays(TODAY, -15), 2_412.55, 'CHASE CREDIT CRD AUTOPAY', { category: 'LOAN_PAYMENTS', detailedCategory: 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' });
+      await line(operating, addDays(TODAY, -45), 1_986.1, 'CHASE CREDIT CRD AUTOPAY', { category: 'LOAN_PAYMENTS', detailedCategory: 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' });
+      await line(operating, addDays(TODAY, -18), 1_500, 'Zelle payment to Sam R (demo) 9QF1ZZ', { category: 'TRANSFER_OUT' });
+      // The owner said November's Zelle to Sam R was for the project; December's to him is counted the same.
+      await line(operating, addDays(TODAY, -48), 1_500, 'Zelle payment to Sam R (demo) 8KX2AB', { category: 'TRANSFER_OUT', ownerKind: 'Projects', ownerNote: 'Sam R — for the casita build' });
+      // Shops in the cities the properties are in, and a payment to the county: never the City of Oceanside's or Imperial's water bill.
+      await line(operating, addDays(TODAY, -8), 48.6, 'TST*HARBOR GRILL Oceanside CA 12/18', { merchantName: 'Harbor Grill', category: 'FOOD_AND_DRINK' });
+      await line(operating, addDays(TODAY, -8), 61.25, 'EXPRESS FUEL OCEANSIDE CA 239442 12/18', { merchantName: 'Express Fuel' });
+      await line(operating, addDays(TODAY, -12), 1_240.18, 'IMPERIAL COUNTY Imperial C 121126 Alex Morgan', { merchantName: 'Imperial County' });
+      await line(operating, addDays(TODAY, -25), 3_200, 'CHECK 2207', { checkNumber: '2207' });
+      await line(operating, addDays(TODAY, -10), 600, 'ATM WITHDRAWAL 1200 ELM GROVE LN', { category: 'TRANSFER_OUT', detailedCategory: 'TRANSFER_OUT_WITHDRAWAL' });
+      await line(operating, addDays(TODAY, -7), 412.18, 'COSTCO WHSE #0482', { merchantName: 'Costco', category: 'GENERAL_MERCHANDISE' });
+      await line(operating, addDays(TODAY, -13), 154.22, 'TRADER JOES #188', { merchantName: "Trader Joe's", category: 'FOOD_AND_DRINK' });
+      await line(operating, addDays(TODAY, -5), 68.4, 'SHELL OIL 5744', { merchantName: 'Shell', category: 'TRANSPORTATION' });
+      await line(operating, addDays(TODAY, -30), 4_000, 'IRS USATAXPYMT', { category: 'GOVERNMENT_AND_NON_PROFIT', detailedCategory: 'GOVERNMENT_AND_NON_PROFIT_TAX_PAYMENT' });
+      await line(operating, addDays(TODAY, -35), 3_000, 'WIRE TYPE:INTL OUT (demo)', { ownerKind: 'Projects', ownerNote: 'Through the site manager — first floor columns' });
+      await line(operating, addDays(TODAY, -2), 15, 'MONTHLY SERVICE FEE', { category: 'BANK_FEES' });
+      await line(operating, addDays(TODAY, -16), 5_000, 'ONLINE TRANSFER TO SAV ...9150', { category: 'TRANSFER_OUT' });
+      await line(reserve, addDays(TODAY, -16), -5_000, 'ONLINE TRANSFER FROM CHK ...4821', { category: 'TRANSFER_IN' });
+      await line(reserve, addDays(TODAY, -1), -3.12, 'INTEREST PAYMENT', { category: 'INCOME', detailedCategory: 'INCOME_INTEREST_EARNED' });
+      await line(operating, TODAY, 120, 'VERIZON WIRELESS', { pending: true });
+      // Balances that square with the lines: the operating account started the window with $24,000, savings with $56,000.
+      const net = (id: string) => r2(made.filter(m => m.bankAccountId === id).reduce((t, m) => t - m.amount, 0));
+      for (const [acct, startWith] of [[operating, 24_000], [reserve, 56_000]] as const) {
+        const latest = await db.bankBalance.findFirst({ where: { bankAccountId: acct.id }, orderBy: { asOfDate: 'desc' } });
+        if (latest) await db.bankBalance.update({ where: { id: latest.id }, data: { balance: r2(startWith + net(acct.id)) } });
+      }
+      scn('bank-check', 'Where the money went, by the bank’s own lines',
+        'Money → Where it went → Bank check reads every line of the connected accounts: Operating Checking’s balance at the start of the period and now, everything in and out, and what went out split into what Sollux has a record of (rent, bills and loans paid, the demolition, the TapTap transfer) and what it has not — card payments, check #2207, cash taken out, shopping and gas (a grill and a gas station in Oceanside — not the City of Oceanside’s water bill), Imperial County (property tax — not the City of Imperial), an IRS payment — grouped, each with What was it?: the wire and November’s Zelle to Sam R are marked Projects by the owner, and December’s Zelle to him is counted the same (as you said for this payee before). The transfer to Reserve Savings is money moved between the owner’s accounts and is left out. Month by month lists what was paid toward utilities, insurance, cards, loans and the one-time costs each month, the bank-only lines included (marked *).',
+        'Money → Where it went → Bank check (This month or Last 3 months); Month by month');
+    }
+  }
+
   scn('everyday', 'Everyday situations across the portfolio',
     'Net-metering true-up (home SDG&E), escrowed home insurance and Seaview property tax, a premium-financed policy, a payment arrangement, a tenant falling behind with a 3-day notice and an eviction case, Section 8, a commercial NNN tenant, a pending lease, a vacant house in turnover, a property-tax default, insurance claims, code citations, repairs with messages, a project abroad, tax forms.',
     'Throughout');

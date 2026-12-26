@@ -65,6 +65,36 @@ export async function pendingForLoanPayment(userId: string, bankAccountId: strin
 }
 
 /**
+ * A bill payment logged before it has come out of the account (Bills → pick bills → Log as paid, "not out yet"):
+ * one pending item for the whole payment — `billpay:<payment id>`, or `billpay:<split group>` for one payment over
+ * several bills — on the account it is paid from, until the bank shows it (a check waits to be cashed; anything else
+ * also clears a few days after its date, settlePending). Taken down with the payment (dropBillPaymentPending).
+ */
+export async function pendingForBillPayment(userId: string, bankAccountId: string, p: { ref: string; amount: number; date: Date; method: string | null; provider: string }) {
+  if (!(p.amount > 0.005)) return null;
+  if (!(await db.bankAccount.findFirst({ where: { id: bankAccountId, userId }, select: { id: true } }))) return null;
+  if (await db.pendingOutflow.findFirst({ where: { userId, sourceRef: `billpay:${p.ref}` }, select: { id: true } })) return null;
+  const check = !!p.method && CHECKS.has(p.method);
+  const row = await db.pendingOutflow.create({
+    data: {
+      userId, bankAccountId, amount: r2(p.amount), direction: 'OUT', kind: check ? 'CHECK' : 'SCHEDULED',
+      description: `${check ? 'Check to ' : ''}${p.provider}`.slice(0, 300), expectedDate: p.date, sourceRef: `billpay:${p.ref}`,
+    },
+  });
+  void checkPendingWithBank(userId).catch(() => 0);
+  return row;
+}
+
+/** A bill payment deleted: its pending item goes (a part of a split takes its amount off the split's item). */
+export async function dropBillPaymentPending(userId: string, p: { id: string; splitGroupId: string | null; amount: number }) {
+  const item = await db.pendingOutflow.findFirst({ where: { userId, cleared: false, sourceRef: `billpay:${p.splitGroupId ?? p.id}` } });
+  if (!item) return;
+  const left = r2(Number(item.amount) - p.amount);
+  if (!p.splitGroupId || left <= 0.005) await db.pendingOutflow.delete({ where: { id: item.id } });
+  else await db.pendingOutflow.update({ where: { id: item.id }, data: { amount: left } });
+}
+
+/**
  * A logged loan payment changed: its pending item follows — moved to another account, its amount
  * and date, made when "not out yet" is ticked now, removed when it is unticked (pendingFrom null).
  * An item the bank already cleared is left as it is. pendingFrom undefined: only amount and date follow.

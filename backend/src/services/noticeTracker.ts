@@ -104,6 +104,8 @@ export async function recordNotice(userId: string, utilityAccountId: string | nu
   });
   // What the notice demands is the account's balance on its date: fees charged since the last bill show up against it.
   if (utilityAccountId) await import('./carriedFees').then(m => m.settleCarriedFees(utilityAccountId)).catch(() => null);
+  // A shut-off notice while an arrangement stands: the provider may have cancelled it (services/planCheck.ts).
+  if (utilityAccountId && !opts.quiet) await import('./planCheck').then(m => m.settlePlanCheck(utilityAccountId)).catch(() => null);
   // Already covered by payments made since the notice: nothing to alert about.
   if (await resolveIfPaid(notice.id)) return db.serviceNotice.findUniqueOrThrow({ where: { id: notice.id } });
   // An old notice found again (services/noticesAsBills.ts) is history, not news.

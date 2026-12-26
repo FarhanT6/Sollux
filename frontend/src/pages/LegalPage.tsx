@@ -14,6 +14,8 @@ import {
 import { PageHeader, LoadFailed } from '../components/ui';
 import { fmtDate, todayISO } from '../lib/date';
 import { openFetched } from '../lib/native';
+import EvictionPanel from '../components/tenant/EvictionPanel';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const money = (n?: number | string | null) =>
   n == null || n === '' ? '—'
@@ -78,6 +80,7 @@ export default function LegalPage({ embedded, propertyId }: { embedded?: boolean
     setMatters(m);
     setSummary(s);
   }
+  useDataRefresh(() => { void load().catch(() => {}); });
 
   const [loadError, setLoadError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
@@ -484,6 +487,13 @@ function MatterDetail({ matter: m, onChanged }: { matter: LegalMatter; onChanged
 
   return (
     <div style={{ background: 'rgba(255,255,255,0.02)' }}>
+      {/* An eviction on a lease: its steps, dates and papers (the same as on the tenant and the rent row) */}
+      {m.leaseId && /evict|unlawful detainer/i.test(m.matterType) && (
+        <div className="px-4 py-3" style={sectionStyle}>
+          <p className="text-xs font-medium text-gray-300 mb-2">Eviction steps</p>
+          <EvictionPanel leaseId={m.leaseId} compact onLegal />
+        </div>
+      )}
       {/* Case facts */}
       <div className="px-4 py-3" style={sectionStyle}>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-2 text-xs">

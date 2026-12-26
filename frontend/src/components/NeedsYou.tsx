@@ -6,11 +6,13 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getNeedsYou, type NeedsYouSection } from '../api/client';
+import { useDataRefresh } from '../lib/dataChanged';
 
 export default function NeedsYou({ className = '' }: { className?: string }) {
   const [data, setData] = useState<{ total: number; sections: NeedsYouSection[] } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   useEffect(() => { getNeedsYou().then(setData).catch(() => setData(null)); }, []);
+  useDataRefresh(() => { getNeedsYou().then(setData).catch(() => {}); });
   if (!data) return null;
   if (!data.sections.length) return (
     <p className={`text-xs text-gray-500 ${className}`}>Nothing needs you right now — logins work, bills add up and every payment is matched.</p>

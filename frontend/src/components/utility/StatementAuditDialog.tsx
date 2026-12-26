@@ -4,6 +4,7 @@ import { fixAuditedStatement, getStatementAudit, startStatementAudit, type State
 import { describeApiError } from '../../lib/apiError';
 import { fmtMoney } from '../../lib/money';
 import { fmtDate } from '../../lib/date';
+import Overlay from '../ui/Overlay';
 
 const FIELD: Record<StatementAuditFinding['field'], string> = {
   charge: "Period's charge",
@@ -74,7 +75,7 @@ export default function StatementAuditDialog({ onClose, onFixed }: { onClose: ()
   const disagreeing = new Set((run?.findings ?? []).filter(f => f.field !== 'unreadable').map(f => f.statementId)).size;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-xl" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="p-5 pb-3 flex items-start justify-between gap-3">
           <div>
@@ -146,6 +147,6 @@ export default function StatementAuditDialog({ onClose, onFixed }: { onClose: ()
           ))}
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }

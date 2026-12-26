@@ -10,6 +10,7 @@ import type { Property, UtilityAccount, Lease, Loan } from '../../types';
 import { describeApiError } from '../../lib/apiError';
 import { todayISO } from '../../lib/date';
 import { usePhone, Sheet } from '../../ios';
+import Overlay from '../ui/Overlay';
 
 export const CATEGORY_LABEL: Record<TodoCategory, string> = {
   BILL: 'Bill', REPAIR: 'Repair', TENANT: 'Tenant', TAX: 'Tax', INSURANCE: 'Insurance', LOAN: 'Loan', LEGAL: 'Legal', PAPERWORK: 'Paperwork', OTHER: 'Other',
@@ -185,7 +186,7 @@ export default function TodoForm({ todo, propertyId: fixedProperty, accountId, o
     </Sheet>
   );
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
       <div className="card p-5 w-full max-w-lg space-y-4 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
         <p className="text-sm font-semibold text-white">{heading}</p>
         {body}
@@ -194,6 +195,6 @@ export default function TodoForm({ todo, propertyId: fixedProperty, accountId, o
           <button onClick={() => void save()} disabled={saving || !title.trim()} className="btn btn-primary text-xs disabled:opacity-50">{saving ? 'Saving…' : todo ? 'Save' : 'Add to-do'}</button>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }

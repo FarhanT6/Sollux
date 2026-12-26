@@ -92,6 +92,11 @@ export function autopayStarts(statements: AutopayBill[], since: string, today: s
   onFile.sort((a, b) => (a.due < b.due ? 1 : -1));
   const dues = onFile.map(b => b.due);
   const coming = expectedDues(dues, today);
+  // A bill to come is named by when it will be billed: its due date less the account's usual days from bill to due.
+  const gaps = statements.slice(0, 12).filter(s => s.dueDate && s.statementDate)
+    .map(s => Math.round((Date.parse(String(s.dueDate).slice(0, 10)) - Date.parse(String(s.statementDate).slice(0, 10))) / 86_400_000))
+    .filter(g => g >= 0 && g <= 60).sort((a, b) => a - b);
+  const gap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0;
   const cycle = billCycle(dues);
   const span = Math.round('months' in cycle ? cycle.months * 30.44 : cycle.days);
 
@@ -103,7 +108,7 @@ export function autopayStarts(statements: AutopayBill[], since: string, today: s
     const after = i > 0 ? coming[i - 1] : dues[0];
     rows.push({
       value: plusDays(after, 1), after, due, expected: true,
-      label: `The ${billMonthLabel({ dueDate: due, statementDate: due })} bill onward (due around ${fmtDate(due, 'MMM d')}, not in Sollux yet)`,
+      label: `The ${billMonthLabel({ statementDate: plusDays(due, -gap) })} bill onward (due around ${fmtDate(due, 'MMM d')}, not in Sollux yet)`,
     });
   }
   onFile.forEach(({ due, s }, i) => {

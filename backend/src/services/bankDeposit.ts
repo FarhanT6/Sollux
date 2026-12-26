@@ -2,7 +2,7 @@
  * A bank deposit of several checks, read from the bank's "Deposit details"
  * page (screenshots or a PDF, with the checks opened so their images show).
  *
- * The bank connection only sees the deposit's total ("DEPOSIT $5,631.97"),
+ * The bank connection only sees the deposit's total ("DEPOSIT $4,218.40"),
  * which matches no one's rent, so it was left out; the checks in it were never
  * recorded. Here each check is read — amount, the name printed on it, number,
  * memo — matched to a tenant by that name (or their payer names), and split:
@@ -14,15 +14,22 @@
  * kept: they carry account numbers.
  */
 import Anthropic from '@anthropic-ai/sdk';
+import { Prisma } from '@prisma/client';
 import { db } from '../config/db';
 import { askClaude, jsonIn, needsJson } from '../ai/models';
 import { fileBlockForClaude } from './pdfImportService';
 import { matchPayer } from './transactionMatchService';
+import { learnSender, forgetSender } from './payerNames';
 import { rentMonthFor } from './p2pPaymentEmails';
 import { planPayment, memoSaysUtilities } from './incomingRent';
 import { recordRentPayment, balanceHeldBy } from './rentPaymentService';
 import { reimbursableItems, payInvoice, recordReimbursementPayment, deleteReimbursementPayment } from './reimbursement';
 import { checkPendingWithBank } from './pendingMoney';
+
+/** The people a check is from: "Alex Rivera / Sam Rivera", "Alex & Sam Rivera". */
+export function peopleOnCheck(payer: string | null | undefined): string[] {
+  return String(payer ?? '').split(/\s*\/\s*|\s*&\s*|\s+and\s+/i).map(s => s.trim()).filter(s => s.length > 1).slice(0, 4);
+}
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const DAY = 86_400_000;
@@ -105,7 +112,8 @@ export function splitCheck(amount: number, rentDue: number, utilitiesOwed: numbe
 }
 
 export interface DraftCheck extends ReadCheck {
-  leaseId: string | null; tenant: string | null; place: string | null; matchedBy: 'name' | 'amount' | null;
+  /** name: the name on the check is the tenant's; close: the nearest name (a tie broken, or spelled almost the same) — check it. */
+  leaseId: string | null; tenant: string | null; place: string | null; matchedBy: 'name' | 'close' | 'amount' | null;
   month: string | null; rentDue: number; utilitiesOwed: number; rent: number; utilities: number;
   /** A rent payment already on record that looks like this check (left out unless the owner ticks it). */
   alreadyLogged: string | null;
@@ -118,9 +126,9 @@ export interface DepositDraft extends DepositRead {
   checks: DraftCheck[];
 }
 
-const recordKey = (userId: string, bankAccountId: string, postDate: string, total: number) => `deposit-read:${userId}:${bankAccountId}:${postDate}:${Math.round(total * 100)}`;
+export const recordKey = (userId: string, bankAccountId: string, postDate: string, total: number) => `deposit-read:${userId}:${bankAccountId}:${postDate}:${Math.round(total * 100)}`;
 
-async function owedOn(leaseId: string, userId: string, period: Date) {
+export async function owedOn(leaseId: string, userId: string, period: Date) {
   const plan = await planPayment(leaseId, userId, 0, period);
   let invoices: { id: string; outstanding: number; periodStart: string }[] = [];
   try { invoices = (await reimbursableItems(leaseId, userId)).invoices.filter(i => i.outstanding > 0.005).sort((a, b) => a.periodStart.localeCompare(b.periodStart)); } catch { /* no utility billing */ }
@@ -136,7 +144,7 @@ export async function draftDeposit(userId: string, read: DepositRead): Promise<D
   const postDate = read.postDate ?? new Date().toISOString().slice(0, 10);
   const leases = await db.lease.findMany({
     where: { status: 'ACTIVE', unit: { property: { userId } } },
-    select: { id: true, rentAmount: true, unit: { select: { unitLabel: true, property: { select: { address: true, nickname: true } } } }, leaseTenants: { select: { tenant: { select: { fullName: true } } } } },
+    select: { id: true, rentAmount: true, unit: { select: { unitLabel: true, propertyId: true, property: { select: { address: true, nickname: true } } } }, leaseTenants: { select: { tenant: { select: { fullName: true } } } } },
   });
   const label = (id: string) => {
     const l = leases.find(x => x.id === id);
@@ -151,13 +159,20 @@ export async function draftDeposit(userId: string, read: DepositRead): Promise<D
     return owedMemo.get(k)!;
   };
   const checks: DraftCheck[] = [];
-  for (const c of read.checks) {
+  // The names first: the checks Sollux is sure of say which property this deposit is from, and that breaks a tie for a
+  // name that fits a tenant there and one elsewhere (or a name spelled almost the same).
+  const named = new Map<number, Awaited<ReturnType<typeof matchPayer>>>();
+  for (const [i, c] of read.checks.entries()) if (c.payer) named.set(i, await matchPayer(c.payer, c.memo, userId).catch(() => null));
+  const prefer = [...new Set([...named.values()].filter(m => m && !m.weak).map(m => leases.find(l => l.id === m!.leaseId)?.unit.propertyId).filter((x): x is string => !!x))];
+  for (const [i, c] of read.checks.entries()) {
+    const m = named.get(i);
+    if (c.payer && (!m || m.weak) && prefer.length) named.set(i, (await matchPayer(c.payer, c.memo, userId, { prefer }).catch(() => null)) ?? m ?? null);
+  }
+  for (const [i, c] of read.checks.entries()) {
     const when = new Date(`${c.checkDate ?? postDate}T00:00:00.000Z`);
     let leaseId: string | null = null, matchedBy: DraftCheck['matchedBy'] = null;
-    if (c.payer) {
-      const m = await matchPayer(c.payer, c.memo, userId).catch(() => null);
-      if (m) { leaseId = m.leaseId; matchedBy = 'name'; }
-    }
+    const m = named.get(i);
+    if (m) { leaseId = m.leaseId; matchedBy = m.weak ? 'close' : 'name'; }
     if (!leaseId) {
       // No name on the check to go by: the one lease whose rent plus open utilities (or rent alone) is this amount.
       const hits: string[] = [];
@@ -203,6 +218,8 @@ export async function draftDeposit(userId: string, read: DepositRead): Promise<D
 
 export interface RecordInput {
   bankAccountId: string; postDate: string; total: number;
+  /** How the checks were known, for each payment's note: read from the deposit details, or worked out from the total. */
+  how?: 'read' | 'total';
   checks: { leaseId: string; amount: number; month: string; rent: number; utilities: number; payer?: string | null; checkNumber?: string | null; memo?: string | null }[];
 }
 
@@ -225,10 +242,15 @@ export async function recordDeposit(userId: string, input: RecordInput): Promise
   if (await db.appSetting.findUnique({ where: { key } })) throw Object.assign(new Error('This deposit is already recorded — undo it first to record it again.'), { status: 409 });
 
   const paid = new Date(`${input.postDate}T00:00:00.000Z`);
-  const made = { rent: [] as string[], reimb: [] as string[] };
+  const made = { rent: [] as string[], reimb: [] as string[], learned: [] as { leaseId: string; name: string }[] };
   let rentTotal = 0, utilTotal = 0;
   for (const c of input.checks) {
-    const notes = `Check${c.checkNumber ? ` #${c.checkNumber}` : ''}${c.payer ? ` from ${c.payer}` : ''} — in the ${input.postDate} deposit${c.memo ? ` · "${c.memo}"` : ''}`.slice(0, 500);
+    // The names on the check become this tenant's payer names, so their next check matches by itself — one the owner
+    // picked by hand ("Marco T Vela / Lucia R Vela" for the tenant entered as "Marco") is learned once.
+    for (const name of peopleOnCheck(c.payer)) {
+      if (await learnSender(c.leaseId, name, 'check').catch(() => false)) made.learned.push({ leaseId: c.leaseId, name });
+    }
+    const notes = `Check${c.checkNumber ? ` #${c.checkNumber}` : ''}${c.payer ? ` from ${c.payer}` : ''} — in the ${input.postDate} deposit${c.memo ? ` · "${c.memo}"` : ''}${input.how === 'total' ? ' · worked out from the deposit\'s total' : ''}`.slice(0, 500);
     if (c.rent > 0.005) {
       const p = await recordRentPayment({ leaseId: c.leaseId, periodDate: new Date(`${c.month}-01T00:00:00.000Z`), amount: c.rent, paidDate: paid, method: 'CHECK' as any, bankAccountId: input.bankAccountId, notes });
       await db.rentPayment.update({ where: { id: p.id }, data: { depositedAt: paid } });
@@ -258,7 +280,8 @@ export async function recordDeposit(userId: string, input: RecordInput): Promise
   });
   const marked: string[] = [];
   for (const l of lines) if (amounts.some(a => Math.abs(Number(l.amount) - a) < 0.005)) {
-    await db.incomingTransaction.update({ where: { id: l.id }, data: { status: 'APPLIED', reviewNote: `Recorded check by check from the ${input.postDate} deposit` } });
+    // The key goes on the line, so its Undo on Incoming payments takes the whole deposit back.
+    await db.incomingTransaction.update({ where: { id: l.id }, data: { status: 'APPLIED', reviewNote: `Recorded check by check from the ${input.postDate} deposit`, appliedRefsJson: { depositKey: key } } });
     marked.push(l.id);
   }
   await db.appSetting.create({ data: { key, value: JSON.stringify({ at: new Date().toISOString(), ...made, marked }) } });
@@ -272,7 +295,9 @@ export async function undoDeposit(userId: string, key: string): Promise<number> 
   if (!key.startsWith(`deposit-read:${userId}:`)) throw Object.assign(new Error('Not found'), { status: 404 });
   const row = await db.appSetting.findUnique({ where: { key } });
   if (!row) throw Object.assign(new Error('Nothing to undo'), { status: 404 });
-  const made = JSON.parse(row.value) as { rent: string[]; reimb: string[]; marked?: string[] };
+  const made = JSON.parse(row.value) as { rent: string[]; reimb: string[]; marked?: string[]; learned?: { leaseId: string; name: string }[] };
+  // The names it taught Sollux go with it (the owner may have picked the wrong tenant).
+  for (const l of made.learned ?? []) await forgetSender(l.leaseId, l.name, 'check').catch(() => {});
   let n = 0;
   for (const id of made.rent) {
     const p = await db.rentPayment.findFirst({ where: { id, lease: { unit: { property: { userId } } } } });
@@ -283,7 +308,16 @@ export async function undoDeposit(userId: string, key: string): Promise<number> 
     n++;
   }
   for (const id of made.reimb) { await deleteReimbursementPayment(id, userId).catch(() => null); n++; }
-  if (made.marked?.length) await db.incomingTransaction.updateMany({ where: { id: { in: made.marked }, userId }, data: { status: 'UNMATCHED', reviewNote: null } });
+  // The bank's lines are back: a check deposit's total waits to be read again (never worked out on its own again);
+  // a check posted on its own is back to match.
+  if (made.marked?.length) {
+    const lines = await db.incomingTransaction.findMany({ where: { id: { in: made.marked }, userId }, select: { id: true, channel: true } });
+    for (const l of lines) {
+      await db.incomingTransaction.update({ where: { id: l.id }, data: l.channel === 'DEPOSIT'
+        ? { status: 'DEPOSIT', reviewNote: 'Undone — read the checks, or record the tenants by hand', appliedRefsJson: { undone: true } }
+        : { status: 'UNMATCHED', reviewNote: null, appliedRefsJson: Prisma.DbNull } });
+    }
+  }
   await db.appSetting.delete({ where: { key } });
   return n;
 }

@@ -15,11 +15,13 @@ import { DOCUMENT_CATEGORY_LABELS } from '../types';
 import { fmtDate } from '../lib/date';
 import RentPaymentTable from '../components/tenant/RentPaymentTable';
 import UtilityReimbursementPanel from '../components/tenant/UtilityReimbursementPanel';
+import EvictionPanel from '../components/tenant/EvictionPanel';
 import LeaseSummary from '../components/tenant/LeaseSummary';
 import { usePhone, Screen, Section, Row, Sheet, Field, BarButton, Icon } from '../ios';
 import { openUrl } from '../lib/native';
 import { openFetched } from '../lib/native';
 import { useDataRefresh } from '../lib/dataChanged';
+import Overlay from '../components/ui/Overlay';
 
 const money = (n?: number | string | null) =>
   n == null ? '—' : Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -242,12 +244,12 @@ export default function TenantDetailPage({ tenantId, onClose }: { tenantId?: str
   if (!onClose) return body;
   // A panel over the property page: the property stays behind it, one click away.
   return (
-    <div className="fixed inset-0 z-40 flex justify-end" style={{ background: 'rgba(0,0,0,0.45)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-40 flex justify-end" style={{ background: 'rgba(0,0,0,0.45)' }} onClick={onClose}>
       <div className="h-full w-full max-w-3xl overflow-y-auto shadow-2xl" style={{ background: '#181818', borderLeft: '1px solid rgba(255,255,255,0.08)' }}
         onClick={e => e.stopPropagation()}>
         {body}
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -365,6 +367,7 @@ function LeaseCard({ lease, maintenance, onChanged, inPanel }: {
         <LeaseSummary details={lease.termsJson} />
         <LeaseDocuments leaseId={lease.id} legacyUrl={lease.documentUrl} onLegacyRemoved={onChanged} />
         <UtilityReimbursementPanel leaseId={lease.id} />
+        <EvictionPanel leaseId={lease.id} collapsible compact />
       </div>
 
       {(lease.rentPayments?.length ?? 0) > 0 && (
@@ -485,12 +488,15 @@ function LeaseCard({ lease, maintenance, onChanged, inPanel }: {
       {/* Utility reimbursement — only for leases where the tenant repays a share */}
       <UtilityReimbursementPanel leaseId={lease.id} />
 
+      {/* An eviction: its steps, dates and papers; the lockout ends the lease */}
+      <EvictionPanel leaseId={lease.id} collapsible />
+
       {/* Payment history */}
       {lease.rentPayments && lease.rentPayments.length > 0 && (
         <details className="mt-3">
           <summary className="text-xs text-gray-500 hover:text-gray-300 cursor-pointer">Payment history ({lease.rentPayments.length})</summary>
           <div className="overflow-x-auto mt-2">
-            <RentPaymentTable payments={lease.rentPayments} onEdited={onChanged} />
+            <RentPaymentTable payments={lease.rentPayments} leaseId={lease.id} onEdited={onChanged} />
           </div>
         </details>
       )}

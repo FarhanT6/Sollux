@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import ExternalLink from '../components/ui/ExternalLink';
 import BelongsTo from '../components/household/BelongsTo';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -9,7 +10,6 @@ import { PageHeader, LoadFailed } from '../components/ui';
 import { fmtMoney } from '../lib/money';
 import { fmtDate, monthKey, todayISO, lastMonthISO } from '../lib/date';
 import { computePaidMap, computeResolvedByFutureCheckpoint, openBalanceOf, deferredOf, isUpcoming } from '../lib/paidState';
-import { openUrl } from '../lib/native';
 import { describeApiError } from '../lib/apiError';
 import PaymentsPage from './PaymentsPage';
 import FeesSummaryPage from './FeesSummaryPage';
@@ -21,6 +21,10 @@ import StatementAuditDialog from '../components/utility/StatementAuditDialog';
 import { setUtilitiesPersonal } from '../api/client';
 import { openFetched } from '../lib/native';
 import { useDataRefresh } from '../lib/dataChanged';
+import Overlay from '../components/ui/Overlay';
+import BillSelectionPanel from '../components/bills/BillSelectionPanel';
+import { owedOf } from '../components/payments/BillPicker';
+import type { PickedItem, PickState } from '../lib/billSelection';
 
 const OTHER_LOANS = 'other-loans';
 
@@ -40,7 +44,7 @@ const CATEGORY: Record<string, string> = {
 };
 
 type State = 'paid' | 'overdue' | 'due' | 'upcoming';
-interface Bill { s: BillsSheetStatement; account: BillsSheetAccount; propertyId: string; propertyName: string; amount: number; state: State }
+interface Bill { s: BillsSheetStatement; account: BillsSheetAccount; propertyId: string; propertyName: string; amount: number; state: State; /** What is still owed of it (0 once paid). */ owed: number }
 
 const STATE_STYLE: Record<State, { color: string; bg: string; label: string }> = {
   paid: { color: '#34c759', bg: 'rgba(52,199,89,0.10)', label: 'Paid' },
@@ -48,10 +52,10 @@ const STATE_STYLE: Record<State, { color: string; bg: string; label: string }> =
   due: { color: '#F5A623', bg: 'rgba(245,166,35,0.12)', label: 'To pay' },
   upcoming: { color: '#9ca3af', bg: 'rgba(255,255,255,0.04)', label: 'Scheduled' },
 };
-const LOAN_STATE: Record<LoanTrackerStatus, State | null> = { paid: 'paid', partial: 'due', upcoming: 'upcoming', due: 'due', late: 'overdue', none: null, closing: null };
+const LOAN_STATE: Record<LoanTrackerStatus, State | null> = { paid: 'paid', partial: 'due', upcoming: 'upcoming', due: 'due', late: 'overdue', none: null, closing: null, payoff: null };
 
-/** The month a bill belongs to: the month it is due, or the month it was issued when it has no due date. */
-const billMonth = (s: BillsSheetStatement) => monthKey(s.dueDate ?? s.statementDate);
+/** The month a bill belongs to: the month it was billed, two in one month told apart (backend lib/billMonths.ts). */
+const billMonth = (s: BillsSheetStatement) => s.billMonth || monthKey(s.statementDate);
 /** What the bill charged for its own period (no arrears carried in, no deferred true-up). */
 const chargeOf = (s: BillsSheetStatement) => Number(s.amountDue ?? 0) - deferredOf(s);
 
@@ -85,9 +89,21 @@ function billsOf(account: BillsSheetAccount, propertyId: string, propertyName: s
   return withDueDates(account.statements).filter(s => !s.isDownPayment).map(s => {
     const isPaid = paid.get(s.id) ?? false;
     const state: State = isPaid ? 'paid' : isUpcoming(s) ? 'upcoming' : s.dueDate && s.dueDate < today ? 'overdue' : 'due';
-    return { s, account, propertyId, propertyName, amount: chargeOf(s), state };
+    const owed = isPaid ? 0 : Math.round(owedOf(s, account.statements, account.payments) * 100) / 100;
+    return { s, account, propertyId, propertyName, amount: chargeOf(s), state, owed };
   });
 }
+
+/** A loan month's due date and the day it turns late (its grace days after). */
+function loanDue(r: { dueDay: number | null; gracePeriodDays: number | null }, month: string) {
+  const [y, m] = month.split('-').map(Number);
+  const day = Math.min(r.dueDay ?? 1, new Date(Date.UTC(y, m, 0)).getUTCDate());
+  const due = `${month}-${String(day).padStart(2, '0')}`;
+  const grace = r.gracePeriodDays ? new Date(Date.parse(`${due}T12:00:00Z`) + r.gracePeriodDays * 86_400_000).toISOString().slice(0, 10) : null;
+  return { due, grace };
+}
+const PICK_STATE: Partial<Record<State, PickState>> = { overdue: 'overdue', due: 'due', upcoming: 'upcoming' };
+const MORTGAGES_PREF = 'sollux:bills-show-mortgages';
 
 /** The sheet; with `propertyId`, just that property's accounts (its page's Bills tab). */
 export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
@@ -111,6 +127,16 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
   // Adding an account: straight to the form when the property is known, else pick it first.
   const [adding, setAdding] = useState<string | 'pick' | null>(null);
   const [loanCell, setLoanCell] = useState<{ row: LoanTrackerYear['rows'][number]; month: string } | null>(null);
+  // Mortgages and other property loans (the Loans tab's) shown here too, or not — remembered on this device.
+  const [showMortgages, setShowMortgages] = useState(() => { try { return localStorage.getItem(MORTGAGES_PREF) !== '0'; } catch { return true; } });
+  useEffect(() => { try { localStorage.setItem(MORTGAGES_PREF, showMortgages ? '1' : '0'); } catch { /* private window */ } }, [showMortgages]);
+  const mortgageShown = (r: { loanType: string; propertyId?: string | null; property?: string | null }) => showMortgages || !isPropertyLoan(r);
+  // Picking bills and loan months to pay together (BillSelectionPanel): keys b:<statement id>, l:<loan id>:<month>.
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [reviewing, setReviewing] = useState(false);
+  const [pickNote, setPickNote] = useState('');
+  const [dueBy, setDueBy] = useState(() => new Date(Date.parse(`${todayISO()}T12:00:00Z`) + 7 * 86_400_000).toISOString().slice(0, 10));
 
   const load = useCallback(async () => {
     try {
@@ -139,6 +165,48 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
     return out;
   }, [sheet]);
 
+  // Everything that can be picked to pay — open bills and loan months with something still owed — by key.
+  const pickable = useMemo(() => {
+    const out = new Map<string, PickedItem>();
+    for (const p of sheet?.properties ?? []) for (const a of p.accounts) {
+      const usual = [...(a.payments ?? [])].sort((x: any, y: any) => String(y.paymentDate).localeCompare(String(x.paymentDate)))[0]?.paymentMethod ?? null;
+      for (const b of bills.get(a.id) ?? []) {
+        const st = PICK_STATE[b.state];
+        if (!st || b.owed <= 0.005) continue;
+        out.set(`b:${b.s.id}`, {
+          kind: 'bill', key: `b:${b.s.id}`, accountId: a.id, statementId: b.s.id, propertyId: a.propertyId ?? p.id, propertyName: p.name,
+          provider: a.providerName, last4: a.last4, category: a.category, month: billMonth(b.s) ?? '', dueDate: b.s.dueDate?.slice(0, 10) ?? null,
+          owed: b.owed, state: st, autopay: !!a.autopay, website: a.website, usualMethod: usual,
+        });
+      }
+    }
+    for (const r of loans?.rows ?? []) {
+      if (r.utilityAccountId) continue;
+      for (const c of r.cells) {
+        const st: PickState | null = c.status === 'late' ? 'overdue' : c.status === 'due' || c.status === 'partial' ? 'due' : c.status === 'upcoming' ? 'upcoming' : null;
+        const owed = Math.round(Math.max(0, c.expected - c.paid) * 100) / 100;
+        if (!st || owed <= 0.005) continue;
+        const { due, grace } = loanDue(r, c.month);
+        out.set(`l:${r.loanId}:${c.month}`, {
+          kind: 'loan', key: `l:${r.loanId}:${c.month}`, loanId: r.loanId, lender: r.lender, propertyId: r.propertyId, propertyName: r.property || 'Other loans',
+          month: c.month, dueDate: due, graceEnds: grace, owed, expected: c.expected, state: st,
+          paymentMethods: r.paymentMethods, mailingAddress: r.mailingAddress, paymentUrl: r.paymentUrl, paymentInstructions: r.paymentInstructions, payFromBankAccountId: r.payFromBankAccountId ?? null,
+        });
+      }
+    }
+    return out;
+  }, [sheet, loans, bills]);
+  // What is picked and still open (a bill paid since drops out).
+  const pickedItems = [...picked].map(k => pickable.get(k)).filter((x): x is PickedItem => !!x);
+  const pickedTotal = pickedItems.reduce((t, i) => t + i.owed, 0);
+  const pickedOverdue = pickedItems.filter(i => i.state === 'overdue').reduce((t, i) => t + i.owed, 0);
+  const togglePick = (keys: string[]) => setPicked(prev => {
+    const next = new Set(prev);
+    const all = keys.every(k => next.has(k));
+    for (const k of keys) { if (all) next.delete(k); else next.add(k); }
+    return next;
+  });
+
   const q = query.trim().toLowerCase();
   const matches = (a: BillsSheetAccount, propName: string) =>
     !q || [a.providerName, a.last4, a.notes, a.serves, CATEGORY[a.category], propName].some(x => x && String(x).toLowerCase().includes(q));
@@ -146,7 +214,7 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
 
   const properties = (sheet?.properties ?? []).filter(p => pid === 'all' || p.id === pid).map(p => {
     const accounts = p.accounts.filter(a => matches(a, p.name) && (!openOnly || hasOpen(bills.get(a.id) ?? [])));
-    const loanRows = (loans?.rows ?? []).filter(r => r.propertyId === p.id && !r.utilityAccountId
+    const loanRows = (loans?.rows ?? []).filter(r => r.propertyId === p.id && !r.utilityAccountId && mortgageShown(r)
       && (!q || [r.lender, p.name, 'loan'].some(x => x.toLowerCase().includes(q)))
       && (!openOnly || r.cells.some(c => c.status === 'late' || c.status === 'due' || c.status === 'partial')));
     return { ...p, accounts, loanRows };
@@ -157,6 +225,12 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
     && (!q || [r.lender, 'loan'].some(x => x.toLowerCase().includes(q)))
     && (!openOnly || r.cells.some(c => c.status === 'late' || c.status === 'due' || c.status === 'partial')));
   if (otherLoans.length) properties.push({ id: OTHER_LOANS, name: 'Other loans', address: 'Other loans', city: '', state: '', accounts: [], loanRows: otherLoans });
+  // What the quick picks reach: the open bills and loan months on screen, in the year shown.
+  const onScreen = properties.flatMap(p => [
+    ...p.accounts.flatMap(a => (bills.get(a.id) ?? []).filter(b => billMonth(b.s)?.startsWith(String(year))).map(b => `b:${b.s.id}`)),
+    ...p.loanRows.flatMap(r => r.cells.map(c => `l:${r.loanId}:${c.month}`)),
+  ]).map(k => pickable.get(k)).filter((x): x is PickedItem => !!x);
+  const pickWhere = (keep: (i: PickedItem) => boolean) => setPicked(prev => new Set([...prev, ...onScreen.filter(keep).map(i => i.key)]));
 
   // What is open in the year shown, for the line at the top — the sum of the cells on screen.
   // Each bill counts its own charge: a bill's balance also carries the unpaid bills
@@ -171,7 +245,7 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
     }
     // Loans billed on their own (not through a utility account), for the year shown.
     for (const r of loans?.rows ?? []) {
-      if (r.utilityAccountId) continue;
+      if (r.utilityAccountId || !mortgageShown(r)) continue;
       for (const c of r.cells) {
         const left = Math.max(0, c.expected - c.paid);
         if (c.status === 'late') { overdue += left; overdueN++; }
@@ -180,7 +254,9 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
       }
     }
     return { overdue, overdueN, toPay, toPayN, paidYear };
-  }, [bills, loans, year]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bills, loans, year, showMortgages]);
+
 
   return (
     <div>
@@ -207,6 +283,13 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
           <label className="text-sm text-gray-400 flex items-center gap-1.5 cursor-pointer">
             <input type="checkbox" checked={openOnly} onChange={e => setOpenOnly(e.target.checked)} /> Unpaid only
           </label>
+          <label className="text-sm text-gray-400 flex items-center gap-1.5 cursor-pointer" title="Mortgages and other property loans (the Loans tab's). Unticked, they are left off this sheet, its totals and what you pick to pay.">
+            <input type="checkbox" checked={showMortgages} onChange={e => setShowMortgages(e.target.checked)} /> Mortgages
+          </label>
+          <button onClick={() => { setPicking(v => !v); setPickNote(''); }} className={`text-sm font-medium px-2.5 py-1 rounded-lg ${picking ? 'bg-amber-500/20 text-amber-300' : 'text-amber-400 hover:text-amber-300'}`}
+            title="Tick the bills and loan months you want to pay, then see what they add up to, where to pay each from, and log them paid together">
+            {picking ? 'Picking bills to pay' : 'Pick bills to pay…'}
+          </button>
           <div className="ml-auto flex flex-wrap gap-3 text-xs">
             <span style={{ color: STATE_STYLE.overdue.color }} title={`Late bills and loan payments due in ${year}, each at its own charge`}>Overdue in {year} {fmtMoney(totals.overdue)} · {totals.overdueN}</span>
             <span style={{ color: STATE_STYLE.due.color }}>To pay {fmtMoney(totals.toPay)} · {totals.toPayN}</span>
@@ -217,6 +300,19 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
           </div>
         </div>
 
+        {picking && (
+          <div className="rounded-lg px-3 py-2 mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs" style={{ background: 'rgba(245,166,35,0.08)', border: '1px solid rgba(245,166,35,0.25)' }}>
+            <span className="text-amber-200">Tap the bills and loan months to pay (a paid one can’t be picked).</span>
+            <button onClick={() => pickWhere(i => i.state === 'overdue')} className="text-amber-400 hover:text-amber-300 font-medium">All overdue</button>
+            <span className="flex items-center gap-1.5">
+              <button onClick={() => pickWhere(i => i.state === 'overdue' || (!!i.dueDate && i.dueDate <= dueBy))} className="text-amber-400 hover:text-amber-300 font-medium">Everything due by</button>
+              <input type="date" className="input-dark text-xs py-0.5" value={dueBy} onChange={e => e.target.value && setDueBy(e.target.value)} />
+            </span>
+            <button onClick={() => pickWhere(() => true)} className="text-gray-300 hover:text-white">All open on screen</button>
+            {picked.size > 0 && <button onClick={() => setPicked(new Set())} className="text-gray-400 hover:text-white">Clear</button>}
+          </div>
+        )}
+        {pickNote && <p className="text-sm text-emerald-400 mb-3">{pickNote}</p>}
         {error && (sheet ? <p className="text-sm text-red-400 mb-3">{error}</p> : <LoadFailed what="your bills" error={null} reason={error} onRetry={() => { setError(''); void load(); }} compact />)}
         {!sheet && !error && <p className="text-sm text-gray-500">Loading…</p>}
         {sheet && !properties.length && <p className="text-sm text-gray-500">Nothing matches.</p>}
@@ -258,14 +354,20 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
                               {a.last4 && <span>••{a.last4}</span>}
                               {a.serves && <span className="truncate max-w-[80px]">{a.serves}</span>}
                               {a.autopay && <span className="text-emerald-500" title="On autopay: each bill is recorded paid on the day it is taken">Autopay</span>}
-                              {a.website && <button onClick={() => void openUrl(a.website!)} className="text-amber-400/80 hover:text-amber-300" title={a.website}>Pay ↗</button>}
+                              {a.website && <ExternalLink href={a.website} className="text-amber-400/80 hover:text-amber-300" title={a.website}>Pay ↗</ExternalLink>}
                             </div>
                             {a.notes && <div className="text-gray-500 truncate" title={a.notes}>{a.notes}</div>}
                           </td>
                           <td className="px-2 py-2 text-gray-400 tabular-nums">{dueDay}</td>
                           {months.map(m => {
                             const inMonth = list.filter(b => billMonth(b.s) === m);
-                            return <td key={m} className="px-1 py-1 text-right"><Cell bills={inMonth} onClick={() => inMonth.length && setCell({ bills: inMonth, month: m })} /></td>;
+                            const keys = inMonth.map(b => `b:${b.s.id}`).filter(k => pickable.has(k));
+                            return (
+                              <td key={m} className="px-1 py-1 text-right">
+                                <Cell bills={inMonth} pick={picking ? { can: keys.length > 0, on: keys.length > 0 && keys.every(k => picked.has(k)) } : undefined}
+                                  onClick={() => { if (picking) { if (keys.length) togglePick(keys); } else if (inMonth.length) setCell({ bills: inMonth, month: m }); }} />
+                              </td>
+                            );
                           })}
                         </tr>
                       );
@@ -276,7 +378,7 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
                           <Link to={`/loans/${r.loanId}`} className="text-gray-100 hover:text-amber-400 font-medium">{r.lender}</Link>
                           <div className="text-gray-500 flex gap-1.5 items-center">
                             <span>Loan</span>
-                            {r.paymentUrl && <button onClick={() => void openUrl(r.paymentUrl!)} className="text-amber-400/80 hover:text-amber-300">Pay ↗</button>}
+                            {r.paymentUrl && <ExternalLink href={r.paymentUrl} className="text-amber-400/80 hover:text-amber-300">Pay ↗</ExternalLink>}
                           </div>
                           {r.paymentInstructions && <div className="text-gray-500 truncate" title={r.paymentInstructions}>{r.paymentInstructions}</div>}
                         </td>
@@ -286,18 +388,25 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
                           const state = c ? LOAN_STATE[c.status] : null;
                           return (
                             <td key={m} className="px-1 py-1 text-right">
-                              {c?.status === 'closing' ? (
+                              {c?.status === 'payoff' ? (
+                                <span className="block w-full rounded px-1.5 py-1 text-right text-sky-300 bg-sky-900/30"
+                                  title="Paid off this month (a refinance or paid in full): the payoff settled what the month owed.">Paid off</span>
+                              ) : c?.status === 'closing' ? (
                                 <button onClick={() => setLoanCell({ row: r, month: m })} className="w-full rounded px-1.5 py-1 text-right text-gray-400"
                                   style={{ background: 'rgba(255,255,255,0.04)' }}
                                   title="The month the loan funded: its first month is paid at closing (prepaid interest and escrow), so nothing is owed. The first monthly payment is the next month.">
                                   {c.paid > 0 ? fmtShort(c.paid) : 'At closing'}
                                 </button>
-                              ) : c && state ? (
-                                <button onClick={() => setLoanCell({ row: r, month: m })} className="w-full rounded px-1.5 py-1 tabular-nums text-right"
-                                  style={{ color: STATE_STYLE[state].color, background: STATE_STYLE[state].bg }}>
-                                  {fmtShort(c.paid > 0 ? c.paid : c.expected)}
-                                </button>
-                              ) : <span className="text-gray-700">·</span>}
+                              ) : c && state ? (() => {
+                                const key = `l:${r.loanId}:${m}`;
+                                const can = pickable.has(key), on = picked.has(key);
+                                return (
+                                  <button onClick={() => { if (picking) { if (can) togglePick([key]); } else setLoanCell({ row: r, month: m }); }} className="w-full rounded px-1.5 py-1 tabular-nums text-right"
+                                    style={{ color: STATE_STYLE[state].color, background: STATE_STYLE[state].bg, ...pickStyle(picking, can, on) }}>
+                                    {picking && on ? '✓ ' : ''}{fmtShort(c.paid > 0 ? c.paid : c.expected)}
+                                  </button>
+                                );
+                              })() : <span className="text-gray-700">·</span>}
                             </td>
                           );
                         })}
@@ -311,6 +420,20 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
         </div>
       </div>
 
+      {picking && (
+        <div className="sticky bottom-0 z-20 mt-4 -mx-1 rounded-xl px-4 py-3 flex flex-wrap items-center gap-3" style={{ background: '#262626', border: '1px solid rgba(245,166,35,0.35)', boxShadow: '0 -6px 20px rgba(0,0,0,0.35)' }}>
+          <span className="text-sm text-white font-semibold">{pickedItems.length ? `${pickedItems.length} picked · ${fmtMoney(pickedTotal)}` : 'Nothing picked yet'}</span>
+          {pickedOverdue > 0.005 && <span className="text-xs" style={{ color: STATE_STYLE.overdue.color }}>{fmtMoney(pickedOverdue)} overdue</span>}
+          <span className="flex-1" />
+          <button onClick={() => { setPicking(false); setPicked(new Set()); }} className="btn text-xs">Done</button>
+          <button onClick={() => setReviewing(true)} disabled={!pickedItems.length} className="btn btn-primary text-xs disabled:opacity-40">Review and pay…</button>
+        </div>
+      )}
+      {reviewing && pickedItems.length > 0 && (
+        <BillSelectionPanel items={pickedItems} onClose={() => setReviewing(false)}
+          onRemove={keys => setPicked(prev => { const n = new Set(prev); keys.forEach(k => n.delete(k)); return n; })}
+          onLogged={note => { setReviewing(false); setPicked(new Set()); setPicking(false); setPickNote(note); void load(); }} />
+      )}
       {auditing && <StatementAuditDialog onClose={() => setAuditing(false)} onFixed={() => void load()} />}
       {catchingUp && <CatchUp bills={[...bills.values()].flat().filter(b => b.state === 'overdue' || b.state === 'due')} onClose={() => setCatchingUp(false)} onDone={() => { setCatchingUp(false); void load(); }} />}
       {cell && <BillPanel bills={cell.bills} month={cell.month} onClose={() => setCell(null)} onChanged={() => { setCell(null); void load(); }} />}
@@ -401,7 +524,7 @@ function CatchUp({ bills, onClose, onDone }: { bills: Bill[]; onClose: () => voi
   const toggle = (set: Set<string>, id: string) => { const n = new Set(set); n.has(id) ? n.delete(id) : n.add(id); return n; };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)' }} onClick={onClose}>
       <div className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-xl p-5" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-start justify-between mb-1">
           <p className="font-semibold text-white">Catch up</p>
@@ -480,13 +603,20 @@ function CatchUp({ bills, onClose, onDone }: { bills: Bill[]; onClose: () => voi
           </>
         )}
       </div>
-    </div>
+    </Overlay>
   );
 }
 
 const fmtShort = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: n < 1000 ? 2 : 0, maximumFractionDigits: n < 1000 ? 2 : 0 })}`;
 
-function Cell({ bills, onClick }: { bills: Bill[]; onClick: () => void }) {
+/** A cell while picking: one that can be picked is ringed when it is, one that cannot (paid) is dimmed. */
+function pickStyle(picking: boolean, can: boolean, on: boolean): React.CSSProperties {
+  if (!picking) return {};
+  if (!can) return { opacity: 0.35, cursor: 'default' };
+  return on ? { boxShadow: 'inset 0 0 0 2px #F5A623', fontWeight: 600 } : { boxShadow: 'inset 0 0 0 1px rgba(245,166,35,0.35)' };
+}
+
+function Cell({ bills, onClick, pick }: { bills: Bill[]; onClick: () => void; pick?: { can: boolean; on: boolean } }) {
   if (!bills.length) return <span className="text-gray-700 px-1.5">·</span>;
   // The worst state shows when a month holds more than one bill.
   const order: State[] = ['overdue', 'due', 'upcoming', 'paid'];
@@ -494,9 +624,9 @@ function Cell({ bills, onClick }: { bills: Bill[]; onClick: () => void }) {
   const amount = bills.reduce((t, b) => t + b.amount, 0);
   return (
     <button onClick={onClick} className="w-full rounded px-1.5 py-1 tabular-nums text-right"
-      style={{ color: STATE_STYLE[state].color, background: STATE_STYLE[state].bg }}
+      style={{ color: STATE_STYLE[state].color, background: STATE_STYLE[state].bg, ...pickStyle(!!pick, !!pick?.can, !!pick?.on) }}
       title={`${STATE_STYLE[state].label}${bills.length > 1 ? ` · ${bills.length} bills` : ''}`}>
-      {fmtShort(amount)}{bills.length > 1 ? '*' : ''}
+      {pick?.on ? '✓ ' : ''}{fmtShort(amount)}{bills.length > 1 ? '*' : ''}
     </button>
   );
 }
@@ -530,7 +660,7 @@ function Panel({ title, subtitle, onClose, children }: { title: string; subtitle
   return (
     // Held to the window with its body scrolling: with no height limit a long list (every property under
     // "Add an account") ran off the screen, and a fixed overlay gives nothing to scroll to reach it.
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)', paddingTop: 'calc(16px + var(--safe-top))', paddingBottom: 'calc(16px + var(--safe-bottom))' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.55)', paddingTop: 'calc(16px + var(--safe-top))', paddingBottom: 'calc(16px + var(--safe-bottom))' }} onClick={onClose}>
       <div className="w-full max-w-md max-h-full flex flex-col rounded-xl" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-3 p-5 pb-3 flex-shrink-0">
           <div>
@@ -541,7 +671,7 @@ function Panel({ title, subtitle, onClose, children }: { title: string; subtitle
         </div>
         <div className="px-5 pb-5 overflow-y-auto min-h-0 flex-1" style={{ WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain' }}>{children}</div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
@@ -618,7 +748,7 @@ function BillPanel({ bills, month, onClose, onChanged }: { bills: Bill[]; month:
         {err && <p className="text-xs text-red-400">{err}</p>}
         <div className="flex gap-3 text-xs pt-1">
           <Link to={`/properties/${bills[0].propertyId}/utilities/${a.id}`} className="text-amber-400 hover:text-amber-300">Open account →</Link>
-          {a.website && <button onClick={() => void openUrl(a.website!)} className="text-gray-400 hover:text-white">Pay online ↗</button>}
+          {a.website && <ExternalLink href={a.website} className="text-gray-400 hover:text-white">Pay online ↗</ExternalLink>}
         </div>
       </div>
     </Panel>
@@ -659,7 +789,7 @@ function LoanPanel({ row, month, onClose, onChanged }: { row: LoanTrackerYear['r
       {err && <p className="text-xs text-red-400 mt-2">{err}</p>}
       <div className="flex gap-3 text-xs pt-3">
         <Link to={`/loans/${row.loanId}`} className="text-amber-400 hover:text-amber-300">Open loan →</Link>
-        {row.paymentUrl && <button onClick={() => void openUrl(row.paymentUrl!)} className="text-gray-400 hover:text-white">Pay online ↗</button>}
+        {row.paymentUrl && <ExternalLink href={row.paymentUrl} className="text-gray-400 hover:text-white">Pay online ↗</ExternalLink>}
       </div>
     </Panel>
   );

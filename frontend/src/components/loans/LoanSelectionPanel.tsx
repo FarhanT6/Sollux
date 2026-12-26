@@ -7,6 +7,8 @@ import { fmtDate, todayISO } from '../../lib/date';
 import { describeApiError } from '../../lib/apiError';
 import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, methodsShort } from '../../lib/loanPayment';
 import { selectionFacts, USUAL_LATE_FEE } from '../../lib/loanSelection';
+import Overlay from '../ui/Overlay';
+import { useDataRefresh } from '../../lib/dataChanged';
 
 const CHECK_METHODS = ['CHECK', 'CHECK_DROPPED'];
 const tile = { background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)' };
@@ -40,6 +42,7 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
   // Cash and the payment apps: a lender paid in cash or by app is paid from there, not from a bank account.
   const [wallets, setWallets] = useState<WalletT[]>([]);
   useEffect(() => { getWallets().then(w => setWallets(w.wallets)).catch(() => setWallets([])); }, []);
+  useDataRefresh(() => { getLoans().then(setLoans).catch(() => {}); getWallets().then(w => setWallets(w.wallets)).catch(() => {}); });
   const payerWallets = wallets.filter(w => w.kind !== 'CHECK');
   const checksOnHand = wallets.find(w => w.kind === 'CHECK');
   const walletOf = (choice: string | undefined) => (choice?.startsWith('wallet:') ? wallets.find(w => w.id === choice.slice(7)) ?? null : null);
@@ -129,7 +132,7 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
   const deposits = (plan?.deposits ?? []).filter(d => d.makeUp !== false);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)', paddingTop: 'calc(16px + var(--safe-top))', paddingBottom: 'calc(16px + var(--safe-bottom))' }} onClick={onClose}>
+    <Overlay className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)', paddingTop: 'calc(16px + var(--safe-top))', paddingBottom: 'calc(16px + var(--safe-bottom))' }} onClick={onClose}>
       <div className="w-full max-w-4xl max-h-full flex flex-col rounded-xl" style={{ background: '#1e1e1e', border: '1px solid rgba(255,255,255,0.08)' }} onClick={e => e.stopPropagation()}>
         <div className="p-5 pb-3 flex items-start justify-between gap-3 flex-shrink-0">
           <div>
@@ -282,12 +285,12 @@ export default function LoanSelectionPanel({ rows, month, onClose, onLogged }: {
           </div>
         </div>
       </div>
-    </div>
+    </Overlay>
   );
 }
 
 /** "Pay from": each bank account with what it can spend, then cash and the apps with their balances. */
-function PayFromOptions({ plan, wallets }: { plan: PayPlan; wallets: WalletT[] }) {
+export function PayFromOptions({ plan, wallets }: { plan: PayPlan; wallets: WalletT[] }) {
   return (
     <>
       <optgroup label="Bank accounts">
@@ -306,7 +309,7 @@ function PayFromOptions({ plan, wallets }: { plan: PayPlan; wallets: WalletT[] }
  * Every account and wallet, to allocate by: what it holds, what is pending out of it, what it can spend, what these
  * payments take from it (and what deposits or transfers bring in), and what is left.
  */
-function YourMoney({ plan, wallets, checks, fromWallet, deposits, toPay }: {
+export function YourMoney({ plan, wallets, checks, fromWallet, deposits, toPay }: {
   plan: PayPlan; wallets: WalletT[]; checks: WalletT | null; fromWallet: (w: WalletT) => number;
   deposits: NonNullable<PayPlan['deposits']>; toPay: number;
 }) {
@@ -361,7 +364,7 @@ function YourMoney({ plan, wallets, checks, fromWallet, deposits, toPay }: {
   );
 }
 
-function Stat({ label, value, note, tone }: { label: string; value: string; note?: string; tone?: 'amber' | 'red' }) {
+export function Stat({ label, value, note, tone }: { label: string; value: string; note?: string; tone?: 'amber' | 'red' }) {
   return (
     <div className="rounded-lg px-3 py-2" style={tile}>
       <p className="text-[11px] text-gray-500">{label}</p>

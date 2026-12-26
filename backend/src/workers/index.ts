@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { startHeartbeat } from './heartbeat';
+import { startKeepAwake } from '../services/apiAwake';
 import { runAutopay } from '../services/rentCollection';
 import '../config/playwrightPath';
 import { handOffActiveJobs, sameLogin, stopTakingJobs, runningCount } from './scrapeWorker';
@@ -43,6 +44,8 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 }
 // Inside the API process (RUN_WORKERS_IN_API) the heartbeat says so.
 startHeartbeat(process.env.RUN_WORKERS_IN_API === 'true' ? 'sollux-api' : 'sollux-workers');
+// The API's /health every 10 minutes, so Render's free instance never sleeps (services/apiAwake.ts).
+startKeepAwake();
 // Payments taken off a loan in full though part of them paid a bill's late
 // fee: corrected once the fees are on the bills (planApplication.ts).
 void import('../services/planApplication').then(m => m.reapplyLoanPaymentsLessFees())
@@ -282,6 +285,18 @@ setTimeout(() => void (async () => {
   await db.appSetting.upsert({ where: { key: KEY }, create: { key: KEY, value }, update: { value } });
   console.log(`[Notices] v2: ${r.converted} more notice(s) filed as bills put back, ${reopened} reopened, ${feesSet} bill(s) given fees from a notice`);
 })().catch(err => console.warn('[Notices] v2 failed:', err instanceof Error ? err.message : err)), 8 * 60_000);
+
+// Once: accounts Add made LOAN accounts for a premium finance agreement are the insurance they pay for
+// (services/premiumFinanceAccounts.ts) — their bills count as insurance, not debt service.
+setTimeout(() => void (async () => {
+  const { db } = await import('../config/db');
+  const KEY = 'premium-finance-insurance:v1';
+  if (await db.appSetting.findUnique({ where: { key: KEY } }).catch(() => null)) return;
+  const r = await (await import('../services/premiumFinanceAccounts')).premiumFinanceAsInsurance();
+  const value = JSON.stringify({ ...r, at: new Date().toISOString() });
+  await db.appSetting.upsert({ where: { key: KEY }, create: { key: KEY, value }, update: { value } });
+  console.log(`[PremiumFinance] ${r.moved} account(s) moved from loans to insurance, ${r.policies} policy record(s) made`);
+})().catch(err => console.warn('[PremiumFinance] v1 failed:', err instanceof Error ? err.message : err)), 9 * 60_000);
 
 // Every night (2–6 am Pacific, once a day by the last run kept in app_settings, so a deploy
 // neither repeats it nor skips it): each active account's recent bills checked against their PDFs

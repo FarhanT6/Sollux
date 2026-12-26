@@ -4,6 +4,7 @@ import { LoadFailed } from '../components/ui';
 import { getProperties, getLeases, getLoans } from '../api/client';
 import type { Property, Lease, Loan } from '../types';
 import { PROPERTY_TYPE_LABELS } from '../types';
+import { useDataRefresh } from '../lib/dataChanged';
 
 const money = (n: number) =>
   n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -21,8 +22,8 @@ export default function PortfolioPage() {
   const [sortBy, setSortBy]           = useState<'name' | 'rent' | 'arrears' | 'equity'>('name');
 
   const [loadError, setLoadError] = useState<unknown>(null);
-  const load = () => {
-    setLoadError(null); setLoading(true);
+  const load = (quiet = false) => {
+    setLoadError(null); if (!quiet) setLoading(true);
     Promise.all([
       getProperties(),
       getLeases({ status: 'ACTIVE' }),
@@ -34,6 +35,7 @@ export default function PortfolioPage() {
     }).catch(setLoadError).finally(() => setLoading(false));
   };
   useEffect(load, []);
+  useDataRefresh(() => load(true));
 
   const stats = useMemo(() => {
     const map: Record<string, { rent: number; arrears: number; occupied: number; debt: number; debtService: number; net: number }> = {};

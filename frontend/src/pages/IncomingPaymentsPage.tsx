@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import DepositRead from '../components/income/DepositRead';
+import CheckDeposits from '../components/income/CheckDeposits';
+import BouncedChecks from '../components/income/BouncedChecks';
 import { format } from 'date-fns';
 import {
   getIncomingTransactions, syncIncomingTransactions, incomingEmailSyncState, matchIncomingTransaction,
@@ -197,6 +199,9 @@ export default function IncomingPaymentsPage({ embedded }: { embedded?: boolean 
         </div>
       </div>
       {readingDeposit && <DepositRead onClose={() => setReadingDeposit(false)} />}
+      {/* Check deposits the bank showed as one total: worked out into tenants, or read. */}
+      <BouncedChecks />
+      <CheckDeposits />
 
       {syncMsg && <p className="text-xs text-gray-500 mb-3">{syncMsg}</p>}
       <p className="text-xs text-gray-600 mb-3">Choosing the tenant saves the sender's name on their lease; from then on their payments are logged as rent automatically when the amount is no more than they owe and the memo doesn't say it's for something else. Anything else waits here.</p>

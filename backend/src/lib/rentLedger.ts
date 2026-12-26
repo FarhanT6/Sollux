@@ -24,7 +24,7 @@ import { CREDIT_REASON, type CreditReason } from './rentCredits';
 
 export type RentLedgerKind =
   | 'RENT' | 'LATE_FEE' | 'CHARGE' | 'PAYMENT' | 'CREDIT' | 'ADJUSTMENT'
-  | 'NOTICE' | 'PENDING' | 'DEPOSIT' | 'RENT_CHANGE' | 'LEASE';
+  | 'NOTICE' | 'PENDING' | 'DEPOSIT' | 'RENT_CHANGE' | 'LEASE' | 'RETURNED';
 
 export interface RentLedgerRow {
   id: string;
@@ -68,6 +68,8 @@ export interface LedgerChangeIn extends LedgerChange { id: string }
 export interface LedgerAdjustmentIn extends LedgerAdjustment { setTo: number; note?: string | null }
 export interface LedgerNoticeIn { id: string; noticeDate: Date; totalDue: number }
 export interface LedgerDepositIn { id: string; amount: number; paidDate: Date; method?: string | null; notes?: string | null }
+/** A payment that bounced (services/bouncedRent.ts): shown as paid, then taken back the day it came back. */
+export interface LedgerBouncedIn { id: string; amount: number; paidDate: Date; returnedOn: Date; method?: string | null; reason?: string | null; notes?: string | null; periodDate: Date }
 export interface LedgerLeaseIn extends LedgerLease { endDate?: Date | null; status?: string | null }
 
 const METHOD_LABEL: Record<string, string> = {
@@ -126,6 +128,7 @@ export function buildRentLedger(input: {
   adjustments?: LedgerAdjustmentIn[];
   notices?: LedgerNoticeIn[];
   deposits?: LedgerDepositIn[];
+  bounced?: LedgerBouncedIn[];
   today: string;
   from?: string | null;
   to?: string | null;
@@ -168,6 +171,25 @@ export function buildRentLedger(input: {
       charge: null, payment: r2(p.amount), balance: null,
       note: [paidToward(p), p.notes?.trim()].filter(Boolean).join(' · ') || null,
       group: 1, at: p.createdAt?.getTime() ?? 0, adj: false, order: 0,
+    });
+  }
+  // A payment that bounced: the payment, and the day it came back putting it back on the balance (they net to nothing,
+  // as the balance Sollux keeps has neither). The returned-payment fee is a charge of its own.
+  const REASON: Record<string, string> = { NSF: 'not enough money in the account', STOP_PAYMENT: 'payment stopped', ACCOUNT_CLOSED: 'account closed', OTHER: 'returned unpaid' };
+  for (const b of input.bounced ?? []) {
+    const how = methodLabel(b.method);
+    const thing = b.method === 'CHECK' || b.method === 'BANK_DEPOSIT' ? 'Check' : b.method === 'MONEY_ORDER' ? 'Money order' : 'Payment';
+    if (day(b.paidDate) <= today) moving.push({
+      id: `bounced-paid:${b.id}`, date: day(b.paidDate), kind: 'PAYMENT', description: `Payment${how ? ` — ${how}` : ''} (bounced)`,
+      charge: null, payment: r2(b.amount), balance: null,
+      note: [`for ${monthName(ym(b.periodDate))}`, `came back ${shortDate(day(b.returnedOn))}`, b.notes?.trim()].filter(Boolean).join(' · '),
+      group: 1, at: 0, adj: false, order: 0,
+    });
+    if (day(b.returnedOn) <= today) moving.push({
+      id: `bounced:${b.id}`, date: day(b.returnedOn), kind: 'RETURNED', description: `${thing} returned unpaid`,
+      charge: r2(b.amount), payment: null, balance: null,
+      note: [`${usd(b.amount)} paid ${shortDate(day(b.paidDate))}`, b.reason ? REASON[b.reason] ?? null : null].filter(Boolean).join(' · '),
+      group: 1, at: Number.MAX_SAFE_INTEGER, adj: false, order: 1,
     });
   }
   for (const a of adjustments) {
