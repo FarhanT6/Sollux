@@ -61,12 +61,12 @@ export async function buildLedger(userId: string, from: string, to: string, prop
         utilityAccount: { propertyId: { in: ids }, escrowLoanId: null, isPersonal: false }, isDownPayment: false,
         statementDate: { gte: new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() - 2, 1)), lt: new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 2, 1)) },
       },
-      select: { id: true, utilityAccountId: true, statementDate: true, dueDate: true, amountDue: true, trueUpDeferred: true, paymentPlanAmount: true },
+      select: { id: true, utilityAccountId: true, statementDate: true, dueDate: true, amountDue: true, trueUpDeferred: true, paymentPlanAmount: true, isScheduled: true, paidOverride: true, rawDataJson: true },
     }),
     db.payment.findMany({
       // A credit from the provider (a waived charge) settles a bill but is not money paid out.
       where: { utilityAccount: { propertyId: { in: ids }, escrowLoanId: null, isPersonal: false }, paymentDate: { gte: start, lt: end }, status: { notIn: ['FAILED', 'PENDING'] }, OR: [{ paymentMethod: null }, { paymentMethod: { not: 'Credit / adjustment' } }] },
-      select: { utilityAccountId: true, amount: true, feeAmount: true, paymentDate: true },
+      select: { utilityAccountId: true, amount: true, feeAmount: true, paymentDate: true, statement: { select: { isScheduled: true, rawDataJson: true } } },
     }),
     db.expense.findMany({
       where: { userId, propertyId: { in: ids }, isPersonal: false, date: { gte: start, lt: end } },
@@ -91,6 +91,7 @@ export async function buildLedger(userId: string, from: string, to: string, prop
     }),
   ]);
 
+  const termShare = (s: { isScheduled: boolean; rawDataJson: unknown }) => s.isScheduled && Number((s.rawDataJson as { termPremium?: { of?: number } } | null)?.termPremium?.of) > 0;
   const lines: LedgerLine[] = [];
   const blank = () => Object.fromEntries(months.map(m => [m, { charged: 0, paid: 0 }])) as Record<string, MonthFigure>;
   const add = (line: LedgerLine, month: string, k: keyof MonthFigure, v: number) => {
@@ -114,10 +115,15 @@ export async function buildLedger(userId: string, from: string, to: string, prop
   }
   for (const s of statements) {
     const line = byAccount.get(s.utilityAccountId); if (!line) continue;
-    add(line, monthOf.get(s.id)?.month || ym(s.statementDate), 'charged', operatingCharge(s));
+    const month = monthOf.get(s.id)?.month || ym(s.statementDate);
+    add(line, month, 'charged', operatingCharge(s));
+    // Insurance paid for a term at once (services/termPremium.ts) counts as paid in the months it covers, each its share —
+    // a year paid in May left the next January to April with no insurance at all.
+    if (termShare(s) && s.paidOverride !== 'UNPAID') add(line, month, 'paid', operatingCharge(s));
   }
   for (const p of payments) {
     const line = byAccount.get(p.utilityAccountId); if (!line) continue;
+    if (p.statement && termShare(p.statement)) { if (n(p.feeAmount)) add(line, ym(p.paymentDate), 'paid', n(p.feeAmount)); continue; }
     add(line, ym(p.paymentDate), 'paid', n(p.amount) + n(p.feeAmount));
   }
   for (const l of byAccount.values()) if (Object.values(l.months).some(f => f.charged || f.paid)) lines.push(l);

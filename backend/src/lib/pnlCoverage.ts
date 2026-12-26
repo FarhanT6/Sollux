@@ -82,7 +82,7 @@ export function taxCoverage(years: TaxYearIn[], months: string[], o: { fiscal: b
     mine.forEach(m => covered.add(m));
     const m = zero();
     for (const mo of mine) m[mo] = r2(y.annual / 12);
-    lines.push({ key: `cover:tax:${y.id}`, label: `Tax year ${y.taxYear}`, sub: `${mine.length} of 12 months · ${money(y.annual)} for the year`, link: o.link ?? null, months: m, ...(y.escrowed ? { escrowed: true } : {}) });
+    lines.push({ key: `cover:tax:${y.id}`, label: `Tax year ${y.taxYear}`, sub: `${mine.length < 12 ? `${periodWords(mine)} only, ${mine.length} of its 12 months` : periodWords(mine)} · ${money(y.annual)} for the tax year`, link: o.link ?? null, months: m, ...(y.escrowed ? { escrowed: true } : {}) });
   }
   // The months no year on file covers, by the year that would.
   const missing = new Map<number, string[]>();

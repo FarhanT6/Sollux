@@ -2204,7 +2204,9 @@ export default function UtilityDetailPage() {
                         )}
                         {isLatest && <p className="text-xs text-gray-500 mt-0.5">Latest</p>}
                         {s.isScheduled && ((s as any).rawDataJson?.termPremium ? (
-                          <p className="text-xs text-sky-400 mt-0.5" title="The policy's premium for its whole term, from the policy document; the carrier's bill replaces it when imported.">Term premium</p>
+                          (s as any).rawDataJson.termPremium.of ? (
+                            <p className="text-xs text-sky-400 mt-0.5" title={`Its share of the ${fmtMoney(Number((s as any).rawDataJson.termPremium.total ?? 0))} premium, paid for the whole term at once and counted in the months it covers.`}>Premium, month {(s as any).rawDataJson.termPremium.share} of {(s as any).rawDataJson.termPremium.of}</p>
+                          ) : <p className="text-xs text-sky-400 mt-0.5" title="The policy's premium for its whole term, from the policy document; the carrier's bill replaces it when imported. Once paid it is spread over the months it covers.">Term premium</p>
                         ) : (
                           <p className="text-xs text-sky-400 mt-0.5" title="From the policy's payment schedule; the carrier's bill replaces it when imported.">
                             {isUpcoming(s) && s.id === filteredStatements.filter(isUpcoming).slice(-1)[0]?.id ? 'Next installment' : 'Scheduled'}

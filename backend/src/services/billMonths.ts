@@ -5,6 +5,7 @@
  */
 import { db } from '../config/db';
 import { assignBillMonths } from '../lib/billMonths';
+import { isTermShare } from './termPremium';
 
 export interface BillMonthOf { month: string; nth: number | null; movedFrom: string | null }
 
@@ -14,10 +15,15 @@ export async function billMonthsFor(accountIds: string[]): Promise<{ of: Map<str
   if (!accountIds.length) return { of, doubled };
   const rows = await db.statement.findMany({
     where: { utilityAccountId: { in: [...new Set(accountIds)] } },
-    select: { id: true, utilityAccountId: true, statementDate: true, billingPeriodEnd: true, dueDate: true, isDownPayment: true },
+    select: { id: true, utilityAccountId: true, statementDate: true, billingPeriodEnd: true, dueDate: true, isDownPayment: true, isScheduled: true },
   });
+  // A term premium's monthly share (services/termPremium.ts) is its own month's, beside any bill of that month.
+  const scheduled = rows.filter(r => r.isScheduled).map(r => r.id);
+  const shares = new Set(scheduled.length
+    ? (await db.statement.findMany({ where: { id: { in: scheduled } }, select: { id: true, rawDataJson: true } })).filter(r => isTermShare(r.rawDataJson)).map(r => r.id) : []);
   const byAccount = new Map<string, typeof rows>();
-  for (const r of rows) byAccount.set(r.utilityAccountId, [...(byAccount.get(r.utilityAccountId) ?? []), r]);
+  for (const r of rows) if (shares.has(r.id)) of.set(r.id, { month: (r.dueDate ?? r.statementDate).toISOString().slice(0, 7), nth: null, movedFrom: null });
+  for (const r of rows) if (!shares.has(r.id)) byAccount.set(r.utilityAccountId, [...(byAccount.get(r.utilityAccountId) ?? []), r]);
   for (const [accountId, list] of byAccount) {
     const r = assignBillMonths(list);
     for (const s of list) of.set(s.id, { month: r.month.get(s.id) ?? '', nth: r.nth.get(s.id) ?? null, movedFrom: r.moved.get(s.id)?.from ?? null });

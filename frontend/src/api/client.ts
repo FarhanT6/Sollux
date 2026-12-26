@@ -646,7 +646,7 @@ export interface PnlPicks {
   off: string[]; charges: Record<string, string[]>; reimbursements: 'income' | 'offset' | 'exclude' | 'neither'; noFees: boolean; debtService: boolean; capital: boolean;
   count: Record<string, PnlCountHow>; countMonth: string | null; set: Record<string, { amount: number; per: PnlPer }>; added: PnlAddedLine[]; spread: boolean;
   adjust: { vacancyPct: number | null; managementPct: number | null; reservesPerUnit: number | null };
-  style: 'plain' | 'branded' | 'summary'; detail: 'lines' | 'summary'; columns: 'total' | 'monthly' | 'months';
+  style: 'plain' | 'branded' | 'summary'; detail: 'lines' | 'summary'; columns: 'total' | 'monthly' | 'months' | 'both';
 }
 export interface PnlChargeView { key: string; label: string; months: Record<string, number>; total: number; bills: number; fee?: boolean; off: boolean }
 export interface PnlLineView {

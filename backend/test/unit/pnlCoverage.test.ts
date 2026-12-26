@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { taxCoverage, insuranceCoverage, taxYearMonths, periodWords } from '../../src/lib/pnlCoverage';
-import { applyPicks, DEFAULT_PICKS, cleanPicks, methodNotes, type PnlRaw } from '../../src/lib/pnlStatement';
+import { applyPicks, DEFAULT_PICKS, cleanPicks, type PnlRaw } from '../../src/lib/pnlStatement';
 
 const YEAR = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`);
 const sum = (m: Record<string, number>) => Math.round(Object.values(m).reduce((t, v) => t + v, 0) * 100) / 100;
@@ -74,8 +74,6 @@ test('the statement counts them by coverage on its own on the billed basis, and 
   assert.equal(sec.total, 594.12, '2025-26 estimated for Jan–Jun, 2026-27 for Jul–Dec');
   assert.ok(sec.lines.every(l => l.countedBy === 'covered'));
   assert.equal(s.gaps.length, 1);
-  assert.ok(methodNotes(s).some(n => /by the months each tax year covers/.test(n)));
-  assert.ok(methodNotes(s).some(n => /estimated from the nearest one/.test(n)));
 
   // The estimate used as the figure: no longer a gap.
   const used = applyPicks(raw, { ...DEFAULT_PICKS, set: { 'cover:tax-missing:2025-2026': { amount: 294.12, per: 'total' } } });

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { spreadPaidTerms } from '../services/termPremium';
 import { liftMarksSettledBy } from '../services/paidMarks';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
@@ -253,6 +254,8 @@ router.post('/', async (req, res, next) => {
     await resolveAccountNotices(fields.utilityAccountId).catch(() => {});
     await settleCarriedFees(fields.utilityAccountId).catch(() => null);
     await dropStatementTwins(payment.utilityAccountId).catch(() => {});
+    // A term's insurance premium it paid becomes a bill a month of the term.
+    if (fields.statementId) await spreadPaidTerms({ utilityAccountId: fields.utilityAccountId }).catch(() => 0);
     res.status(201).json({ ...payment, planApplied: planApplied > 0 ? planApplied : null, loanApplied: loanApplied > 0 ? loanApplied : null });
   } catch (err) {
     next(err);

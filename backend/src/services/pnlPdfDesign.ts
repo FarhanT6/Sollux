@@ -1,11 +1,12 @@
 /**
  * The P&L statement's Sollux PDF, drawn to the owner's own templates: the Sollux mark and a tag top right, the
  * statement's title, the property, income and operating expenses in boxed tables, net operating income, what is
- * below it, and a dark band with the result — on a cream page, footed with the period and basis.
+ * below it, and a dark band with the result — on a cream page, footed with the period and the page.
  *
  * Three layouts, each from the same statement (services/pnlStatement.ts builds the rows: the owner's picks, counting,
  * hand-set and added lines, adjustments, every line or totals by kind — nothing here decides a figure):
- * - classic: the property statement — the total, or a month, a year and each line's share of income;
+ * - classic: the property statement — the period and a month of it beside, and each line's share of income when asked;
+ *   on one page, its rows closer together, whenever they fit;
  * - months: a column per month and the total (portrait to four months, landscape beyond, a T-12);
  * - summary: the owner summary — net operating income large with each month's (or quarter's), income, operating
  *   expenses and the margin, income and expenses side by side with the share of income, then what is below it.
@@ -16,7 +17,7 @@ import { printable, wrap } from './rentLedger';
 export interface DesignRow { kind: 'heading' | 'section' | 'single' | 'line' | 'subtotal' | 'total' | 'grand'; label: string; months?: Record<string, number>; amount?: number }
 export interface DesignInput {
   layout: 'classic' | 'summary' | 'months';
-  /** classic: one figure, or a month, a year and the share of income. */
+  /** classic: the period and a month of it, or those with the share of income. */
   columns: 'total' | 'monthly';
   title: string;
   property: { name: string; address: string; units?: number | null };
@@ -28,7 +29,6 @@ export interface DesignInput {
   noiMonths: Record<string, number>;
   /** What the rows below net operating income are (debt service, capital), when there are any. */
   belowLabel: string | null;
-  notes: string[];
   prepared: string;
 }
 
@@ -71,6 +71,15 @@ export function periodLabel(from: string, to: string): string {
   return `${MONTHS_SHORT[fm]} ${fy} – ${MONTHS_SHORT[tm]} ${ty}`;
 }
 
+/** The figure columns' headings: the period ("2026", "12 months"), a month of it (÷ 12 for a year), the share of income. */
+export function figureHeads(d: { months: string[]; from: string; to: string }, columns: 'total' | 'monthly'): string[] {
+  const n = d.months.length;
+  if (n <= 1) return columns === 'monthly' ? ['Amount', 'Per month', '% of income'] : ['Amount'];
+  const period = periodLabel(d.from, d.to);
+  const head = /^(\d{4}|Q\d \d{4})$/.test(period) ? period : `${n} months`;
+  return [head, 'Per month', ...(columns === 'monthly' ? ['% of income'] : [])];
+}
+
 /** The pages, the cursor and the drawing helpers. */
 class Sheet {
   pages: PDFPage[] = [];
@@ -78,7 +87,7 @@ class Sheet {
   y = 0;
   readonly M = 43.5;
   readonly top: number;
-  readonly bottom = 66;
+  readonly bottom = 54;
   constructor(readonly doc: PDFDocument, readonly W: number, readonly H: number, readonly reg: PDFFont, readonly bold: PDFFont, readonly serif: PDFFont, private runningHead: string) {
     this.top = H - 36.75;
   }
@@ -157,16 +166,15 @@ function brandHead(sh: Sheet, tag: string) {
   sh.y -= 21 + 22.5;
 }
 
-/** The footer on every page: when it was prepared, the period and basis, and the page. */
-function footers(sh: Sheet, d: DesignInput) {
+/** The footer on every page: when it was prepared, the period, and the page of them all. */
+function footers(sh: Sheet, d: DesignInput, before: number, all: number) {
   const period = periodLabel(d.from, d.to);
-  const basis = d.basis === 'paid' ? 'Cash basis' : 'Billed basis';
   sh.pages.forEach((pg, i) => {
     sh.page = pg;
     const y = 28.5 + 11.25;
     sh.line(sh.M, y, sh.right, y, FOOT_RULE, 0.75);
     sh.caps(`Prepared with Sollux · ${d.prepared}`, sh.M, 28.5, MUTED, 6.75);
-    sh.caps(`${period}   /   ${basis}   /   USD${sh.pages.length > 1 ? `   /   Page ${i + 1} of ${sh.pages.length}` : ''}`, sh.right, 28.5, MUTED, 6.75, true);
+    sh.caps(`${period}${all > 1 ? `   /   Page ${before + i + 1} of ${all}` : ''}`, sh.right, 28.5, MUTED, 6.75, true);
   });
 }
 
@@ -202,21 +210,26 @@ function partsOf(rows: DesignRow[]) {
 // ── Boxed tables (classic and summary) ────────────────────────────────────────────────────────────
 
 interface Cols { heads: string[]; widths: number[]; values: (r: DesignRow) => string[] }
+/** How close the rows of a boxed table are: the row's height, its text, and the space around the text. */
+interface Density { base: number; size: number; around: number }
+const density = (base: number, size: number): Density => ({ base, size, around: base - size - 3.5 });
+const ROOMY = density(27, 10.5);
+const DENSITIES: Density[] = [ROOMY, density(23.5, 10.25), density(20.5, 9.75), density(18.5, 9.5), density(17, 9)];
 
-function boxRowHeight(sh: Sheet, r: DesignRow, labelW: number, base: number, size: number) {
-  const font = r.kind === 'line' || r.kind === 'single' ? sh.reg : sh.bold;
+function boxRowHeight(sh: Sheet, r: DesignRow, labelW: number, { base, size, around }: Density) {
+  const font = r.kind === 'line' ? sh.reg : sh.bold;
   const indent = r.kind === 'line' ? 9 : 0;
   const n = wrap(font, r.label, size, labelW - indent).length;
-  return Math.max(r.kind === 'total' ? base + 3 : r.kind === 'section' ? base - 4 : base, n * (size + 3.5) + 13);
+  return Math.max(r.kind === 'total' ? base + 3 : r.kind === 'section' ? base - 4 : base, n * (size + 3.5) + around - (r.kind === 'section' ? 4 : 0));
 }
 
 /** A boxed table with its header row; it breaks over pages, the header again at the top of each. */
-function box(sh: Sheet, x: number, w: number, head: string, rows: DesignRow[], cols: Cols, o: { base?: number; size?: number } = {}) {
-  const base = o.base ?? 27, size = o.size ?? 10.5, pad = 14.25;
+function box(sh: Sheet, x: number, w: number, head: string, rows: DesignRow[], cols: Cols, dn: Density = ROOMY) {
+  const { base, size } = dn, pad = 14.25;
   const valuesW = cols.widths.reduce((t, c) => t + c, 0);
   const labelW = w - 2 * pad - valuesW - 6;
   const headH = 25.5;
-  const heights = rows.map(r => boxRowHeight(sh, r, labelW, base, size));
+  const heights = rows.map(r => boxRowHeight(sh, r, labelW, dn));
   let segTop = 0;
   const drawHead = () => {
     segTop = sh.y;
@@ -232,7 +245,8 @@ function box(sh: Sheet, x: number, w: number, head: string, rows: DesignRow[], c
   sh.need(headH + (heights[0] ?? base));
   drawHead();
   let firstInSeg = true;
-  const keep = (i: number) => heights[i] + (rows[i].kind === 'section' && i + 1 < rows.length ? heights[i + 1] : 0);
+  // A heading stays with its first line, and a total with the line above it: never alone at the top of a page.
+  const keep = (i: number): number => heights[i] + (i + 1 < rows.length && (rows[i].kind === 'section' || rows[i + 1].kind === 'subtotal' || rows[i + 1].kind === 'total') ? keep(i + 1) : 0);
   rows.forEach((r, i) => {
     const h = heights[i];
     if (sh.y - keep(i) < sh.bottom) { closeSeg(); sh.newPage(); drawHead(); firstInSeg = true; }
@@ -241,7 +255,8 @@ function box(sh: Sheet, x: number, w: number, head: string, rows: DesignRow[], c
     sh.rect(x, sh.y, w, h, { r: 6, fill, corners: lastInSeg ? 'bottom' : 'none' });
     if (!firstInSeg) sh.line(x, sh.y, x + w, sh.y, RULE);
     firstInSeg = false;
-    const font = r.kind === 'line' || r.kind === 'single' ? sh.reg : sh.bold;
+    // A part of one line ("Insurance") is named as the parts are, its figure as a line's.
+    const font = r.kind === 'line' ? sh.reg : sh.bold, figure = r.kind === 'single' ? sh.reg : font;
     const color = r.kind === 'subtotal' ? MUTED : INK;
     const indent = r.kind === 'line' ? 9 : 0;
     const lines = wrap(font, r.label, size, labelW - indent);
@@ -250,7 +265,7 @@ function box(sh: Sheet, x: number, w: number, head: string, rows: DesignRow[], c
     if (r.kind !== 'section') {
       const vals = cols.values(r);
       let xr = x + w - pad;
-      for (let k = vals.length - 1; k >= 0; k--) { sh.rtext(vals[k], xr, first, size, font, color); xr -= cols.widths[k]; }
+      for (let k = vals.length - 1; k >= 0; k--) { sh.rtext(vals[k], xr, first, size, figure, color); xr -= cols.widths[k]; }
     }
     sh.y -= h;
   });
@@ -258,12 +273,12 @@ function box(sh: Sheet, x: number, w: number, head: string, rows: DesignRow[], c
 }
 
 /** A row on the page, outside a box (net operating income with what is below it). */
-function looseRow(sh: Sheet, r: DesignRow, cols: Cols, o: { fill?: RGB; bold?: boolean } = {}) {
-  const pad = 14.25, size = 10.5;
+function looseRow(sh: Sheet, r: DesignRow, cols: Cols, o: { fill?: RGB; bold?: boolean } = {}, dn: Density = ROOMY) {
+  const pad = 14.25, { size, base } = dn;
   const valuesW = cols.widths.reduce((t, c) => t + c, 0);
   const labelW = sh.width - 2 * pad - valuesW - 6;
-  const h = boxRowHeight(sh, r, labelW, o.fill ? 30 : 27, size);
-  sh.need(h + (r.kind === 'section' ? 27 : 0));
+  const h = boxRowHeight(sh, r, labelW, o.fill ? { ...dn, base: base + 3 } : dn);
+  sh.need(h + (r.kind === 'section' ? base : 0));
   if (o.fill) sh.rect(sh.M, sh.y, sh.width, h, { fill: o.fill });
   const font = o.bold || r.kind === 'section' || r.kind === 'subtotal' ? sh.bold : sh.reg;
   const indent = r.kind === 'line' ? 9 : 0;
@@ -290,32 +305,18 @@ function resultBand(sh: Sheet, r: DesignRow, cols: Cols) {
   sh.text(label, sh.M + pad, b, sh.fit(label, sh.width - 2 * pad - valuesW - 8, 13.5, sh.bold), sh.bold, WHITE);
   const vals = cols.values(r);
   let xr = sh.right - pad;
-  for (let k = vals.length - 1; k >= 0; k--) { sh.rtext(vals[k], xr, b, vals.length > 1 ? 11 : 13.5, sh.bold, k === vals.length - 1 ? PEACH : WHITE); xr -= cols.widths[k]; }
+  for (let k = vals.length - 1; k >= 0; k--) { sh.rtext(vals[k], xr, b, k === 0 ? 13.5 : 10.5, k === 0 ? sh.bold : sh.reg, k === 0 ? PEACH : WHITE); xr -= cols.widths[k]; }
   sh.y -= h;
 }
 
-/** How it was counted, under the statement (or in a column's free space: x and width). */
-function notesBlock(sh: Sheet, notes: string[], x = sh.M, width = sh.width) {
-  if (!notes.length) return;
-  sh.y -= 16;
-  sh.need(14 + notes.length * 11);
-  sh.caps('Notes', x, sh.y - 7.5);
-  sh.y -= 15;
-  for (const note of notes) for (const ln of wrap(sh.reg, note, 8.25, width)) { sh.need(11); sh.text(ln, x, sh.y - 8, 8.25, sh.reg, MUTED); sh.y -= 11; }
-}
-const notesHeight = (sh: Sheet, notes: string[], width: number) =>
-  notes.length ? 31 + notes.reduce((t, n) => t + wrap(sh.reg, n, 8.25, width).length * 11, 0) : 0;
-
-/** The figure columns of the boxed layouts: one amount, or a month, the period and the share of income. */
+/** The figure columns of the boxed layouts: the period, a month of it, and the share of income when asked. */
 function boxCols(d: DesignInput, columns: DesignInput['columns']): Cols {
   const n = Math.max(1, d.months.length);
-  if (columns === 'monthly') {
-    return {
-      heads: ['A month', n === 12 ? 'A year' : `${n} months`, '% of income'], widths: [82, 88, 64],
-      values: r => (r.amount == null ? ['', '', ''] : [money(r.amount / n), money(r.amount), pct(r.amount, d.income)]),
-    };
-  }
-  return { heads: ['Amount'], widths: [110], values: r => (r.amount == null ? [''] : [money(r.amount)]) };
+  const heads = figureHeads(d, columns);
+  return {
+    heads, widths: heads.length === 1 ? [110] : heads.length === 2 ? [104, 92] : [94, 84, 72],
+    values: r => (r.amount == null ? heads.map(() => '') : [money(r.amount), money(r.amount / n), pct(r.amount, d.income)].slice(0, heads.length)),
+  };
 }
 
 // ── Layouts ──────────────────────────────────────────────────────────────────────────────────────
@@ -345,23 +346,30 @@ function classic(sh: Sheet, d: DesignInput) {
   if (addr) sh.text(addr, sh.M + 17.25, sh.y - 52.5, 10.5, sh.reg, MUTED);
   sh.y -= bh + 12;
   boxes(sh, d, p, cols);
-  notesBlock(sh, d.notes);
 }
 
 /** Income and operating expenses boxed, net operating income, what is below it and the result. */
 function boxes(sh: Sheet, d: DesignInput, p: ReturnType<typeof partsOf>, cols: Cols) {
-  box(sh, sh.M, sh.width, 'Income', [...p.income, ...(p.incomeTotal ? [p.incomeTotal] : [])], cols);
+  const income = [...p.income, ...(p.incomeTotal ? [p.incomeTotal] : [])], expenses = [...p.expenses, ...(p.expenseTotal ? [p.expenseTotal] : [])];
+  // The roomiest rows that keep the statement on this page; when none do, the roomy ones over two.
+  const labelW = sh.width - 28.5 - cols.widths.reduce((t, c) => t + c, 0) - 6;
+  const tall = (dn: Density) => {
+    const rows = (list: DesignRow[]) => list.reduce((t, r) => t + boxRowHeight(sh, r, labelW, dn), 0);
+    return 25.5 + rows(income) + 12 + 25.5 + rows(expenses) + 12 + (p.net && p.below.length ? rows(p.below) + (p.noi ? dn.base + 3 : 0) : 0) + 47.5;
+  };
+  const dn = DENSITIES.find(x => sh.y - tall(x) >= sh.bottom) ?? ROOMY;
+  box(sh, sh.M, sh.width, 'Income', income, cols, dn);
   sh.y -= 12;
-  box(sh, sh.M, sh.width, 'Operating expenses', [...p.expenses, ...(p.expenseTotal ? [p.expenseTotal] : [])], cols);
+  box(sh, sh.M, sh.width, 'Operating expenses', expenses, cols, dn);
   sh.y -= 12;
-  below(sh, d, p, cols);
+  below(sh, p, cols, dn);
 }
 
-function below(sh: Sheet, d: DesignInput, p: ReturnType<typeof partsOf>, cols: Cols) {
+function below(sh: Sheet, p: ReturnType<typeof partsOf>, cols: Cols, dn: Density) {
   if (p.net && p.below.length) {
-    sh.need(blockHeight(p.below, 1) + 30);
-    if (p.noi) looseRow(sh, p.noi, cols, { fill: TOTAL, bold: true });
-    for (const r of p.below) looseRow(sh, r, cols);
+    if (dn === ROOMY) sh.need(blockHeight(p.below, 1) + 30);
+    if (p.noi) looseRow(sh, p.noi, cols, { fill: TOTAL, bold: true }, dn);
+    for (const r of p.below) looseRow(sh, r, cols, {}, dn);
     resultBand(sh, p.net, cols);
   } else if (p.noi) resultBand(sh, p.noi, cols);
 }
@@ -416,31 +424,23 @@ function summary(sh: Sheet, d: DesignInput) {
   const incomeRows = [...p.income, ...(p.incomeTotal ? [p.incomeTotal] : [])];
   const expenseRows = [...p.expenses, ...(p.expenseTotal ? [p.expenseTotal] : [])];
   const gap = 16.5, leftW = (sh.width - gap) / 2.15, rightW = sh.width - gap - leftW;
-  let notesDone = false;
-  const splitCols: Cols = { heads: ['Amount'], widths: [Math.round(rightW * 0.34)], values: cols.values };
-  const leftCols: Cols = { heads: ['Amount'], widths: [Math.round(leftW * 0.36)], values: cols.values };
-  const boxH = (rows: DesignRow[], w: number, c: Cols) => 25.5 + rows.reduce((t, r) => t + boxRowHeight(sh, r, w - 28.5 - c.widths[0] - 6, 28.5, 10.5), 0);
+  const splitCols: Cols = { heads: ['Amount'], widths: [Math.round(rightW * 0.34)], values: r => cols.values(r).slice(0, 1) };
+  const leftCols: Cols = { heads: ['Amount'], widths: [Math.round(leftW * 0.36)], values: r => cols.values(r).slice(0, 1) };
+  const dn = density(28.5, 10.5);
+  const boxH = (rows: DesignRow[], w: number, c: Cols) => 25.5 + rows.reduce((t, r) => t + boxRowHeight(sh, r, w - 28.5 - c.widths[0] - 6, dn), 0);
   const shareH = 104;
   const leftH = boxH(incomeRows, leftW, leftCols) + 12 + shareH;
   const rightH = boxH(expenseRows, rightW, splitCols);
   // Side by side only when both columns fit on this page (what is below them may go on to the next).
   if (sh.y - Math.max(leftH, rightH) >= sh.bottom) {
     const top = sh.y;
-    box(sh, sh.M, leftW, 'Income', incomeRows, leftCols, { base: 28.5 });
+    box(sh, sh.M, leftW, 'Income', incomeRows, leftCols, dn);
     sh.y -= 12;
     share(sh, sh.M, leftW, expenses, noi, d.income);
     const leftEnd = sh.y;
     sh.y = top;
-    box(sh, sh.M + leftW + gap, rightW, 'Operating expenses', expenseRows, splitCols, { base: 28.5 });
-    // The notes go in the free space under the shorter column when they fit there.
-    const rightEnd = sh.y;
-    const [nx, nw, end, other] = rightEnd > leftEnd ? [sh.M + leftW + gap, rightW, rightEnd, leftEnd] : [sh.M, leftW, leftEnd, rightEnd];
-    if (d.notes.length && end - notesHeight(sh, d.notes, nw) + 2 >= other) {
-      sh.y = end;
-      notesBlock(sh, d.notes, nx, nw);
-      notesDone = true;
-    }
-    sh.y = Math.min(leftEnd, rightEnd) - 10;
+    box(sh, sh.M + leftW + gap, rightW, 'Operating expenses', expenseRows, splitCols, dn);
+    sh.y = Math.min(leftEnd, sh.y) - 10;
   } else {
     // Too long to sit side by side: the share of income first, then the two tables across the page.
     share(sh, sh.M, sh.width, expenses, noi, d.income);
@@ -456,7 +456,6 @@ function summary(sh: Sheet, d: DesignInput) {
     for (const r of p.below) looseRow(sh, r, cols);
     resultBand(sh, p.net, cols);
   }
-  if (!notesDone) notesBlock(sh, d.notes);
 }
 
 /** The share of income: a bar of operating expenses against what is left, and the two figures. */
@@ -510,11 +509,21 @@ function byMonth(sh: Sheet, d: DesignInput) {
   const oneYear = new Set(d.months.map(m => m.slice(0, 4))).size === 1;
   const heads = [...d.months.map(m => (portrait ? (oneYear ? MONTHS_LONG[mi(m)] : `${MONTHS_SHORT[mi(m)]} ${m.slice(0, 4)}`) : `${MONTHS_SHORT[mi(m)]} ${m.slice(2, 4)}`)),
     n === 3 && quarter ? 'Quarter' : n === 12 ? (d.title.includes('T-12') ? 'T-12' : 'Year') : 'Total'];
-  const colW = portrait ? sh.width * 0.15 : (sh.width - 138) / (n + 1);
+  const colW = portrait ? sh.width * 0.15 : (sh.width - (d.income < 1_000_000 ? 164 : 138)) / (n + 1);
   const labelW = sh.width - colW * (n + 1);
-  const size = portrait ? 10.5 : 7.5, rowH = portrait ? 27.75 : 18.5, pad = portrait ? 6.75 : 4.5;
+  const size = portrait ? 10.5 : 7.5, pad = portrait ? 6.75 : 4.5;
   const cents = portrait;
-  const values = (r: DesignRow) => [...d.months.map(m => (r.months ? money(r.months[m] ?? 0, cents) : '')), r.amount != null ? money(r.amount, cents) : ''];
+  const values = (r: DesignRow) => [...d.months.map(m => (r.months ? (Math.abs(r.months[m] ?? 0) > 0.004 ? money(r.months[m], cents) : '—') : '')), r.amount != null ? money(r.amount, cents) : ''];
+
+  const fontOf = (r: DesignRow) => (r.kind === 'line' ? sh.reg : sh.bold);
+  const indentOf = (r: DesignRow) => (r.kind === 'line' ? (portrait ? 7.5 : 6) : 0);
+  const wrapped = (r: DesignRow) => wrap(fontOf(r), r.label, size, labelW - pad - indentOf(r) - 4);
+  const tallRow = (r: DesignRow, row: number, dark = false) => Math.max(dark ? (portrait ? 36.75 : 24) : row, (wrapped(r).length - 1) * (size + 3) + row);
+  // The roomiest rows that keep the table on this page; when none do, the roomy ones over two.
+  const plainRows = [...p.income, ...(p.incomeTotal ? [p.incomeTotal] : []), ...p.expenses, ...(p.expenseTotal ? [p.expenseTotal] : []), ...(p.net && p.below.length ? [...p.below, p.net] : [])];
+  const headings = (p.net && p.below.length ? 3 : 2) * (portrait ? 32 : 22);
+  const rowSteps = portrait ? [27.75, 24, 21, 18.5] : [18.5, 16.5, 14.75, 13.25, 12.25];
+  const rowH = rowSteps.find(h => sh.y - 25.5 - headings - plainRows.reduce((t, r) => t + tallRow(r, h), 0) - (p.noi ? tallRow(p.noi, h, true) : 0) >= sh.bottom) ?? rowSteps[0];
 
   const colHead = () => {
     const b = sh.y - 14;
@@ -527,10 +536,8 @@ function byMonth(sh: Sheet, d: DesignInput) {
   const ensure = (h: number) => { if (sh.need(h)) colHead(); };
 
   const row = (r: DesignRow, o: { fill?: RGB; dark?: boolean; rule?: boolean } = {}) => {
-    const font = r.kind === 'line' || r.kind === 'single' ? sh.reg : sh.bold;
-    const indent = r.kind === 'line' ? (portrait ? 7.5 : 6) : 0;
-    const lines = wrap(font, r.label, size, labelW - pad - indent - 4);
-    const h = Math.max(o.dark ? (portrait ? 36.75 : 24) : rowH, lines.length * (size + 3) + (portrait ? 14 : 8));
+    const font = fontOf(r), indent = indentOf(r), lines = wrapped(r);
+    const h = tallRow(r, rowH, o.dark);
     ensure(h + (r.kind === 'section' ? rowH : 0));
     if (o.fill) sh.rect(sh.M, sh.y, sh.width, h, { fill: o.fill });
     if (o.dark) sh.rect(sh.M, sh.y, sh.width, h, { fill: DARK });
@@ -539,7 +546,7 @@ function byMonth(sh: Sheet, d: DesignInput) {
     const first = sh.y - (h - lines.length * (fsize + 3) + 3) / 2 - fsize * 0.78;
     lines.forEach((ln, k) => sh.text(ln, sh.M + pad + indent, first - k * (fsize + 3), fsize, o.dark ? sh.bold : font, color));
     if (r.kind !== 'section') {
-      values(r).forEach((v, i) => sh.rtext(v, sh.M + labelW + colW * (i + 1) - pad, first, fsize, o.dark ? sh.bold : font, o.dark && i === n ? PEACH : color));
+      values(r).forEach((v, i) => sh.rtext(v, sh.M + labelW + colW * (i + 1) - pad, first, fsize, o.dark ? sh.bold : r.kind === 'single' ? sh.reg : font, o.dark && i === n ? PEACH : color));
     }
     if (o.rule !== false && !o.fill && !o.dark) sh.line(sh.M, sh.y - h, sh.right, sh.y - h, RULE);
     sh.y -= h;
@@ -563,23 +570,28 @@ function byMonth(sh: Sheet, d: DesignInput) {
     for (const r of p.below) row(r);
     row(p.net, { fill: LEDGER_TOTAL });
   }
-  notesBlock(sh, d.notes);
 }
 
-export async function designPnlPdf(d: DesignInput): Promise<Uint8Array> {
+/** The statement's parts in one file (the period's figures, a column per month…), its pages numbered through. */
+export async function designPnlPdf(parts: DesignInput[]): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const reg = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const serif = await doc.embedFont(StandardFonts.TimesRoman);
-  const landscape = d.layout === 'months' && d.months.length > 4;
-  const [W, H] = landscape ? [792, 612] : [612, 792];
-  const head = `${d.property.name}  ·  ${d.title === 'Profit and loss statement' ? 'Profit & Loss' : d.title}  ·  ${periodLabel(d.from, d.to)}`;
-  const sh = new Sheet(doc, W, H, reg, bold, serif, head);
-  sh.newPage(true);
-  if (d.layout === 'summary') summary(sh, d);
-  else if (d.layout === 'months') byMonth(sh, d);
-  else classic(sh, d);
-  footers(sh, d);
+  const sheets = parts.map(d => {
+    const landscape = d.layout === 'months' && d.months.length > 4;
+    const [W, H] = landscape ? [792, 612] : [612, 792];
+    const head = `${d.property.name}  ·  ${d.title === 'Profit and loss statement' ? 'Profit & Loss' : d.title}  ·  ${periodLabel(d.from, d.to)}`;
+    const sh = new Sheet(doc, W, H, reg, bold, serif, head);
+    sh.newPage(true);
+    if (d.layout === 'summary') summary(sh, d);
+    else if (d.layout === 'months') byMonth(sh, d);
+    else classic(sh, d);
+    return sh;
+  });
+  let before = 0;
+  sheets.forEach((sh, i) => { footers(sh, parts[i], before, doc.getPageCount()); before += sh.pages.length; });
+  const [d] = parts;
   doc.setTitle(`${d.property.name} — ${d.title} — ${periodLabel(d.from, d.to)}`);
   doc.setProducer('Sollux');
   return doc.save();

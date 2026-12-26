@@ -13,6 +13,7 @@ import BulkTaxUpload from '../components/taxes/BulkTaxUpload';
 import PaymentDetailsImport from '../components/loans/PaymentDetailsImport';
 import ManagerStatementsPage from './ManagerStatementsPage';
 import api, { actOnTodo, getHousehold, getDriveStatus, getDriveConnectUrl, getDriveAccessToken, startDriveImport, getDriveImportJob, getProperties, getGmailStatus, getGmailConnectUrl, getInboxActivity, syncInbox, markInboxReviewed, getDuplicateStatements, mergeDuplicateStatements, getGmailCoverage, type GmailCoverage, type DuplicateStatementPair, type GmailMailbox, type InboxActivity } from '../api/client';
+import AccountPicker from '../components/ui/AccountPicker';
 import { takeHandoff, type HandoffFor } from '../lib/fileHandoff';
 import type { Property, UtilityCategory } from '../types';
 import { CATEGORY_LABELS } from '../types';
@@ -1403,6 +1404,11 @@ function BillCard({
   const [selectedAcctId, setSelectedAcctId]           = useState(match.utilityAccountId || '');
   const [mode, setMode]                               = useState<CardMode>(defaultMode);
   const [applied, setApplied]                         = useState(false);
+  // A new account at the property the file names (its address, or the one in its file name), picked from the account search.
+  const [addAt, setAddAt]                             = useState<string | null>(null);
+  const addAtId = addAt ?? match.propertyId;
+  const acctHints = useMemo(() => ({ fileName: bill.filename, serviceAddress: ex.serviceAddress, providerName: ex.providerName, category: ex.utilityType, accountNumber: ex.accountNumber }),
+    [bill.filename, ex.serviceAddress, ex.providerName, ex.utilityType, ex.accountNumber]);
 
   // "Apply to all" rewrites the assignment on the bill objects in the parent,
   // but this card is keyed by filename, so React keeps the same instance and
@@ -1499,9 +1505,12 @@ function BillCard({
     setApplied(true);
   };
 
+  function nameOfProperty(id: string) { const p = properties.find(x => x.id === id); return p?.nickname || p?.address || 'the property'; }
+
   const handleSaveAddExisting = () => {
-    if (!match.propertyId) return;
-    onAddToProperty(match.propertyId, acctForm);
+    if (!addAtId) return;
+    setResolvedPropertyName(addAt ? nameOfProperty(addAt) : null);
+    onAddToProperty(addAtId, acctForm);
     setApplied(true);
   };
 
@@ -1633,7 +1642,7 @@ function BillCard({
                   {lines.length > 1 ? ` (${lines.map(l => `${l.label} ${fmt$(l.amount)}`).join(', ')})` : ''}
                   {(ins.coverageLimits?.length ?? 0) > 0 ? ` · ${ins.coverageLimits.length} limit${ins.coverageLimits.length === 1 ? '' : 's'}` : ''}
                   {sched.length ? ` · ${sched.length} scheduled payment${sched.length === 1 ? '' : 's'} (${fmt$(sched[0]!.amount)} on ${format(new Date(sched[0]!.date + 'T12:00:00'), 'MMM d')}${sched.length > 1 ? ` … ${format(new Date(sched[sched.length - 1]!.date + 'T12:00:00'), 'MMM d, yyyy')}` : ''})` : ''}
-                  {ins.autoPay ? ' · auto-pay' : ''}. Updates the policy — its term, premium part by part, limits — keeps the document with it on the property's Documents tab, and {sched.length ? 'files each installment as a bill to come' : "files the term's premium as one bill for the term"}; the carrier's real bill replaces it when imported.
+                  {ins.autoPay ? ' · auto-pay' : ''}. Updates the policy — its term, premium part by part, limits — keeps the document with it on the property's Documents tab, and {sched.length ? 'files each installment as a bill to come' : "files the premium by month over the term (one bill until it is paid, when the term is only starting)"}; the carrier's real bill replaces it when imported.
                 </p>
               );
             })()}
@@ -1870,36 +1879,17 @@ function BillCard({
           <>
             {mode === 'select' && (
               <>
-                <select
+                {/* Accounts set up on another card in this batch do not exist in the database yet, so they are absent
+                    from `properties`; offering them (extra) lets the rest of a provider's bills join an account just
+                    created for the first one. */}
+                <AccountPicker
+                  properties={properties}
                   value={selectedAcctId}
-                  onChange={e => handleAcctSelect(e.target.value)}
-                  className="w-full rounded-lg px-3 py-2 text-xs text-gray-200 focus:outline-none focus:ring-1 focus:ring-amber-500/50"
-                  style={{ background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.12)' }}
-                >
-                  <option value=""> -  Select utility account  - </option>
-                  {properties.map(prop => (
-                    <optgroup key={prop.id} label={prop.nickname || prop.address}>
-                      {prop.utilityAccounts.map(acct => (
-                        <option key={acct.id} value={acct.id}>
-                          {describeAccount(acct)}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                  {/* Accounts set up on another card in this batch do not exist
-                      in the database yet, so they are absent from `properties`.
-                      Offering them here is what lets the rest of a provider's
-                      bills join an account just created for the first one. */}
-                  {pendingAccounts.length > 0 && (
-                    <optgroup label="Being created in this batch">
-                      {pendingAccounts.map(p => (
-                        <option key={p.key} value={PENDING_PREFIX + p.key}>
-                          {p.account.providerName} ({p.account.category.toLowerCase()}) → {p.propertyLabel}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
+                  onChange={handleAcctSelect}
+                  hints={acctHints}
+                  extra={pendingAccounts.map(p => ({ value: PENDING_PREFIX + p.key, label: `${p.account.providerName} (${p.account.category.toLowerCase()}) → ${p.propertyLabel}` }))}
+                  onAddAt={id => { setAddAt(id); handleSwitchToAddExisting(); }}
+                />
                 {/* The bill's number differs from the chosen account's: say so
                     before importing — filing it there updates the account. */}
                 {(() => {
@@ -1962,7 +1952,7 @@ function BillCard({
                 {/* If the backend found a matching property with no account, surface it prominently */}
                 {match.method === 'property_exists_no_account' && match.propertyId && (
                   <button
-                    onClick={handleSwitchToAddExisting}
+                    onClick={() => { setAddAt(null); handleSwitchToAddExisting(); }}
                     className="w-full rounded-lg px-3 py-2 text-xs transition-colors flex items-center justify-center gap-1.5"
                     style={{ background: 'rgba(99,102,241,0.1)', border: '1px solid rgba(99,102,241,0.3)', color: '#a5b4fc' }}
                   >
@@ -2012,9 +2002,9 @@ function BillCard({
               />
             )}
 
-            {mode === 'add-existing' && match.propertyId && (
+            {mode === 'add-existing' && addAtId && (
               <AddAccountForm
-                propertyName={match.propertyName || match.propertyId}
+                propertyName={addAt ? nameOfProperty(addAt) : match.propertyName || addAtId}
                 acctForm={acctForm}
                 onChangeAcct={f => setAcctForm(f)}
                 onSave={handleSaveAddExisting}
@@ -2774,7 +2764,7 @@ export default function ImportPage() {
             )}
 
             {/* Bill cards */}
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {bills.map(bill => (
                 <BillCard
                   key={bill.filename}
