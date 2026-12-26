@@ -98,7 +98,7 @@ export default function BankCheck({ from, to }: { from: string; to: string }) {
       </div>
 
       <Section title="Went out — not in Sollux" total={sumOf(unrecorded)} lines={unrecorded} open={unrecorded.length <= 40} choices={data.choices.out} labels
-        hint="Each line the bank shows that no record in Sollux accounts for. Say what one was and it is counted as that from now on." />
+        hint="Each line the bank shows that no record in Sollux accounts for. Say what one was and it is counted as that — and so is every other line from the same payee." />
       <Section title="Went out — in Sollux" total={sumOf(recorded)} lines={recorded} />
       <Section title="Came in" total={sumOf(cameIn)} lines={cameIn} choices={data.choices.in} labels incoming />
       {moves.length > 0 && <Section title="Moved — between your accounts, and to or from cash & apps" total={sumOf(moves.filter(l => l.out))} lines={moves} choices={data.choices.out} labels />}
@@ -199,7 +199,7 @@ function LineRow({ l, choices, labels }: { l: BankTrailLine; choices?: string[];
     catch (e) { setErr(describeApiError(e, 'Could not save it.')); }
   }
   const bankWords = l.merchant && l.merchant !== l.name ? `${l.merchant} · ${l.name}` : l.name;
-  const how = l.how === 'record' || l.how === 'linked' ? 'on record' : l.how === 'pair' ? 'paired' : l.how === 'you' ? 'you said' : null;
+  const how = l.how === 'record' || l.how === 'linked' ? 'on record' : l.how === 'pair' ? 'paired' : l.how === 'you' ? 'you said' : l.how === 'learned' ? 'as you said for this payee before' : null;
   return (
     <div className="py-1.5 text-xs">
       <div className="flex items-start gap-2">

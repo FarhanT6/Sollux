@@ -1311,8 +1311,13 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       // Not in Sollux.
       await line(operating, addDays(TODAY, -15), 2_412.55, 'CHASE CREDIT CRD AUTOPAY', { category: 'LOAN_PAYMENTS', detailedCategory: 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' });
       await line(operating, addDays(TODAY, -45), 1_986.1, 'CHASE CREDIT CRD AUTOPAY', { category: 'LOAN_PAYMENTS', detailedCategory: 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' });
-      await line(operating, addDays(TODAY, -18), 1_500, 'Zelle payment to Sam R (demo)', { category: 'TRANSFER_OUT' });
-      await line(operating, addDays(TODAY, -48), 1_500, 'Zelle payment to Sam R (demo)', { category: 'TRANSFER_OUT' });
+      await line(operating, addDays(TODAY, -18), 1_500, 'Zelle payment to Sam R (demo) 9QF1ZZ', { category: 'TRANSFER_OUT' });
+      // The owner said November's Zelle to Sam R was for the project; December's to him is counted the same.
+      await line(operating, addDays(TODAY, -48), 1_500, 'Zelle payment to Sam R (demo) 8KX2AB', { category: 'TRANSFER_OUT', ownerKind: 'Projects', ownerNote: 'Sam R — for the casita build' });
+      // Shops in the cities the properties are in, and a payment to the county: never the City of Oceanside's or Imperial's water bill.
+      await line(operating, addDays(TODAY, -8), 48.6, 'TST*HARBOR GRILL Oceanside CA 12/18', { merchantName: 'Harbor Grill', category: 'FOOD_AND_DRINK' });
+      await line(operating, addDays(TODAY, -8), 61.25, 'EXPRESS FUEL OCEANSIDE CA 239442 12/18', { merchantName: 'Express Fuel' });
+      await line(operating, addDays(TODAY, -12), 1_240.18, 'IMPERIAL COUNTY Imperial C 121126 Alex Morgan', { merchantName: 'Imperial County' });
       await line(operating, addDays(TODAY, -25), 3_200, 'CHECK 2207', { checkNumber: '2207' });
       await line(operating, addDays(TODAY, -10), 600, 'ATM WITHDRAWAL 1200 ELM GROVE LN', { category: 'TRANSFER_OUT', detailedCategory: 'TRANSFER_OUT_WITHDRAWAL' });
       await line(operating, addDays(TODAY, -7), 412.18, 'COSTCO WHSE #0482', { merchantName: 'Costco', category: 'GENERAL_MERCHANDISE' });
@@ -1332,7 +1337,7 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
         if (latest) await db.bankBalance.update({ where: { id: latest.id }, data: { balance: r2(startWith + net(acct.id)) } });
       }
       scn('bank-check', 'Where the money went, by the bank’s own lines',
-        'Money → Where it went → Bank check reads every line of the connected accounts: Operating Checking’s balance at the start of the period and now, everything in and out, and what went out split into what Sollux has a record of (rent, bills and loans paid, the demolition, the TapTap transfer) and what it has not — card payments, Zelle to someone, check #2207, cash taken out, shopping and gas, a tax payment — grouped, each with What was it? (the wire is marked Projects by the owner). The transfer to Reserve Savings is money moved between the owner’s accounts and is left out. Month by month lists what was paid toward utilities, insurance, cards, loans and the one-time costs each month, the bank-only lines included (marked *).',
+        'Money → Where it went → Bank check reads every line of the connected accounts: Operating Checking’s balance at the start of the period and now, everything in and out, and what went out split into what Sollux has a record of (rent, bills and loans paid, the demolition, the TapTap transfer) and what it has not — card payments, check #2207, cash taken out, shopping and gas (a grill and a gas station in Oceanside — not the City of Oceanside’s water bill), Imperial County (property tax — not the City of Imperial), an IRS payment — grouped, each with What was it?: the wire and November’s Zelle to Sam R are marked Projects by the owner, and December’s Zelle to him is counted the same (as you said for this payee before). The transfer to Reserve Savings is money moved between the owner’s accounts and is left out. Month by month lists what was paid toward utilities, insurance, cards, loans and the one-time costs each month, the bank-only lines included (marked *).',
         'Money → Where it went → Bank check (This month or Last 3 months); Month by month');
     }
   }
