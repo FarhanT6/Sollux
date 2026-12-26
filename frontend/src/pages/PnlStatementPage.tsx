@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   getPnlStatement, savePnlPicks, getPnlFile, getProperties,
-  type PnlBasis, type PnlPicks, type PnlStatementView, type PnlLineView, type PnlSectionView, type PnlCountHow, type PnlPer,
+  type PnlBasis, type PnlPicks, type PnlStatementView, type PnlLineView, type PnlChargeView, type PnlSectionView, type PnlCountHow, type PnlPer,
 } from '../api/client';
 import type { Property } from '../types';
 import { fmtMoney } from '../lib/money';
+import { fmtDate } from '../lib/date';
 import { describeApiError } from '../lib/apiError';
 import { useDataRefresh } from '../lib/dataChanged';
 import { openFetched, shareFile } from '../lib/native';
@@ -127,12 +128,16 @@ export default function PnlStatementPage() {
   const [adding, setAdding] = useState<'income' | 'expense' | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const seq = useRef(0);
+  // Choices are saved one at a time, the latest last: two quick ticks on a slow server could be kept in the wrong order.
+  const unsaved = useRef<PnlPicks | null>(null);
+  const saving = useRef<Promise<void> | null>(null);
 
   useEffect(() => { getProperties().then(ps => setProperties(ps.filter(p => p.status !== 'SOLD'))).catch(() => {}); }, []);
   useEffect(() => { try { localStorage.setItem(PREFS, JSON.stringify({ preset, basis })); } catch { /* private window */ } }, [preset, basis]);
 
   const load = useCallback(async () => {
-    if (!propertyId) return;
+    // The statement is made again once the choice being saved is in.
+    if (!propertyId || saving.current) return;
     const n = ++seq.current;
     try {
       const r = await getPnlStatement(propertyId, { ...range, basis });
@@ -145,14 +150,31 @@ export default function PnlStatementPage() {
   async function pick(next: PnlPicks) {
     if (!propertyId || !s) return;
     setS({ ...s, picks: next });
-    try { await savePnlPicks(propertyId, next); await load(); }
-    catch (x) { setErr(describeApiError(x, 'Could not save that choice.')); }
+    seq.current++; // a statement asked for before this choice is not shown over it
+    unsaved.current = next;
+    if (saving.current) return;
+    let failed: string | null = null;
+    saving.current = (async () => {
+      try { while (unsaved.current) { const p = unsaved.current; unsaved.current = null; await savePnlPicks(propertyId, p); } }
+      catch (x) { unsaved.current = null; failed = describeApiError(x, 'Could not save that choice.'); }
+    })();
+    await saving.current;
+    saving.current = null;
+    await load();
+    if (failed) setErr(failed);
   }
   const toggleLine = (key: string) => s && pick({ ...s.picks, off: s.picks.off.includes(key) ? s.picks.off.filter(k => k !== key) : [...s.picks.off, key] });
-  const toggleCharge = (line: string, key: string) => {
+  const keysOf = (c: PnlChargeView) => c.keys ?? [c.key];
+  const chargeOff = (line: string, c: PnlChargeView) => keysOf(c).some(k => (s?.picks.charges[line] ?? []).includes(k));
+  const toggleCharge = (line: string, c: PnlChargeView) => {
     if (!s) return;
-    const cur = s.picks.charges[line] ?? [];
-    pick({ ...s.picks, charges: { ...s.picks.charges, [line]: cur.includes(key) ? cur.filter(k => k !== key) : [...cur, key] } });
+    const cur = (s.picks.charges[line] ?? []).filter(k => !keysOf(c).includes(k));
+    pick({ ...s.picks, charges: { ...s.picks.charges, [line]: chargeOff(line, c) ? cur : [...cur, ...keysOf(c)] } });
+  };
+  /** How often, and in which months when there were only a few. */
+  const howOften = (c: PnlChargeView) => {
+    const ms = [...new Set((c.times ?? []).map(t => t.month))].sort();
+    return `${c.bills} ${c.bills === 1 ? 'time' : 'times'}${ms.length && ms.length <= 3 && n > 3 ? ` · ${ms.map(monthLabel).join(', ')}` : ''}`;
   };
   const setCount = (section: string, how: PnlCountHow) => {
     if (!s) return;
@@ -268,21 +290,36 @@ export default function PnlStatementPage() {
         <tr key={`${l.key}:charges`}>
           <td colSpan={span} className="pb-2 pl-9 pr-2">
             <div className="rounded-lg p-2 space-y-1 text-xs" style={{ background: 'rgba(255,255,255,0.03)' }}>
-              <p className="text-gray-500">What its bills charged in these months — untick one to leave it out (the rest of the bill stays):</p>
+              <p className="text-gray-500">What its bills charged in these months. Untick one to leave it out (the rest of the bill stays); open one to see each time it was charged and how that bill worded it.</p>
               {l.charges!.map(c => {
                 const byAll = c.fee && s.picks.noFees;
                 // From the picks, so a tick answers at once (the figures follow when the statement reloads).
-                const isOff = byAll || (s.picks.charges[l.key] ?? []).includes(c.key);
+                const isOff = byAll || chargeOff(l.key, c);
+                const at = `${l.key}|${c.key}`;
                 return (
-                  <label key={c.key} className="flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" checked={!isOff} disabled={byAll} onChange={() => toggleCharge(l.key, c.key)} />
-                    <span className={isOff ? 'text-gray-600 line-through' : 'text-gray-300'}>{c.label}</span>
-                    {c.fee && <span className="text-[10px] px-1.5 rounded-full bg-red-900/40 text-red-300">fee</span>}
-                    <span className="text-gray-600">· {c.bills} {c.bills === 1 ? 'time' : 'times'}</span>
-                    <span className="flex-1" />
-                    <span className={`tabular-nums ${isOff ? 'text-gray-600 line-through' : 'text-gray-300'}`}>{fmtMoney(c.total)}</span>
-                    {byAll && <span className="text-[10px] text-gray-500">(all fees left out)</span>}
-                  </label>
+                  <div key={c.key}>
+                    <div className="flex items-start gap-2">
+                      <input type="checkbox" className="mt-0.5" aria-label={`Count ${c.label}`} checked={!isOff} disabled={byAll} onChange={() => toggleCharge(l.key, c)} />
+                      <button type="button" onClick={() => setOpen(o => ({ ...o, [at]: !o[at] }))} aria-expanded={!!open[at]} disabled={!c.times?.length} className="flex-1 min-w-0 text-left group/c">
+                        <span className={isOff ? 'text-gray-600 line-through' : 'text-gray-300 group-hover/c:text-white'}>{c.label}</span>
+                        {c.fee && <span className="text-[10px] px-1.5 ml-2 rounded-full bg-red-900/40 text-red-300">fee</span>}
+                        <span className="text-gray-500 ml-2 group-hover/c:text-amber-400">{c.times?.length ? `${open[at] ? '▾' : '▸'} ` : '· '}{howOften(c)}</span>
+                        {byAll && <span className="text-[10px] text-gray-500 ml-2">(all fees left out)</span>}
+                      </button>
+                      <span className={`tabular-nums ${isOff ? 'text-gray-600 line-through' : 'text-gray-300'}`}>{fmtMoney(c.total)}</span>
+                    </div>
+                    {open[at] && (
+                      <div className="ml-6 mt-1 mb-2 pl-3 space-y-0.5 border-l border-white/10">
+                        {(c.times ?? []).map((t, i) => (
+                          <div key={i} className="flex items-baseline gap-3 text-[11px]">
+                            <span className="w-20 shrink-0 text-gray-400 tabular-nums">{fmtDate(t.date)}</span>
+                            <span className="flex-1 min-w-0 text-gray-500">{t.label}{t.month !== t.date.slice(0, 7) ? ` (${monthLabel(t.month)} bill)` : ''}</span>
+                            <span className="text-gray-400 tabular-nums">{fmtMoney(t.amount)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
               {basis === 'paid' && <p className="text-gray-600">On the cash basis a charge left out comes off in the month it was billed.</p>}

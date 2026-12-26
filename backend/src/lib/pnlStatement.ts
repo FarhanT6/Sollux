@@ -32,6 +32,10 @@ export type FileColumns = 'total' | 'monthly' | 'months' | 'both';
 
 export interface PnlCharge {
   key: string; label: string; months: Record<string, number>; total: number; bills: number;
+  /** Every key it goes by (lib/chargeNames.ts): a pick on any of them leaves it out, in another period too. */
+  keys?: string[];
+  /** Each time it was charged, newest first: the day, the month it counts in, and the words that bill used. */
+  times?: { date: string; month: string; label: string; amount: number }[];
   /** A late fee or penalty (the bills' penalties and fees, a tax penalty, a loan's late fee, a card fee): left out with "no fees". */
   fee?: boolean;
 }
@@ -144,7 +148,7 @@ const MONTH = /^\d{4}-\d{2}$/;
 const money = (v: unknown, max = 100_000_000) => { const n = Number(v); return Number.isFinite(n) && Math.abs(n) <= max ? r2(n) : null; };
 const pct = (v: unknown) => { const n = money(v, 100); return n != null && n > 0 ? n : null; };
 
-/** A charge's key: its label without case, spaces or the figures some bills print in it ("Contamination Fee (2)"). */
+/** A charge's key before its wordings were one kind (lib/chargeNames.ts): picks kept by it are carried over (`carriedPicks`). */
 export function chargeKey(label: string): string {
   return label.toLowerCase().replace(/\(.*?\)/g, ' ').replace(/[^a-z]+/g, ' ').trim().replace(/\s+/g, ' ');
 }
@@ -154,7 +158,7 @@ export function cleanPicks(v: unknown): PnlPicks {
   const o = (v && typeof v === 'object' ? v : {}) as Partial<PnlPicks>;
   const charges: Record<string, string[]> = {};
   if (o.charges && typeof o.charges === 'object') {
-    for (const [k, list] of Object.entries(o.charges)) if (Array.isArray(list)) charges[k] = list.filter(x => typeof x === 'string').slice(0, 100);
+    for (const [k, list] of Object.entries(o.charges)) if (Array.isArray(list)) charges[k] = list.filter(x => typeof x === 'string').slice(0, 300);
   }
   const count: Record<string, CountHow> = {};
   if (o.count && typeof o.count === 'object') {
@@ -199,6 +203,32 @@ export function cleanPicks(v: unknown): PnlPicks {
     detail: o.detail === 'summary' ? 'summary' : 'lines',
     columns: o.columns === 'monthly' || o.columns === 'months' || o.columns === 'both' ? o.columns : 'total',
   };
+}
+
+/**
+ * Charges left out by one wording, before the wordings were put together: the kind is left out when the wordings that
+ * were hold at least half of its money (every way "Contaminated Materials" was printed), and stays when one odd wording
+ * was. The wordings' own keys go, so ticking the kind again puts it back.
+ */
+export function carriedPicks(raw: PnlRaw, charges: Record<string, string[]>): Record<string, string[]> {
+  const out = { ...charges };
+  for (const l of [...raw.sections.flatMap(s => s.lines), ...Object.values(raw.covered ?? {}).flat()]) {
+    const list = out[l.key];
+    if (!list?.length || !l.charges?.length) continue;
+    const had = new Set(list), now = new Set(list);
+    for (const c of l.charges) {
+      if (!c.keys) continue;
+      const old = new Map<string, number>();
+      for (const t of c.times ?? []) { const k = chargeKey(t.label); old.set(k, (old.get(k) ?? 0) + Math.abs(t.amount)); }
+      const left = [...old.entries()].filter(([k]) => had.has(k) && !c.keys!.includes(k));
+      if (!left.length) continue;
+      left.forEach(([k]) => now.delete(k));
+      const all = [...old.values()].reduce((t, v) => t + v, 0);
+      if (left.reduce((t, [, v]) => t + v, 0) * 2 >= all) c.keys.forEach(k => now.add(k));
+    }
+    out[l.key] = [...now];
+  }
+  return out;
 }
 
 /** How a line's figure came to be, for the page: from the records, one month, the average, spread, set by hand, the owner's own, an adjustment. */
@@ -256,7 +286,8 @@ export function monthShare(base: Record<string, number>, months: string[], month
  * bottom line takes off capital and debt service when they are asked for.
  */
 export function applyPicks(raw: PnlRaw, picksIn: PnlPicks) {
-  const picks = cleanPicks(picksIn);
+  const cleaned = cleanPicks(picksIn);
+  const picks: PnlPicks = { ...cleaned, charges: carriedPicks(raw, cleaned.charges) };
   const months = raw.months;
   const n = months.length;
   const zero = () => Object.fromEntries(months.map(m => [m, 0])) as Record<string, number>;
@@ -287,7 +318,7 @@ export function applyPicks(raw: PnlRaw, picksIn: PnlPicks) {
     const how: CountHow = asked === 'covered' && !raw.covered?.[key] ? 'actual' : asked;
     const lines: PickedLine[] = (how === 'covered' ? raw.covered![key] : s.lines).map(l => {
       const offCharges = new Set(picks.charges[l.key] ?? []);
-      const charges = l.charges?.map(c => ({ ...c, off: offCharges.has(c.key) || (picks.noFees && !!c.fee) }));
+      const charges = l.charges?.map(c => ({ ...c, off: (c.keys ?? [c.key]).some(k => offCharges.has(k)) || (picks.noFees && !!c.fee) }));
       const base = zero();
       for (const m of months) base[m] = r2((l.months[m] ?? 0) - (charges ?? []).filter(c => c.off).reduce((t, c) => t + (c.months[m] ?? 0), 0));
       const chargesOff = r2((charges ?? []).filter(c => c.off).reduce((t, c) => t + c.total, 0));

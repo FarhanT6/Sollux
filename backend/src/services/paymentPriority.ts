@@ -3,7 +3,8 @@ import { cancelledDeferred } from '../lib/planCheck';
 import { pendingCreditTotal } from '../lib/promisedCredits';
 import { downPaymentDue, planProgress } from '../lib/planDownPayment';
 import { notOnBill } from '../lib/notOnBill';
-import { normaliseLabel, isFeeLikeCharge } from './chargeAnalytics';
+import { isFeeLikeCharge } from './chargeAnalytics';
+import { allFeesOf } from '../lib/billFees';
 
 /**
  * Which bills to pay first, and what it costs to be late on each.
@@ -449,19 +450,9 @@ export async function getFeeSummary(userId: string, since?: Date): Promise<FeeSu
   let totalFeesPaid = 0;
 
   for (const s of statements) {
-    // penaltiesFees carries the extracted late fee; the breakdown can carry
-    // further penalties printed as line items. Late-fee lines in the breakdown
-    // are excluded there because they are already counted here — everything
-    // else fee-like (contamination, returned payments, reconnection) adds on.
+    // penaltiesFees holds the bill's fee lines (lib/billFees.ts); a fee-like line it does not (an overage) adds on.
     const breakdown = ((s.rawDataJson as Record<string, unknown> | null)?.chargeBreakdown ?? null) as Record<string, number> | null;
-    let breakdownFees = 0;
-    if (breakdown) {
-      for (const [rawLabel, value] of Object.entries(breakdown)) {
-        const label = normaliseLabel(rawLabel);
-        if (isFeeLikeCharge(label) && !/late\s*fee/i.test(label)) breakdownFees += num(value);
-      }
-    }
-    const fee = num(s.penaltiesFees) + breakdownFees;
+    const fee = allFeesOf(num(s.penaltiesFees), Object.entries(breakdown ?? {}).map(([label, v]) => [label, num(v)] as const), isFeeLikeCharge);
     if (fee <= 0) continue;
     totalFeesPaid += fee;
 

@@ -1,4 +1,5 @@
 import { db } from '../config/db';
+import { chargeName, groupCharges } from '../lib/chargeNames';
 
 /**
  * What the money actually went on, line by line, over time.
@@ -21,105 +22,15 @@ const num = (v: unknown): number => {
 };
 
 /**
- * Line labels drift between bills — a date range appended, spacing changed,
- * a service period tacked on. Normalising too hard would merge genuinely
- * different containers, so this only removes what is definitely incidental:
- * embedded dates, quantities and rates, repeated whitespace, and trailing
- * punctuation.
- *
- * Quantities and rates are the electric-bill case. IID labels its main line
- * "Usage (10,813.290 kWh@$0.1884/kWh)" — the kWh and the rate change every
- * cycle, so every bill minted a brand-new charge and an account showed 81
- * distinct charges that were really about seven. The quantity is not part of
- * the charge's identity; the amount column already carries what it cost.
- *
- * A parenthetical is only dropped when it contains a unit, a rate, or a
- * dollar figure. One that merely contains a number — "Waste Container
- * (3 Yard)" — stays, because there the number IS the identity: merging the
- * 3-yard and 4-yard containers would hide exactly the distinction this page
- * exists to show.
- */
-const UNIT_OR_RATE = /(?:kwh|mwh|kw\b|ccf|hcf|mcf|therm|gallon|cu\.?\s*ft|c\.?f\.?|@|\$|\/\s*kwh)/i;
-
-/**
  * A charge that is a consequence rather than a service: something the account
  * was punished or surcharged with, not something it bought. These belong with
  * fees and penalties wherever fees are counted, whatever container or service
  * the provider printed them against.
  */
-const FEE_LIKE = /late\s*fee|penalt|contaminated\s*materials?|contamination|overage|returned\s*(?:check|payment)|nsf\b|insufficient\s*funds|interest\s*charge|collection|delinquen|additional\s*(?:service|pick[\s-]*up)|extra\s*(?:service|pick[\s-]*up)|incidental|disconnect|reconnect|interrupt|shut[\s-]*off|\(logged\)/i;
+const FEE_LIKE = /late\s*fee|penalt|contaminated\s*materials?|contamination|overage|returned\s*(?:check|payment)|nsf\b|insufficient\s*funds|interest\s*charge|(?<!(?:trash|refuse|waste|garbage|recycling|organics|debris)\s)collection|delinquen|additional\s*(?:service|pick[\s-]*up)|extra\s*(?:service|pick[\s-]*up)|incidental|disconnect|reconnect|interrupt|shut[\s-]*off|\(logged\)/i;
 
 export function isFeeLikeCharge(label: string): boolean {
   return FEE_LIKE.test(label);
-}
-
-export function normaliseLabel(label: string): string {
-  let out = label
-    // Parentheticals carrying a quantity or rate: "(10,813.290 kWh@$0.1884/kWh)"
-    .replace(/\(([^)]*)\)/g, (whole, inner) => (UNIT_OR_RATE.test(inner) && /\d/.test(inner) ? '' : whole))
-    // The same fragments unparenthesised: "10,790 kWh @ $0.1093/kWh"
-    .replace(/[\d,]+(?:\.\d+)?\s*(?:kWh|MWh|kW|CCF|HCF|MCF|therms?|gallons?|cu\.?\s*ft\.?)\b\s*(?:@\s*\$?[\d.]+(?:\/\s*\w+)?)?/gi, '')
-    .replace(/@\s*\$?[\d.]+(?:\/\s*\w+)?/g, '')                                              // a bare rate
-    .replace(/\b\d{1,2}\/\d{1,2}(\/\d{2,4})?\s*[-–]\s*\d{1,2}\/\d{1,2}(\/\d{2,4})?\b/g, '') // 08/01-08/31
-    .replace(/\b\d{1,2}\/\d{1,2}(\/\d{2,4})?\b/g, '')                                       // a lone date
-    // A spelled-out date range: "(Mar 26 Apr 9)", "(Apr 1 - Apr 30)" — a rate
-    // change mid-cycle splits one charge into two dated halves.
-    .replace(/\(\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s*\d{4})?\s*(?:[-–]|to)?\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s*\d{4})?\s*\)/gi, '')
-    .replace(/\(\s*\)/g, '');                                                                   // an emptied "()"
-
-  // A contamination charge is the same event whichever container it was
-  // printed against — "Recycle Container 4 Cu Yd, 1 Lift Per Week
-  // Contaminated Materials" and bare "Contaminated Materials" are one line of
-  // spending, and it is a penalty, not a service.
-  if (/contaminated\s*materials?/i.test(out)) return 'Contaminated Materials';
-
-  // Waste-hauler labels drift more than most: the same container appears with
-  // and without a leading quantity ("1 Fl Waste Container…"), a front-load
-  // marker ("Fl"), "Cu Yd" vs "Yd", a lift-frequency clause, a stray " - ",
-  // and a trailing service descriptor. None of that is the container's
-  // identity; the size and type are.
-  out = out
-    .replace(/^\d+\s+(?=[A-Za-z])/, '')                       // leading quantity: "1 Waste Container…"
-    .replace(/^Fl\s+/i, '')                                    // front-load marker
-    .replace(/\bCu\.?\s*Yd\b/gi, 'Yd')                        // "3 Cu Yd" and "3 Yd" are the same container
-    .replace(/,?\s*\d+\s*Lifts?\s*Per\s*Week\b/gi, '')      // lift frequency
-    .replace(/\s+-\s+/g, ' ');                                // "… - Pickup Service"
-
-  // Hauler labels bolt a container onto a service, in both directions: the
-  // same yardwaste line appears as "Mixed Organics Cart Gal Organics
-  // Yardwaste", "Organics Yardwaste Service", and bare "Yardwaste Service";
-  // the same recycling line as "Recycle Container Recycling Service" and
-  // "Recycling Service". When a specific service name is present, it is the
-  // identity and the container is scaffolding — so the container prefix goes
-  // and the service is canonicalised. A generic tail ("Pickup Service") says
-  // nothing, so there the container stays and the tail goes.
-  if (/\b(?:container|cart)\b/i.test(out)) {
-    const specific = out.match(/\b((?:organics?\s+)?yardwaste(?:\s+service)?|organic\s+waste\s+processing|recycling\s+service|waste\/recycling\s+overage|contaminated.*)$/i);
-    if (specific) {
-      out = specific[1];
-    } else {
-      out = out.replace(/\s+(?:Pickup|Recycling)?\s*Service$/i, '').replace(/\s+Pickup$/i, '');
-    }
-  }
-  out = out
-    .replace(/^\s*Total\s+/i, '')                                  // "Total City Of Brawley Utility Fee"
-    .replace(/^(?:organics?\s+)?yardwaste(?:\s+service)?$/i, 'Yardwaste Service')
-    .replace(/^organic\s+waste\s+processing$/i, 'Organic Waste Processing')
-    .replace(/^recycling\s+service$/i, 'Recycling Service');
-
-  out = out
-    .replace(/\s+/g, ' ')
-    .replace(/[\s,.:;-]+$/, '')
-    .trim();
-
-  // Providers change their shouting between years — El Centro printed SEWER,
-  // Sewer and sewer on different bills, splitting one charge into three. A
-  // label written in a single case carries no casing information, so it is
-  // title-cased; mixed-case labels are left as the bill wrote them.
-  if (out === out.toUpperCase() || out === out.toLowerCase()) {
-    out = out.toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
-  }
-  return out;
 }
 
 /**
@@ -167,7 +78,7 @@ export function consolidateSdgeBreakdown(breakdown: Record<string, number>): Rec
   const children: Partial<Record<SdgeSection, number>> = {};
 
   for (const [rawLabel, value] of Object.entries(breakdown)) {
-    const label = normaliseLabel(rawLabel);
+    const label = chargeName(rawLabel);
     if (!label) continue;
     const amount = num(value);
     const c = sdgeClassify(label);
@@ -182,6 +93,11 @@ export function consolidateSdgeBreakdown(breakdown: Record<string, number>): Rec
     out[SDGE_SECTION[section]] = total;
   }
   return out;
+}
+
+/** A bill's charges as its provider's bills are best read: SDG&E's to its summary box, any other's as printed. */
+export function billCharges(provider: string, breakdown: Record<string, number>): Record<string, number> {
+  return SDGE_PROVIDER.test(provider) ? consolidateSdgeBreakdown(breakdown) : breakdown;
 }
 
 export interface ChargeLineSeries {
@@ -232,7 +148,7 @@ export async function getChargeAnalytics(
 
   const statements = await db.statement.findMany({
     where: { utilityAccountId: accountId, statementDate: { gte: since }, isDownPayment: false },
-    select: { statementDate: true, billingPeriodEnd: true, amountDue: true, rawDataJson: true },
+    select: { id: true, statementDate: true, billingPeriodEnd: true, amountDue: true, rawDataJson: true },
     orderBy: { statementDate: 'desc' },
   });
 
@@ -241,8 +157,7 @@ export async function getChargeAnalytics(
   const monthOf = (s: { statementDate: Date; billingPeriodEnd: Date | null }) =>
     (s.billingPeriodEnd ?? s.statementDate).toISOString().slice(0, 7);
 
-  const byLabel = new Map<string, Map<string, number>>();
-  const displayName = new Map<string, string>();
+  const printed: { label: string; amount: number; bill: string; month: string }[] = [];
   const byMonth: ChargeAnalytics['byMonth'] = [];
   const monthsSeen = new Set<string>();
 
@@ -251,35 +166,23 @@ export async function getChargeAnalytics(
     monthsSeen.add(month);
 
     const raw = s.rawDataJson as Record<string, unknown> | null;
-    let breakdown = (raw?.chargeBreakdown ?? null) as Record<string, number> | null;
-    if (breakdown && SDGE_PROVIDER.test(account.providerName)) breakdown = consolidateSdgeBreakdown(breakdown);
-
+    const breakdown = (raw?.chargeBreakdown ?? null) as Record<string, number> | null;
     let itemised = 0;
-    if (breakdown) {
-      for (const [rawLabel, value] of Object.entries(breakdown)) {
-        const label = normaliseLabel(rawLabel);
-        if (!label) continue;
-        const amount = num(value);
-        itemised += amount;
-
-        // Keyed case-insensitively so no casing variant that survives the
-        // normalisation above can split a charge; the first-seen form is what
-        // gets displayed.
-        const key = label.toLowerCase();
-        if (!displayName.has(key)) displayName.set(key, label);
-        if (!byLabel.has(key)) byLabel.set(key, new Map());
-        const series = byLabel.get(key)!;
-        // A month with two bills sums rather than overwrites: both were charged.
-        series.set(month, (series.get(month) ?? 0) + amount);
-      }
+    for (const [label, value] of Object.entries(breakdown ? billCharges(account.providerName, breakdown) : {})) {
+      const amount = num(value);
+      itemised += amount;
+      printed.push({ label, amount, bill: s.id, month });
     }
-
     byMonth.push({ month, total: num(s.amountDue), itemised });
   }
 
+  // One line a charge, however each bill worded it (lib/chargeNames.ts).
   const lines: ChargeLineSeries[] = [];
-  for (const [key, series] of byLabel) {
-    const label = displayName.get(key) ?? key;
+  for (const kind of groupCharges(printed, account.providerName)) {
+    const label = kind.name;
+    // A month with two bills sums rather than overwrites: both were charged.
+    const series = new Map<string, number>();
+    for (const i of kind.items) series.set(i.month, (series.get(i.month) ?? 0) + i.amount);
     const entries = [...series.entries()]
       .map(([month, amount]) => ({ month, amount }))
       .sort((a, b) => b.month.localeCompare(a.month));
@@ -295,7 +198,7 @@ export async function getChargeAnalytics(
 
     lines.push({
       label,
-      isFee: isFeeLikeCharge(label),
+      isFee: kind.items.some(i => isFeeLikeCharge(i.label)),
       months: entries,
       total,
       average: total / entries.length,
