@@ -69,8 +69,10 @@ test('as it comes: rent by space, utilities paid back, each bill account with it
   assert.equal(line(s, `rent:${ids.b}`).amount, 1500);
   const trash = line(s, `account:${ids.trash}`);
   assert.equal(trash.amount, 880);
-  assert.deepEqual(trash.charges.map((c: any) => [c.label, c.total, !!c.fee]), [['Late fees and penalties', 20, true], ['Commercial Service', 810, false], ['Contamination Charge', 50, false]]);
-  assert.deepEqual(line(s, `account:${ids.water}`).charges.map((c: any) => [c.key, c.total]), [['late-fees-penalties', 15], ['water service', 300]]);
+  assert.deepEqual(trash.charges.map((c: any) => [c.label, c.total, !!c.fee]), [['Late fees and penalties', 20, true], ['Contamination Charge', 50, true], ['Commercial Service', 810, false]]);
+  assert.deepEqual(trash.charges[2].times.map((t: any) => [t.date, t.month, t.label, t.amount]), [[`${M2}-01`, M2, 'Commercial Service', 410], [`${M1}-01`, M1, 'Commercial Service', 400]], 'each time it was charged, newest first');
+  assert.deepEqual(trash.charges[0].times.map((t: any) => t.label), ['Late Fee'], 'a late fee in the words the bill used');
+  assert.deepEqual(line(s, `account:${ids.water}`).charges.map((c: any) => [c.key, c.total]), [['late-fees-penalties', 15], ['kind:water service', 300]]);
   assert.equal(s.totals.operating, 880 + 315 + 200);
 });
 
@@ -87,6 +89,22 @@ test('picks: the contamination charge, every late fee and penalty, a space; save
   const util = s.sections.find((x: any) => x.key === 'UTILITIES');
   assert.equal(util.total, 810 + 300 - 60);
   assert.equal(s.totals.operating, 1050 + 200);
+});
+
+test('a contamination charge in the bill’s penalties and fees is counted once, and comes off once', { skip }, async () => {
+  const { db } = api;
+  const park = await db.property.create({ data: { userId: ids.user, nickname: 'Sagebrush Park', address: '1300 Elm Grove Ln', city: 'Brawley', state: 'CA', zip: '92227', type: 'RESIDENTIAL_MULTI' } as any });
+  const acct = await db.utilityAccount.create({ data: { propertyId: park.id, providerName: 'Valley Disposal', providerSlug: 'gmail-fallback', category: 'TRASH' } as any });
+  // As the statements trigger leaves it: penaltiesFees holds the late fee and the contamination both.
+  for (const [day, label] of [[`${M1}-01`, '1 Fl Waste Container 3 Yd, 1 Lift Per Week Pickup Service 06/01-06/30'], [`${M2}-01`, 'Waste Container 3 Cu Yd']] as const) {
+    await db.statement.create({ data: { utilityAccountId: acct.id, statementDate: at(day), dueDate: at(day), amountDue: 167, penaltiesFees: 67, rawDataJson: { chargeBreakdown: { [label]: 100, 'Contaminated Materials 05/12': 60, 'Late Fee': 7 } } } as any });
+  }
+  const get2 = (picks?: object) => (picks ? fetch(`${api.url}/api/pnl/statement/${park.id}/picks`, { method: 'PUT', headers: json, body: JSON.stringify(picks) }) : Promise.resolve()).then(() => get(`/pnl/statement/${park.id}?${q}&basis=billed`));
+  const l = line(await get2(), `account:${acct.id}`);
+  assert.deepEqual(l.charges.map((c: any) => [c.label, c.total, c.bills]), [['Late fees and penalties', 14, 2], ['Contaminated Materials', 120, 2], ['Waste Container 3 Yd', 200, 2]]);
+  // Left out by the keys kept before the wordings were one kind.
+  assert.equal(line(await get2({ charges: { [`account:${acct.id}`]: ['late-fees-penalties', 'contaminated materials'] } }), `account:${acct.id}`).amount, 200);
+  assert.equal(line(await get2({ noFees: true }), `account:${acct.id}`).amount, 200);
 });
 
 test('the PDF and the CSV are the same statement', { skip }, async () => {
