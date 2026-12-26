@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { saveTaxDefault, updateTaxDefault, deleteTaxDefault, updateProperty, startTaxLookup, getTaxLookupStatus, cancelTaxLookup, lookupNeedsConnector, undoTaxPayment, type TaxLookupStatus, type TaxPaymentRow } from '../../api/client';
 import type { Property, TaxAssessment, TaxDefault, TaxDefaultStatus } from '../../types';
 import { fmtDate, todayISO } from '../../lib/date';
 import { fmtMoney } from '../../lib/money';
 import { describeApiError } from '../../lib/apiError';
 import { earlierTaxYears } from '../../lib/taxBackcast';
-import { defaultedYear } from '../../lib/taxPayments';
+import { taxPayables } from '../../lib/taxPayments';
+import { isOwedNow, plainLookup, taxYearKey as yearKey, yearShown } from '../../lib/taxBoard';
 
 /**
  * One parcel's property tax, everything in one place: its parcel number,
@@ -13,13 +14,14 @@ import { defaultedYear } from '../../lib/taxPayments';
  * each turns delinquent and the penalty it then carries, every special
  * assessment (Mello-Roos marked), and each year left unpaid — its default
  * number, what redeems it today, any plan of redemption, and the day the
- * county may sell (or a certificate holder apply for a deed).
+ * county may sell (or a certificate holder apply for a deed), then every
+ * year on file. A year opens, and is edited, right where it was tapped
+ * (`editor`): it opened at the top of the page, out of sight.
  */
 
 const n = (v: unknown) => (v == null || v === '' ? null : Number(v));
 const d10 = (v?: string | null) => (v ? String(v).slice(0, 10) : '');
 const s = (v: unknown) => (v == null ? '' : String(v));
-const yearKey = (y: string) => Number((y.match(/\d{4}/) ?? ['0'])[0]);
 
 /** Whole days from today to an ISO day (negative once passed). */
 function daysUntil(day: string): number {
@@ -61,7 +63,10 @@ const label = 'text-xs text-gray-500 block mb-1';
 
 const METHOD_LABEL: Record<string, string> = { ECHECK: 'e-check', CARD: 'card', CHECK: 'check', CASH: 'cash', OTHER: 'other' };
 
-export default function ParcelPanel({ property, taxes, defaults, payments = [], onLogPayment, onChanged, onEditYear, onAddYear, onOpenBill, showHistory }: {
+/** The year being looked at or added, and where on the panel it was asked for. */
+type Editing = { at: 'top' | 'current' | 'history' | 'add' | 'estimate'; tax?: TaxAssessment; taxYear?: string };
+
+export default function ParcelPanel({ property, taxes, defaults, payments = [], onLogPayment, onChanged, editor, addYear, onOpenBill }: {
   property: Property;
   taxes: TaxAssessment[];
   defaults: TaxDefault[];
@@ -70,18 +75,24 @@ export default function ParcelPanel({ property, taxes, defaults, payments = [], 
   /** Opens Log a tax payment. */
   onLogPayment?: () => void;
   onChanged: () => void | Promise<void>;
-  onEditYear: (t: TaxAssessment) => void;
-  /** A tax year to add, by its label when it is a year Sollux estimated. */
-  onAddYear: (taxYear?: string) => void;
+  /** A year's own view and form (TaxYearEditor), or a new year's. */
+  editor: (year: { tax?: TaxAssessment; taxYear?: string }, close: () => void) => ReactNode;
+  /** Open with a new year's form at the top ("+ Add" in the list). */
+  addYear?: string | null;
   /** Opens a year's bill PDF; with it each year on file links its bill. */
   onOpenBill?: (t: TaxAssessment) => void;
-  /** Every year on file even when there is one (the property page's Tax tab). */
-  showHistory?: boolean;
 }) {
   const [apn, setApn] = useState(property.apn ?? taxes.find(t => t.apn)?.apn ?? '');
-  const [apnSaved, setApnSaved] = useState(false);
+  // Once a parcel number is on file it is a line of text; the field shows to type one in or change it.
+  const [changingApn, setChangingApn] = useState(false);
   // A parcel number the lookup found shows up here once it is saved.
   useEffect(() => { if (property.apn && !apn) setApn(property.apn); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [property.apn]);
+  const [editing, setEditing] = useState<Editing | null>(addYear != null ? { at: 'top', taxYear: addYear || undefined } : null);
+  useEffect(() => { if (addYear != null) setEditing({ at: 'top', taxYear: addYear || undefined }); }, [addYear]);
+  const closeYear = () => setEditing(null);
+  const toggle = (e: Editing) => setEditing(was => (was && was.at === e.at && was.tax?.id === e.tax?.id && was.taxYear === e.taxYear ? null : e));
+  const yearHere = (at: Editing['at'], key?: string) => (editing && editing.at === at && (key == null || (editing.tax?.id ?? editing.taxYear) === key)
+    ? <div className="my-3">{editor({ tax: editing.tax ? taxes.find(t => t.id === editing.tax!.id) ?? editing.tax : undefined, taxYear: editing.taxYear }, closeYear)}</div> : null);
   const [form, setForm] = useState<DefaultForm | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -147,20 +158,16 @@ export default function ParcelPanel({ property, taxes, defaults, payments = [], 
   const fl = state === 'FL';
   const open = defaults.filter(d => d.status === 'OPEN' || d.status === 'PLAN');
 
-  // What it takes to be current today: unpaid installments past due, with
-  // their penalties, and each unpaid year at its redemption figure.
-  // A year that went unpaid is owed as its redemption (below), not its installments as well.
-  const owedInstallments = years.flatMap(t => (t.escrowLoanId || defaultedYear(t, defaults) ? [] : t.computed?.installments ?? [])
-    .filter(i => i.state === 'due' || i.state === 'delinquent').map(i => (i.amount ?? 0) + i.penalty));
-  // A year on a plan of redemption is current while its installments are paid.
-  const owedDefaults = open.map(d => d.status === 'PLAN' ? 0 : d.computed?.stated ?? d.computed?.redemption?.total ?? n(d.amountToRedeem) ?? 0);
-  const owedNow = [...owedInstallments, ...owedDefaults].reduce((t, v) => t + v, 0);
+  // What it takes to be current today — the list's own figure (lib/taxBoard.ts): installments past due with their
+  // penalties, and each unpaid year at its redemption figure, not its installments as well; a plan while it is paid is current.
+  const planned = new Set(defaults.filter(d => d.status === 'PLAN').map(d => d.id));
+  const owedNow = taxPayables(taxes, defaults, { money: fmtMoney, date: fmtDate }).filter(p => isOwedNow(p, todayISO(), id => planned.has(id))).reduce((t, p) => t + p.amount, 0);
   const nextSale = open.map(d => d.computed?.powerToSell).filter((x): x is string => !!x).sort()[0];
 
   async function saveApn() {
     await updateProperty(property.id, { apn: apn.trim() || null } as any);
-    setApnSaved(true); setTimeout(() => setApnSaved(false), 1500);
     await onChanged();
+    setChangingApn(false);
   }
 
   function startDefault(d?: TaxDefault) {
@@ -221,23 +228,34 @@ export default function ParcelPanel({ property, taxes, defaults, payments = [], 
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="col-span-2">
-          <span className={label}>Parcel number (APN)</span>
-          <div className="flex gap-2">
-            <input className={input} value={apn} onChange={e => setApn(e.target.value)} placeholder="123-456-78-00" />
-            <button onClick={() => void saveApn()} className="btn text-xs">{apnSaved ? 'Saved' : 'Save'}</button>
-          </div>
-          <p className="text-xs text-gray-600 mt-1">{[property.county && `${property.county} County`, property.state].filter(Boolean).join(', ') || 'Add the county and state on the property.'}</p>
+      {yearHere('top')}
+      <div className="flex flex-wrap items-stretch gap-3">
+        <div className="flex-1 min-w-[16rem]">
+          {property.apn && !changingApn ? (
+            <p className="text-sm text-gray-300">
+              <span className="text-gray-500">Parcel</span> <span className="text-white">{property.apn}</span>
+              <button onClick={() => { setApn(property.apn ?? ''); setChangingApn(true); }} className="text-xs text-gray-500 hover:text-white ml-2">Change</button>
+            </p>
+          ) : (
+            <>
+              <span className={label}>Parcel number (APN)</span>
+              <div className="flex gap-2 max-w-md">
+                <input className={input} value={apn} onChange={e => setApn(e.target.value)} placeholder="123-456-78-00" />
+                <button onClick={() => void saveApn()} className="btn text-xs">Save</button>
+                {changingApn && <button onClick={() => { setApn(property.apn ?? ''); setChangingApn(false); }} className="btn text-xs">Cancel</button>}
+              </div>
+            </>
+          )}
+          <p className="text-xs text-gray-500 mt-0.5">{[property.county && `${property.county} County`, property.state].filter(Boolean).join(', ') || 'Add the county and state on the property.'}</p>
           <div className="flex items-center gap-2 mt-2 flex-wrap">
             {busy && <button onClick={() => void cancelTaxLookup(property.id).then(() => pollRef.current())} className="btn text-xs">Cancel</button>}
-            <button onClick={() => void runLookup()} disabled={busy} className="btn btn-primary text-xs disabled:opacity-50">{busy ? 'Looking up…' : apn.trim() ? 'Look up on the county site' : 'Find the parcel & look up taxes'}</button>
+            <button onClick={() => void runLookup()} disabled={busy} className="btn text-xs disabled:opacity-50">{busy ? 'Looking up…' : apn.trim() ? 'Look up on the county site' : 'Find the parcel & look up taxes'}</button>
             <span className="text-xs text-gray-500">
               {busy ? (lookup?.progress ?? (lookup?.status === 'queued' ? (lookup.note ?? 'In line — lookups that need a browser run one at a time…') : 'Starting…'))
                 : lookup?.status === 'done' ? `Looked up ${fmtDate(lookup.at)} · ${lookup.years ?? 0} year${lookup.years === 1 ? '' : 's'}${lookup.added ? ` (${lookup.added} new)` : ''}${lookup.defaults ? `, ${lookup.defaults} unpaid` : ''}${spent} · refreshed monthly`
                 : lookup?.status === 'waiting' ? 'Waiting: another property is being looked up first, and this one starts if it works.'
                 : lookup?.status === 'cancelled' ? (lookup.note ?? 'Lookup cancelled.')
-                : lookup?.status === 'failed' ? <span className="text-red-400">Lookup failed: {lookup.note}{spent}</span>
+                : lookup?.status === 'failed' ? <span className="text-red-400" title={lookup.note ?? undefined}>Lookup failed: {plainLookup(lookup.note)}{spent}</span>
                 : apn.trim() ? 'Reads the bill, values, special assessments and any unpaid years from the county.' : 'No parcel number needed: Sollux finds it on the county site by the address, then reads the bill.'}
             </span>
           </div>
@@ -255,28 +273,32 @@ export default function ParcelPanel({ property, taxes, defaults, payments = [], 
             </div>
           ) : null}
         </div>
-        <div className="stat-card">
-          <p className="text-xs text-gray-500">To be current today</p><p className={`text-lg font-semibold ${owedNow > 0 ? 'text-red-400' : 'text-white'}`}>{fmtMoney(owedNow)}</p>
+        <div className="stat-card flex-1 sm:flex-none sm:w-52">
+          <p className="text-xs text-gray-500">To be current today</p>
+          <p className={`text-lg font-semibold tabular-nums ${owedNow > 0 ? 'text-red-400' : 'text-white'}`}>{owedNow > 0 ? fmtMoney(owedNow) : 'Nothing owed'}</p>
           {onLogPayment && <button onClick={onLogPayment} className="text-xs text-amber-400 hover:text-amber-300 mt-0.5">Log a payment</button>}
         </div>
-        <div className="stat-card">
-          <p className="text-xs text-gray-500">{fl ? 'Earliest tax deed' : 'Earliest power to sell'}</p>
-          <p className={`text-lg font-semibold ${nextSale && daysUntil(nextSale) < 365 ? 'text-red-400' : 'text-white'}`}>{nextSale ? fmtDate(nextSale) : '—'}</p>
-          {nextSale && <p className="text-xs text-gray-500">{inWords(nextSale)}</p>}
-        </div>
+        {nextSale && (
+          <div className="stat-card flex-1 sm:flex-none sm:w-52">
+            <p className="text-xs text-gray-500">{fl ? 'Earliest tax deed' : 'Earliest power to sell'}</p>
+            <p className={`text-lg font-semibold ${daysUntil(nextSale) < 365 ? 'text-red-400' : 'text-white'}`}>{fmtDate(nextSale)}</p>
+            <p className="text-xs text-gray-500">{inWords(nextSale)}</p>
+          </div>
+        )}
       </div>
 
       {/* This year */}
       {current ? (
         <div className="card p-4">
-          <div className="flex items-center justify-between mb-2">
-            <p className="text-sm font-semibold text-white">{current.computed?.calendar?.yearLabel ?? current.taxYear} {current.taxingAuthority ? <span className="text-xs text-gray-500 font-normal">· {current.taxingAuthority}</span> : null}</p>
-            <div className="flex gap-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-2">
+            <p className="text-sm font-semibold text-white">{yearShown(current.computed?.calendar?.yearLabel ?? current.taxYear)} {current.taxingAuthority ? <span className="text-xs text-gray-500 font-normal">· {current.taxingAuthority}</span> : null}</p>
+            <div className="flex gap-3 text-xs whitespace-nowrap">
               {current.hasDocument && onOpenBill && <button onClick={() => onOpenBill(current)} className="text-amber-400 hover:text-amber-300">Bill (PDF)</button>}
               {current.sourceUrl && <a href={current.sourceUrl} target="_blank" rel="noreferrer" className="text-amber-400 hover:text-amber-300">County page</a>}
-              <button onClick={() => onEditYear(current)} className="text-gray-400 hover:text-white">Edit</button>
+              <button onClick={() => toggle({ at: 'current', tax: current })} className="text-gray-400 hover:text-white">{editing?.at === 'current' ? 'Close' : 'Edit'}</button>
             </div>
           </div>
+          {yearHere('current')}
           {current.escrowLoanId && <p className="text-xs text-blue-300 mb-2">Paid by the lender from escrow.</p>}
           <div>
             {(current.computed?.installments ?? []).map(i => (
@@ -334,16 +356,18 @@ export default function ParcelPanel({ property, taxes, defaults, payments = [], 
           )}
         </div>
       ) : (
-        <div className="card p-4 text-sm text-gray-400 flex items-center justify-between">No tax year on file. <button onClick={() => onAddYear()} className="btn btn-primary text-xs">+ Add a tax year</button></div>
+        <div className="card p-4">
+          <div className="text-sm text-gray-400 flex items-center justify-between gap-3">No tax bill on file yet. <span className="flex gap-2">{defaults.length === 0 && !form && <button onClick={() => startDefault()} className="btn text-xs">+ Add unpaid year</button>}{editing?.at !== 'add' && <button onClick={() => setEditing({ at: 'add' })} className="btn btn-primary text-xs">+ Add a tax bill</button>}</span></div>
+          {yearHere('add')}
+        </div>
       )}
 
-      {/* Years left unpaid */}
-      <div className="card p-4">
+      {/* Years left unpaid: a card only when there is one, or one is being added (the button is beside + Add a year) */}
+      {(defaults.length > 0 || form) && <div className="card p-4">
         <div className="flex items-center justify-between mb-2">
           <p className="text-sm font-semibold text-white">{fl ? 'Unpaid years & tax certificates' : 'Unpaid (defaulted) years'}</p>
-          <button onClick={() => startDefault()} className="btn text-xs">+ Add unpaid year</button>
+          {!form && <button onClick={() => startDefault()} className="btn text-xs">+ Add unpaid year</button>}
         </div>
-        {defaults.length === 0 && !form && <p className="text-xs text-gray-500">None on file.</p>}
         <div className="space-y-3">
           {defaults.map(d => {
             const c = d.computed;
@@ -352,7 +376,7 @@ export default function ParcelPanel({ property, taxes, defaults, payments = [], 
               <div key={d.id} className="rounded-lg p-3" style={{ background: 'rgba(255,255,255,0.03)' }}>
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <p className="text-sm text-white">{d.taxYear} <span className={`pill ${(DEFAULT_STATUS[d.status] ?? DEFAULT_STATUS.OPEN).pill} ml-1`}>{(DEFAULT_STATUS[d.status] ?? DEFAULT_STATUS.OPEN).label}</span></p>
+                    <p className="text-sm text-white">{yearShown(d.taxYear)} <span className={`pill ${(DEFAULT_STATUS[d.status] ?? DEFAULT_STATUS.OPEN).pill} ml-1`}>{(DEFAULT_STATUS[d.status] ?? DEFAULT_STATUS.OPEN).label}</span></p>
                     <p className="text-xs text-gray-500 mt-0.5">
                       {[d.defaultNumber && `Default ${d.defaultNumber}`, (d.defaultDate || c?.timeline?.defaultDate) && `defaulted ${fmtDate(d10(d.defaultDate) || c!.timeline!.defaultDate!)}`,
                         d.certificateNumber && `certificate ${d.certificateNumber}`, d.certificateHolder && `held by ${d.certificateHolder}`,
@@ -435,7 +459,41 @@ export default function ParcelPanel({ property, taxes, defaults, payments = [], 
             </div>
           </div>
         )}
-      </div>
+      </div>}
+
+      {/* Every year on file */}
+      {years.length > 0 && (
+        <div className="card p-4">
+          <div className="flex items-center justify-between gap-3">
+            <p className="section-label !mb-0">Every year on file · {years.length}</p>
+            <div className="flex gap-2">
+              {defaults.length === 0 && !form && <button onClick={() => startDefault()} className="btn text-xs" title="A year whose tax was not paid: its default number, what redeems it, a plan">+ Add unpaid year</button>}
+              <button onClick={() => toggle({ at: 'add' })} className="btn text-xs">{editing?.at === 'add' ? 'Close' : '+ Add a year'}</button>
+            </div>
+          </div>
+          <p className="text-xs text-gray-500 mb-2 mt-1">Open a year for its installments, values, special assessments, where it was read and its bill.</p>
+          {yearHere('add')}
+          <div className="space-y-1">
+            {years.map(t => {
+              const isOpen = editing?.at === 'history' && editing.tax?.id === t.id;
+              return (
+                <div key={t.id}>
+                  <div className="flex items-center gap-3 text-sm hover:bg-white/[0.02] rounded px-1">
+                    <button onClick={() => toggle({ at: 'history', tax: t })} aria-expanded={isOpen} className="flex-1 min-w-0 flex items-center gap-3 text-left py-1">
+                      <span className="w-20 shrink-0 text-gray-300">{isOpen ? '▾' : '▸'} {yearShown(t.taxYear)}</span>
+                      <span className="flex-1 text-xs text-gray-500 truncate">{[t.assessedValue != null ? `net ${fmtMoney(t.assessedValue)}` : '', t.sourceNote ? t.sourceNote.replace(/\.$/, '') : ''].filter(Boolean).join(' · ')}</span>
+                      <span className="text-white tabular-nums">{fmtMoney(t.annualTaxAmount)}</span>
+                      <span className={`pill ${t.escrowLoanId ? 'pill-blue' : t.status === 'PAID' ? 'pill-green' : t.status === 'DELINQUENT' ? 'pill-red' : t.status === 'PARTIALLY_PAID' ? 'pill-amber' : 'pill-gray'}`}>{t.escrowLoanId ? 'Escrow' : t.status === 'PARTIALLY_PAID' ? 'Part paid' : t.status.charAt(0) + t.status.slice(1).toLowerCase()}</span>
+                    </button>
+                    {onOpenBill && <span className="w-10 text-right shrink-0">{t.hasDocument ? <button onClick={() => onOpenBill(t)} className="text-xs text-amber-400 hover:text-amber-300">Bill</button> : null}</span>}
+                  </div>
+                  {yearHere('history', t.id)}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Payments logged to the county */}
       {(payments.length > 0 || payNote) && (
@@ -461,7 +519,7 @@ export default function ParcelPanel({ property, taxes, defaults, payments = [], 
         </div>
       )}
 
-      {/* Every year on file */}
+      {/* Years before the first on file, estimated */}
       {(() => {
         // The years before the first on file, estimated from the state's cap (lib/taxBackcast.ts): never saved or counted.
         const est = earlierTaxYears({ state: property.state, homestead: property.type === 'PRIMARY', acquisitionDate: property.acquisitionDate ?? null, years: taxes, today: todayISO() });
@@ -475,11 +533,14 @@ export default function ParcelPanel({ property, taxes, defaults, payments = [], 
             </p>
             <div className="space-y-1">
               {est.years.map(y => (
-                <div key={y.taxYear} className="flex items-center gap-3 text-sm px-1">
-                  <span className="w-24 text-gray-400">{y.taxYear}</span>
+                <div key={y.taxYear}>
+                <div className="flex items-center gap-3 text-sm px-1">
+                  <span className="w-24 text-gray-400">{yearShown(y.taxYear)}</span>
                   <span className="flex-1 text-xs text-gray-600">{y.assessedValue != null ? `net about ${fmtMoney(Math.round(y.assessedValue)).replace(/\.00$/, '')}` : ''}</span>
                   <span className="text-gray-400 italic">≈ {fmtMoney(y.annualTax)}</span>
-                  <button onClick={() => onAddYear(y.taxYear)} className="text-xs text-amber-400 hover:text-amber-300 w-24 text-right">+ Real figure</button>
+                  <button onClick={() => toggle({ at: 'estimate', taxYear: y.taxYear })} className="text-xs text-amber-400 hover:text-amber-300 w-24 text-right">+ Real figure</button>
+                </div>
+                {yearHere('estimate', y.taxYear)}
                 </div>
               ))}
             </div>
@@ -487,25 +548,6 @@ export default function ParcelPanel({ property, taxes, defaults, payments = [], 
         );
       })()}
 
-      {(years.length > 1 || (showHistory && years.length > 0)) && (
-        <div className="card p-4">
-          <p className="section-label">{showHistory ? `Every year on file · ${years.length}` : 'History'}</p>
-          {showHistory && <p className="text-xs text-gray-500 mb-2">Open a year for its installments, values, special assessments, where it was read and its bill.</p>}
-          <div className="space-y-1">
-            {years.map(t => (
-              <div key={t.id} className="flex items-center gap-3 text-sm hover:bg-white/[0.02] rounded px-1">
-                <button onClick={() => onEditYear(t)} className="flex-1 min-w-0 flex items-center gap-3 text-left py-0.5">
-                  <span className="w-24 text-gray-300">{t.taxYear}</span>
-                  <span className="flex-1 text-xs text-gray-500 truncate">{[t.assessedValue != null ? `net ${fmtMoney(t.assessedValue)}` : '', showHistory && t.sourceNote ? t.sourceNote.replace(/\.$/, '') : ''].filter(Boolean).join(' · ')}</span>
-                  <span className="text-white">{fmtMoney(t.annualTaxAmount)}</span>
-                  <span className={`pill ${t.status === 'PAID' ? 'pill-green' : t.status === 'DELINQUENT' ? 'pill-red' : t.status === 'PARTIALLY_PAID' ? 'pill-amber' : 'pill-gray'}`}>{t.escrowLoanId ? 'Escrow' : t.status === 'PARTIALLY_PAID' ? 'Part paid' : t.status.charAt(0) + t.status.slice(1).toLowerCase()}</span>
-                </button>
-                {onOpenBill && <span className="w-10 text-right shrink-0">{t.hasDocument ? <button onClick={() => onOpenBill(t)} className="text-xs text-amber-400 hover:text-amber-300">Bill</button> : null}</span>}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -11,6 +11,39 @@
  */
 import { sameStreetAddress } from './taxLookupReport';
 
+export interface NoticeOrder { id: string; utilityAccountId: string | null; provider: string | null; accountLast4: string | null; kind: string; noticeDate: Date; cutoffDate: Date | null; createdAt: Date }
+
+/**
+ * Open notices a newer one of the same account takes the place of: a provider that sends a second shut-off notice (a
+ * later date, what is still owed now) has replaced the first, and both were listed as urgent — one with its date
+ * passed. The newest by the day it was sent stands. A past-due reminder never replaces a shut-off notice, and a newer
+ * one that states no date does not hide a date still ahead. Not matched to an account: the same company and last 4.
+ */
+export function replacedNotices(open: NoticeOrder[], now = new Date()): { id: string; by: NoticeOrder }[] {
+  const RANK: Record<string, number> = { PAST_DUE: 1, FINAL_NOTICE: 1, DISCONNECTION: 2 };
+  const key = (n: NoticeOrder) => n.utilityAccountId ?? (n.accountLast4 && n.provider ? `${n.provider.toLowerCase().replace(/[^a-z0-9]/g, '')}:${n.accountLast4}` : null);
+  const sent = (n: NoticeOrder) => n.noticeDate.toISOString().slice(0, 10);
+  const newer = (a: NoticeOrder, b: NoticeOrder) =>
+    sent(b).localeCompare(sent(a)) || (b.cutoffDate?.getTime() ?? 0) - (a.cutoffDate?.getTime() ?? 0) || b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id);
+  const groups = new Map<string, NoticeOrder[]>();
+  for (const n of open) { const k = key(n); if (k) groups.set(k, [...(groups.get(k) ?? []), n]); }
+  const today = new Date(now.toISOString().slice(0, 10)).getTime();
+  const out: { id: string; by: NoticeOrder }[] = [];
+  for (const list of groups.values()) {
+    const sorted = [...list].sort(newer);
+    sorted.forEach((n, i) => {
+      const by = sorted.slice(0, i).find(x => {
+        // A policy's cancellation is replaced only by another cancellation; a shut-off, by another shut-off.
+        if (n.kind === 'CANCELLATION' || x.kind === 'CANCELLATION') { if (n.kind !== x.kind) return false; }
+        else if ((RANK[x.kind] ?? 1) < (RANK[n.kind] ?? 1)) return false;
+        return !(n.cutoffDate && n.cutoffDate.getTime() >= today && !x.cutoffDate);
+      });
+      if (by) out.push({ id: n.id, by });
+    });
+  }
+  return out;
+}
+
 export type NoticeAccountKind = 'MORTGAGE' | 'STUDENT_LOAN' | 'LOAN' | 'CREDIT_CARD' | 'HOA' | 'INSURANCE' | 'TAXES' | 'UTILITY';
 
 const STUDENT = /mohela|nelnet|aidvantage|edfinancial|navient|great lakes|fedloan|student|ecsi|sallie mae|earnest|sofi/i;

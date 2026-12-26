@@ -180,7 +180,7 @@ function PropertyOpex({ propertyId, period }: { propertyId: string; period: Opex
                 <div className="flex flex-wrap gap-2 mt-2">
                   {data.property.apn
                     ? <button onClick={() => void lookupTax()} className="btn text-xs">Look up on the county site</button>
-                    : <Link to="/taxes" className="btn text-xs">Add the parcel number (Taxes → Parcel)</Link>}
+                    : <Link to={propertyId ? `/taxes?property=${propertyId}` : '/taxes'} className="btn text-xs">Add the parcel number (Taxes)</Link>}
                   <button onClick={() => void estimate('tax')} disabled={!!estimating} className="btn text-xs disabled:opacity-50">{estimating === 'tax' ? 'Estimating…' : 'Estimate it'}</button>
                 </div>
               )} />

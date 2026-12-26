@@ -3,7 +3,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { noticeAccountKind, pastDueSince, ownSender, TENANT_NOTICE } from '../../src/lib/noticeFacts';
+import { noticeAccountKind, pastDueSince, ownSender, replacedNotices, TENANT_NOTICE, type NoticeOrder } from '../../src/lib/noticeFacts';
 import { noticeLabel, noticeLine } from '../../../frontend/src/lib/noticeWords';
 
 const d = (s: string) => new Date(`${s}T12:00:00Z`);
@@ -72,4 +72,27 @@ test('said the way each debt works: how late and what comes next, not a shut-off
   const util = { ...base, kind: 'DISCONNECTION' as const, accountKind: 'UTILITY' as const, cutoffDate: '2026-12-11' };
   assert.equal(noticeLabel(util), 'Disconnection');
   assert.equal(noticeLine(util, '2026-12-11').text, 'Shut-off today');
+});
+
+test('the newest notice of an account stands; the ones before it are replaced', () => {
+  const today = d('2026-12-26');
+  const n = (id: string, sent: string, cutoff: string | null, p: Partial<NoticeOrder> = {}): NoticeOrder =>
+    ({ id, utilityAccountId: 'a1', provider: 'Sample Power', accountLast4: '7788', kind: 'DISCONNECTION', noticeDate: d(sent), cutoffDate: cutoff ? d(cutoff) : null, createdAt: d(sent), ...p });
+  const ids = (list: NoticeOrder[]) => replacedNotices(list, today).map(r => [r.id, r.by.id]);
+  // One passed two days ago, one five days ahead: the later letter is the one to answer.
+  assert.deepEqual(ids([n('first', '2026-12-10', '2026-12-24'), n('final', '2026-12-21', '2026-12-31')]), [['first', 'final']]);
+  // Both passed: the newest still stands.
+  assert.deepEqual(ids([n('first', '2026-12-02', '2026-12-16'), n('final', '2026-12-13', '2026-12-23')]), [['first', 'final']]);
+  // A newer letter with a nearer date stands, though the older one's is later.
+  assert.deepEqual(ids([n('old', '2026-12-01', '2026-12-30'), n('new', '2026-12-20', '2026-12-28')]), [['old', 'new']]);
+  // Another account of the same company at the same place keeps its own.
+  assert.deepEqual(ids([n('one', '2026-12-10', '2026-12-24'), n('two', '2026-12-21', '2026-12-31', { utilityAccountId: 'a2' })]), []);
+  // A past-due reminder does not replace a shut-off notice; a shut-off notice replaces the reminder before it.
+  assert.deepEqual(ids([n('shutoff', '2026-12-10', '2026-12-31'), n('reminder', '2026-12-20', null, { kind: 'PAST_DUE' })]), []);
+  assert.deepEqual(ids([n('reminder', '2026-12-01', null, { kind: 'PAST_DUE' }), n('shutoff', '2026-12-10', '2026-12-31')]), [['reminder', 'shutoff']]);
+  // A newer one that states no date does not hide a date still ahead.
+  assert.deepEqual(ids([n('dated', '2026-12-10', '2026-12-31'), n('undated', '2026-12-20', null)]), []);
+  // Not on an account yet: the same company and last 4.
+  const loose = { utilityAccountId: null };
+  assert.deepEqual(ids([n('x', '2026-12-10', '2026-12-24', loose), n('y', '2026-12-21', '2026-12-31', { ...loose, provider: 'SAMPLE POWER' }), n('z', '2026-12-22', '2026-12-31', { ...loose, accountLast4: null })]), [['x', 'y']]);
 });
