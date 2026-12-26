@@ -5,8 +5,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMptsDetails, parseMptsBill, mptsReport, mptsBillUrl } from '../../src/lib/mptsPage';
-import { pageText, billLinksIn } from '../../src/lib/taxLookupReport';
+import { parseMptsDetails, parseMptsBill, mptsReport, mptsBillUrl, mptsOriginalBillUrl } from '../../src/lib/mptsPage';
+import { pageText, billLinksIn, directPagesFor, billYearOf, sameTaxYear } from '../../src/lib/taxLookupReport';
 
 const dl = (pairs: [string, string][]) => `<dl class="dl-horizontal">${pairs.map(([k, v]) => `<dt>${k}</dt>\n<dd>${v}</dd>`).join('\n')}</dl>`;
 const inst = (status: string, delinq: string, due: string, paid: string, bal: string) =>
@@ -102,7 +102,38 @@ test('every year the county shows, the unpaid ones as their own years, the defau
   assert.deepEqual(d.coversYears, ['2024-2025', '2025-2026']);
 });
 
-test("a past year's bill is its original one", () => {
+test("a past year's bill is the one mailed that year: its own roll year, never this year's reprint", () => {
+  // Without a roll year the county answers with the year as it stands on this year's roll: for a year left unpaid, a
+  // reprint headed with this year — which a lookup put on every earlier year.
   assert.equal(mptsBillUrl('imperial', '012-345-678-000', 2024), 'https://apps.mptsweb.com/TaxBillv2/Default.aspx?County=imperial&Asmt=012345678000&TaxYear=2024&RollCat=CS&RollYr=&RollType=S');
   assert.match(mptsBillUrl('imperial', '012345678000', 2024, true), /&DisplayType=HTML$/);
+  assert.equal(mptsOriginalBillUrl('imperial', '012-345-678-000', 2024), 'https://apps.mptsweb.com/TaxBillv2/Default.aspx?County=imperial&Asmt=012345678000&TaxYear=2024&RollCat=CS&RollYr=2024&RollType=S');
+  const pages = directPagesFor('CA', 'Imperial', '012-345-678-000', '2026-12-26', 4)!;
+  assert.deepEqual(pages.map(p => p.fy), [2026, 2025, 2024, 2023]);
+  assert.match(pages[0].billPdf!, /TaxYear=2026&RollCat=CS&RollYr=&/, "the current year's roll is not closed: its own bill, no roll year");
+  for (const p of pages.slice(1)) assert.match(p.billPdf!, new RegExp(`TaxYear=${p.fy}&RollCat=CS&RollYr=${p.fy}&RollType=S$`));
+  assert.match(pages[1].bill!, /TaxYear=2025&RollCat=CS&RollYr=&RollType=S&DisplayType=HTML$/, 'the page read for its figures is unchanged');
+});
+
+// A bill as layoutText gives it (made-up parcel and figures, the county's layout).
+const billPdfText = (heading: number, stub: number) => `TBUN2 IMPERIAL COUNTY ${heading} - ${heading + 1} PROPERTY TAX BILL 12/25/2026
+SECURED TAX ROLL FOR FISCAL YEAR JULY 1, ${heading} - JUNE 30, ${heading + 1}
+ASSESSMENT: 012-345-678-000 TAX RATE AREA: 004000 Original bill date 08/21/${stub}
+35500 EL CENTRO ELEM 2015A 234600 0.018300 $42.92
+CUHSD 2016 SER 2019 BD 234600 0.015500 $36.36
+TAX YEAR: ${stub}`;
+
+test("a bill's year is the one its heading names; a reprint of an unpaid year is not that year's statement", () => {
+  assert.equal(billYearOf(billPdfText(2024, 2024)), '2024-2025');
+  const reprint = billPdfText(2026, 2025);
+  assert.equal(billYearOf(reprint), '2026-2027', 'the heading, not the stub');
+  assert.equal(sameTaxYear(billYearOf(reprint)!, '2025-2026'), false, "not 2025-26's statement");
+  assert.equal(sameTaxYear(billYearOf(reprint)!, '2026-27'), true);
+  assert.equal(billYearOf('COUNTY OF SAMPLE\n2025-26 ANNUAL SECURED PROPERTY TAX BILL\nTotal $1,234.56'), '2025-2026');
+  assert.equal(billYearOf('Secured property tax for FISCAL YEAR JULY 1, 2023 TO JUNE 30, 2024'), '2023-2024');
+  assert.equal(billYearOf('FISCAL YEAR 1999-00 SECURED'), '1999-2000');
+  // Names none plainly: the year it was asked for stands.
+  assert.equal(billYearOf('TAX YEAR: 2025\nCUHSD 2016 SER 2019 BD $36.36\n2016 - 2019 BONDS'), null);
+  assert.equal(billYearOf(''), null);
+  assert.equal(billYearOf('2024 - 2026 PROPERTY TAX BILL'), null, 'not one fiscal year');
 });

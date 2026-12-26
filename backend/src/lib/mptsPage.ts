@@ -153,9 +153,24 @@ export function parseMptsBill(text: string): MptsBill {
   return out;
 }
 
-/** A year's bill on apps.mptsweb.com: the PDF, or with `page` the accessible web page. A past year's bill is its original (current secured) one. */
+/**
+ * A year's bill on apps.mptsweb.com as it stands on this year's roll (no roll year): the PDF, or with `page` the
+ * accessible web page. For a past year left unpaid that is a reprint headed with this year ("2026 - 2027 PROPERTY
+ * TAX BILL" over the 2025-26 tax); for a past year paid, the county's error page. The bill mailed for a past year
+ * is mptsOriginalBillUrl.
+ */
 export function mptsBillUrl(county: string, asmt: string, fy: number, page = false): string {
   return `https://apps.mptsweb.com/TaxBillv2/Default.aspx?County=${encodeURIComponent(county)}&Asmt=${asmt.replace(/\D/g, '')}&TaxYear=${fy}&RollCat=CS&RollYr=&RollType=S${page ? '&DisplayType=HTML' : ''}`;
+}
+
+/**
+ * A past year's bill as it was mailed: the year's own roll (RollYr), headed with that year ("2024 - 2025 PROPERTY TAX
+ * BILL", its original bill date). Without the roll year a year left unpaid came back as this year's reprint, and a
+ * lookup put that on every earlier year, so each year's Bill opened a bill headed 2026 - 2027. The current year's
+ * roll answers this with an error page: its bill is the one its Tax Details page links.
+ */
+export function mptsOriginalBillUrl(county: string, asmt: string, fy: number): string {
+  return `https://apps.mptsweb.com/TaxBillv2/Default.aspx?County=${encodeURIComponent(county)}&Asmt=${asmt.replace(/\D/g, '')}&TaxYear=${fy}&RollCat=CS&RollYr=${fy}&RollType=S`;
 }
 
 export const fiscalLabel = (fy: number) => `${fy}-${fy + 1}`;

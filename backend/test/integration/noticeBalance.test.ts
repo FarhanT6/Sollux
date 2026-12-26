@@ -9,7 +9,15 @@ import { startApi, skip, OWNER, TEST_DB, type TestApi } from './server';
 
 let api: TestApi;
 const ids: Record<string, string> = {};
-const d = (s: string) => new Date(`${s}T00:00:00Z`);
+// The dates below are written as the account stood on Dec 1, 2026, the day before the notice's cut-off, and
+// moved to today by whole days, so every gap between them stays as written. A closed notice opens again only
+// while its cut-off is not long past (`reopenUncoveredNotices`, 14 days), so with the dates fixed the second
+// test went red two weeks after Dec 2, 2026.
+const DAY = 86_400_000;
+const shift = Math.floor(Date.now() / DAY) * DAY - Date.UTC(2026, 11, 1);
+const d = (s: string) => new Date(Date.parse(`${s}T00:00:00Z`) + shift);
+const ymd = (s: string) => d(s).toISOString().slice(0, 10);
+const long = (s: string) => d(s).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 
 before(async () => {
   if (skip) return;
@@ -36,8 +44,8 @@ test("a notice's balance finds the fees charged since the newest bill", { skip }
   const { recordNotice } = await import('../../src/services/noticeTracker');
   // The November notice: $380 left of September + a $49 door-hanger fee + its own $20 penalty = $449, shut-off Dec 2.
   const n = await recordNotice(ids.user, ids.acct, {
-    documentKind: 'past_due_notice', statementDate: '2026-11-12', penaltyDate: '2026-12-02', previousBalance: 449, statedTotalDue: 449, lateFee: 20,
-    providerName: 'Sample Water District', alerts: ['Late notice: $449.00 due by 5 PM Dec 2, 2026 or water service is discontinued'],
+    documentKind: 'past_due_notice', statementDate: ymd('2026-11-12'), penaltyDate: ymd('2026-12-02'), previousBalance: 449, statedTotalDue: 449, lateFee: 20,
+    providerName: 'Sample Water District', alerts: [`Late notice: $449.00 due by 5 PM ${long('2026-12-02')} or water service is discontinued`],
   } as any, { quiet: true });
   assert.equal(n?.status, 'OPEN');
   const sep = await api.db.statement.findUniqueOrThrow({ where: { id: ids.sep } });
