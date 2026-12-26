@@ -31,14 +31,14 @@ import {
 } from '../lib/pnlStatement';
 import { printable, wrap } from './rentLedger';
 import { designPnlPdf, figureHeads, type DesignInput } from './pnlPdfDesign';
-import { taxCoverage, insuranceCoverage, taxYearMonths, type PolicyTermIn } from '../lib/pnlCoverage';
+import { FEE_KEY, taxCoverage, insuranceCoverage, taxYearMonths, type PolicyTermIn } from '../lib/pnlCoverage';
+import { yearInstallments } from '../lib/propertyTaxRules';
 import { assessmentCap, annualFromPolicy } from '../lib/propertyOutlook';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const num = (v: unknown) => (v == null ? 0 : Number(v));
 const ym = (d: Date) => d.toISOString().slice(0, 7);
 const picksKey = (userId: string, propertyId: string) => `pnl-picks:${userId}:${propertyId}`;
-export const FEE_KEY = 'late-fees-penalties';
 const FEE_LABEL = 'Late fees and penalties';
 /** A charge line that is a late fee or penalty (counted with the bill's penalties and fees, not on its own). */
 const FEE_TEXT = /\blate\b|penalt|\bfinance charge\b|\binterest charge\b|returned (check|payment)|\bnsf\b|reconnect|disconnect|door ?hanger|collection fee/i;
@@ -353,11 +353,35 @@ const financeChargeOf = (notes: string | null | undefined) => { const m = String
 async function coverage(propertyId: string, months: string[], start: Date) {
   const prop = await db.property.findUnique({ where: { id: propertyId }, select: { state: true, acquisitionDate: true } });
   const since = prop?.acquisitionDate && prop.acquisitionDate > start ? isoDay(prop.acquisitionDate) : null;
-  const taxRows = await db.taxAssessment.findMany({ where: { propertyId }, select: { id: true, taxYear: true, annualTaxAmount: true, escrowLoanId: true } });
+  const taxRows = await db.taxAssessment.findMany({
+    where: { propertyId },
+    select: {
+      id: true, taxYear: true, annualTaxAmount: true, escrowLoanId: true, status: true, penaltiesOwed: true, balanceOwed: true, lookedUpAt: true,
+      installment1Amount: true, installment1Delinquent: true, installment1Paid: true, installment2Amount: true, installment2Delinquent: true, installment2Paid: true,
+      payments: { where: { kind: 'INSTALLMENT' }, select: { installment: true, amount: true, fee: true } },
+    },
+  });
+  const asOf = isoDay(new Date());
+  /** The year's installments and the late penalty on each (lib/propertyTaxRules.ts). */
+  const yearIn = (y: typeof taxRows[number]) => {
+    const day = (d: Date | null) => (d ? isoDay(d) : null), figure = (v: unknown) => (v == null ? null : num(v as any));
+    const logged = (i: 1 | 2) => { const of = y.payments.filter(p => (p.installment ?? 1) === i); return of.length ? r2(of.reduce((t, p) => t + num(p.amount) + num(p.fee), 0)) : null; };
+    return {
+      id: y.id, taxYear: y.taxYear, annual: num(y.annualTaxAmount), escrowed: !!y.escrowLoanId,
+      ...yearInstallments(prop?.state, {
+        taxYear: y.taxYear, status: y.status, annual: num(y.annualTaxAmount),
+        amounts: [figure(y.installment1Amount), figure(y.installment2Amount)],
+        delinquent: [day(y.installment1Delinquent), day(y.installment2Delinquent)],
+        paid: [day(y.installment1Paid), day(y.installment2Paid)],
+        logged: [logged(1), logged(2)],
+        penaltiesOwed: figure(y.penaltiesOwed), balanceOwed: figure(y.balanceOwed), lookedUpAt: day(y.lookedUpAt),
+      }, asOf),
+    };
+  };
   let tax: ReturnType<typeof taxCoverage> | null = null;
   if (taxRows.some(y => num(y.annualTaxAmount) > 0)) {
     const fiscal = taxRows.some(y => taxYearMonths(y.taxYear)?.fiscal) || (!taxRows.some(y => taxYearMonths(y.taxYear)) && prop?.state === 'CA');
-    tax = taxCoverage(taxRows.map(y => ({ id: y.id, taxYear: y.taxYear, annual: num(y.annualTaxAmount), escrowed: !!y.escrowLoanId })), months,
+    tax = taxCoverage(taxRows.map(yearIn), months,
       { fiscal, capPct: assessmentCap(prop?.state ?? '', false).pct, since, link: `/portfolio/${propertyId}?tab=Tax` });
   }
   // Policies, and premium finance agreements on the insurance accounts (a policy with no premium on file takes its loan's).

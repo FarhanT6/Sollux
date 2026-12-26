@@ -48,7 +48,8 @@ import { useDataRefresh } from '../lib/dataChanged';
 import { useSyncRun, syncRunLine } from '../lib/useSyncRun';
 import FinancedOnBill from '../components/utility/FinancedOnBill';
 import PromisedCredits from '../components/utility/PromisedCredits';
-import type { PromisedCreditT } from '../api/client';
+import type { PromisedCreditT, AutopaySkip } from '../api/client';
+import { autopaySkipWords, autopayCanForce } from '../lib/autopayWords';
 import TodoList from '../components/todos/TodoList';
 import Overlay from '../components/ui/Overlay';
 
@@ -1331,6 +1332,10 @@ export default function UtilityDetailPage() {
   const autopayDay = (due: string) => { const d = new Date(`${String(due).slice(0, 10)}T12:00:00Z`); d.setUTCDate(d.getUTCDate() - Number(account?.autopayDaysBefore ?? 0)); return d.toISOString().slice(0, 10); };
   const onAutopay = (s: any) => !!account?.autopay && !!s?.dueDate && String(s.dueDate).slice(0, 10) >= String(account.autopaySince ?? '').slice(0, 10);
   const autopayFrom = account?.autopayBankAccount ? ` from ${account.autopayBankAccount.name}${account.autopayBankAccount.last4 ? ` ··${account.autopayBankAccount.last4}` : ''}` : '';
+  // A bill on autopay whose day has passed and that Sollux did not record as paid, with why (backend lib/autopay.ts
+  // autopayReview, sent with the account): the page said "Autopay takes it Dec 24" two days after, nothing recorded.
+  const autopaySkips: AutopaySkip[] = (account as any)?.autopaySkipped ?? [];
+  const autopayMissed = (s: any): AutopaySkip | null => (onAutopay(s) && autopayDay(s.dueDate) < todayISO() ? autopaySkips.find(k => k.statementId === s.id) ?? null : null);
   const latestTotalDue = isLatestPaid
     ? 0
     : (() => {
@@ -1623,9 +1628,17 @@ export default function UtilityDetailPage() {
                       09/09/2026" — is the date that actually costs money, and
                       it always comes from the newest bill, so it rolls
                       forward on its own as each new bill imports. */}
-                  {onAutopay(latestStmt) && !isLatestPaid && (
+                  {onAutopay(latestStmt) && !isLatestPaid && (autopayDay(latestStmt.dueDate) < todayISO() ? (() => {
+                    const k = autopayMissed(latestStmt);
+                    return (
+                      <span className="block text-amber-300">
+                        Autopay&rsquo;s day was {fmtDate(autopayDay(latestStmt.dueDate), 'MMM d')}, and it is not recorded as paid{k ? `: ${autopaySkipWords(k, account?.providerName ?? 'The provider')}` : '.'}{' '}
+                        <button onClick={() => setAutopayOpen(true)} className="underline hover:text-amber-200">{k && autopayCanForce(k) ? 'Autopay paid it…' : 'Review autopay…'}</button>
+                      </span>
+                    );
+                  })() : (
                     <span className="block text-emerald-400">Autopay takes it {fmtDate(autopayDay(latestStmt.dueDate), 'MMM d')}{autopayFrom}</span>
-                  )}
+                  ))}
                   {latestStmt?.penaltyDate && !isLatestPaid && (() => {
                     // A shut-off notice's cut-off goes on the bill it is about (applyPastDueNotice): that
                     // date is when service stops, not a penalty ("Pay by Dec 2 to avoid a penalty" was a
@@ -2322,7 +2335,12 @@ export default function UtilityDetailPage() {
                         ) : s.dueDate ? (
                           <>
                             <p className="text-xs text-gray-500">Due {fmtDate(s.dueDate, 'MMM d')}</p>
-                            {onAutopay(s) && <p className="text-[11px] text-emerald-500">Autopay {fmtDate(autopayDay(s.dueDate), 'MMM d')}</p>}
+                            {onAutopay(s) && (() => {
+                              const k = autopayMissed(s);
+                              return k
+                                ? <button onClick={() => setAutopayOpen(true)} title={autopaySkipWords(k, account?.providerName ?? 'The provider')} className="block ml-auto text-[11px] text-amber-300 hover:text-amber-200">Autopay {fmtDate(autopayDay(s.dueDate), 'MMM d')} · not recorded</button>
+                                : <p className="text-[11px] text-emerald-500">Autopay {fmtDate(autopayDay(s.dueDate), 'MMM d')}</p>;
+                            })()}
                           </>
                         ) : totalDue != null && totalDue <= 0.01 ? (
                           // A bill that asks for nothing prints no due date.

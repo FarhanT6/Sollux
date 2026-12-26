@@ -257,10 +257,61 @@ export function redemptionEstimate(state: string | null | undefined, d: { tax: n
   return null;
 }
 
+/** A late installment's penalty and cost. The 10% is cut to the cent, not rounded, as California's county bills print it ($31.05 on $310.59). */
+export const latePenalty = (rule: Pick<InstallmentRule, 'penaltyRate' | 'cost'>, amount: number) => r2(Math.floor(amount * rule.penaltyRate * 100 + 1e-6) / 100 + rule.cost);
+
+export interface YearInstallments {
+  taxYear: string; status: string | null; annual: number;
+  /** Each installment, 1st then 2nd: its own figure, the day it turns delinquent, when it was paid, and what a logged payment of it came to (fee included). */
+  amounts: [number | null, number | null];
+  delinquent: [string | null, string | null];
+  paid: [string | null, string | null];
+  logged: [number | null, number | null];
+  /** What the county showed owing beyond the installments, its whole balance, and when it was read. */
+  penaltiesOwed: number | null; balanceOwed: number | null; lookedUpAt: string | null;
+}
+
+/**
+ * A tax year's two installments (null where the state bills the year once) and the late penalty and cost on each:
+ * what a logged payment came to beyond the installment, else the county's own figure shared over the installments it
+ * is for by the state's rule. A penalty nobody has shown is not made up: an installment only marked paid, or not
+ * marked though its date has passed, is its own figure.
+ */
+export function yearInstallments(state: string | null | undefined, y: YearInstallments, asOf: string): { installments: [number, number] | null; penalties: [number, number] } {
+  const cal = calendarFor(state, y.taxYear);
+  const [a, b] = y.amounts, first = r2(y.annual / 2);
+  const installments: [number, number] | null = a && b && Math.abs(a + b - y.annual) < 0.02 ? [a, b]
+    : cal?.installments.length === 2 ? [first, r2(y.annual - first)] : null;
+  const penalties: [number, number] = [0, 0];
+  const parts = ([0, 1] as const).flatMap(i => {
+    const amount = y.amounts[i] || (installments ? installments[i] : i === 0 ? y.annual : null);
+    if (!amount) return [];
+    const rule = cal?.installments[i] ?? null;
+    return [{ i, amount, rule, after: y.delinquent[i] ?? rule?.delinquentAfter ?? null, paid: y.paid[i], logged: y.logged[i], byRule: rule ? latePenalty(rule, amount) : 0 }];
+  });
+  for (const p of parts) if (p.logged != null) penalties[p.i] = Math.max(0, r2(p.logged - p.amount));
+
+  if (!(y.penaltiesOwed && y.penaltiesOwed > 0)) return { installments, penalties };
+  // The county's figure is for what was late and still owing when it was read; on a year paid since, for what was paid late.
+  const read = y.lookedUpAt ?? asOf;
+  const late = parts.filter(p => p.logged == null && p.after && read > p.after);
+  // Part paid with no dates on file: the 1st is the one paid.
+  const firstPaid = y.status === 'PARTIALLY_PAID' && !y.paid[0] && !y.paid[1] && parts.length > 1;
+  const owing = y.status === 'PAID' ? [] : late.filter(p => (!p.paid || p.paid > read) && !(firstPaid && p.i === 0));
+  const claims = owing.length ? owing : late.filter(p => !p.paid || p.paid > p.after!);
+  // A bill read with the penalty already inside its installments: the balance is no more than they are.
+  if (!claims.length || (y.balanceOwed && y.balanceOwed > 0 && y.balanceOwed <= claims.reduce((t, p) => t + p.amount, 0) + 0.02)) return { installments, penalties };
+  const weight = (p: typeof claims[number]) => (claims.every(c => c.byRule > 0) ? p.byRule : p.amount);
+  const all = claims.reduce((t, p) => t + weight(p), 0);
+  let left = y.penaltiesOwed;
+  claims.forEach((p, k) => { const v = k === claims.length - 1 ? r2(left) : r2(y.penaltiesOwed! * weight(p) / all); penalties[p.i] = v; left -= v; });
+  return { installments, penalties };
+}
+
 /** Where one installment stands on `asOf`, with the penalty it carries once delinquent. */
 export function installmentStatus(rule: InstallmentRule, amount: number | null, paid: string | null, asOf: string): { state: 'paid' | 'upcoming' | 'due' | 'delinquent'; penalty: number } {
   if (paid) return { state: 'paid', penalty: 0 };
-  if (asOf > rule.delinquentAfter) return { state: 'delinquent', penalty: amount != null ? r2(amount * rule.penaltyRate + rule.cost) : 0 };
+  if (asOf > rule.delinquentAfter) return { state: 'delinquent', penalty: amount != null ? latePenalty(rule, amount) : 0 };
   if (asOf >= rule.due) return { state: 'due', penalty: 0 };
   return { state: 'upcoming', penalty: 0 };
 }

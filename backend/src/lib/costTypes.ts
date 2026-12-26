@@ -22,6 +22,8 @@ export interface LedgerLine {
   schedule?: Record<string, number>;
   /** Logged expenses, one by one, so they can be edited. */
   items?: LedgerItem[];
+  /** The account is closed: no more bills are expected. */
+  closed?: boolean;
 }
 
 // Insurance billed on an account filed as something else: premium finance
@@ -78,29 +80,4 @@ export function shiftMonth(month: string, by: number): string {
   const [y, m] = month.split('-').map(Number);
   const t = y * 12 + (m - 1) + by;
   return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}`;
-}
-
-/**
- * What a bill line is expected to charge in a month, from its own history:
- * the same month a year before (seasons, and accounts billed every other
- * month, come out right), else the average month since its first bill in
- * the year before. Nothing on record means nothing expected.
- */
-export function expectedCharge(charged: Record<string, number>, month: string): number {
-  const lastYear = charged[shiftMonth(month, -12)];
-  if (lastYear) return r2(lastYear);
-  let first: number | null = null, total = 0;
-  for (let k = 12; k >= 1; k--) {
-    const v = charged[shiftMonth(month, -k)] ?? 0;
-    if (first == null && v) first = k;
-    total += v;
-  }
-  return first ? r2(total / first) : 0;
-}
-
-/** A logged cost (repairs, management) expected per month: the year before's monthly average. */
-export function expectedAverage(charged: Record<string, number>, month: string): number {
-  let total = 0;
-  for (let k = 1; k <= 12; k++) total += charged[shiftMonth(month, -k)] ?? 0;
-  return r2(total / 12);
 }

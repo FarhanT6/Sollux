@@ -7,11 +7,24 @@
  *
  * A stretch no year or policy on file covers is a gap: estimated from the nearest one (a tax year moved by the
  * state's cap a year), named, and offered to the owner — look it up or add it, set a figure, or leave it out. Before
- * the property was bought nothing is missing. Pure.
+ * the property was bought nothing is missing.
+ *
+ * A tax year billed in two installments is each installment over its own six months, with the late penalty and cost on
+ * it (a charge of its own, left out with the late fees), so January to June 2026 is 2025-26's 2nd installment as the
+ * county's bill has it. Months are cut from the running total, never each rounded: a twelfth rounded and added six
+ * times read a $683.12 year's half as $341.58, not $341.56. Pure.
  */
 import type { PnlLine } from './pnlStatement';
 
-export interface TaxYearIn { id: string; taxYear: string; annual: number; escrowed?: boolean }
+export interface TaxYearIn {
+  id: string; taxYear: string; annual: number; escrowed?: boolean;
+  /** Its two installments (the first six months' and the last six's); none where the year is billed once. */
+  installments?: [number, number] | null;
+  /** The late penalty and cost on each. */
+  penalties?: [number, number];
+}
+/** The charge kind every line's late fees and penalties go under. */
+export const FEE_KEY = 'late-fees-penalties';
 export interface PolicyTermIn {
   key: string; label: string;
   /** The term, as dates (YYYY-MM-DD): from its first day up to (not including) its last. */
@@ -39,6 +52,8 @@ export interface CoverGap {
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
+/** A figure over `k` months to the cent, cut from the running total so any stretch from its start adds up. */
+const over = (total: number, k: number) => Array.from({ length: k }, (_, i) => r2(r2((total * (i + 1)) / k) - r2((total * i) / k)));
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const ym = (y: number, m: number) => { const d = new Date(Date.UTC(y, m - 1, 1)); return d.toISOString().slice(0, 7); };
 const money = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -80,9 +95,20 @@ export function taxCoverage(years: TaxYearIn[], months: string[], o: { fiscal: b
     const mine = c.months.filter(m => shown.includes(m));
     if (!mine.length) continue;
     mine.forEach(m => covered.add(m));
-    const m = zero();
-    for (const mo of mine) m[mo] = r2(y.annual / 12);
-    lines.push({ key: `cover:tax:${y.id}`, label: `Tax year ${y.taxYear}`, sub: `${mine.length < 12 ? `${periodWords(mine)} only, ${mine.length} of its 12 months` : periodWords(mine)} · ${money(y.annual)} for the tax year`, link: o.link ?? null, months: m, ...(y.escrowed ? { escrowed: true } : {}) });
+    const byHalf = (v: [number, number]) => (y.installments ? [...over(v[0], 6), ...over(v[1], 6)] : over(r2(v[0] + v[1]), 12));
+    const taxBy = y.installments ? byHalf(y.installments) : over(y.annual, 12), lateBy = byHalf(y.penalties ?? [0, 0]);
+    const tax = zero(), late = zero(), m = zero();
+    c.months.forEach((mo, i) => { if (mine.includes(mo)) { tax[mo] = taxBy[i]; late[mo] = lateBy[i]; m[mo] = r2(taxBy[i] + lateBy[i]); } });
+    const lateTotal = r2(Object.values(late).reduce((a, v) => a + v, 0));
+    lines.push({
+      key: `cover:tax:${y.id}`, label: `Tax year ${y.taxYear}`, link: o.link ?? null, months: m,
+      sub: `${mine.length < 12 ? `${periodWords(mine)} only, ${mine.length} of its 12 months` : periodWords(mine)} · ${money(y.annual)} for the tax year${lateTotal > 0 ? `, ${money(lateTotal)} late penalties in these months` : ''}`,
+      ...(lateTotal > 0 ? { charges: [
+        { key: 'tax', label: 'Tax', months: tax, total: r2(Object.values(tax).reduce((a, v) => a + v, 0)), bills: 1 },
+        { key: FEE_KEY, label: 'Late penalties and costs', months: late, total: lateTotal, bills: 1, fee: true },
+      ] } : {}),
+      ...(y.escrowed ? { escrowed: true } : {}),
+    });
   }
   // The months no year on file covers, by the year that would.
   const missing = new Map<number, string[]>();
@@ -98,8 +124,9 @@ export function taxCoverage(years: TaxYearIn[], months: string[], o: { fiscal: b
     const annual = near ? r2(near.y.annual * (o.capPct ? Math.pow(1 + o.capPct / 100, fy - near.c.start) : 1)) : 0;
     const key = `cover:tax-missing:${label}`;
     const m = zero();
-    for (const mo of list) m[mo] = r2(annual / 12);
-    const est = r2(list.length * r2(annual / 12));
+    const by = over(annual, 12);
+    for (const mo of list) { const [yy, mm] = mo.split('-').map(Number); m[mo] = by[(yy - fy) * 12 + mm - (o.fiscal ? 7 : 1)]; }
+    const est = r2(list.reduce((a, mo) => a + m[mo], 0));
     lines.push({
       key, label: `Tax year ${label}${near ? ' (estimated)' : ''}`, link: o.link ?? null, months: m, missing: true,
       sub: near ? `not on file — from ${near.y.taxYear}${o.capPct && fy !== near.c.start ? ` at the ${o.capPct}% a year cap` : ''} (${money(annual)} for the year)` : 'not on file',
@@ -122,6 +149,16 @@ function daysShown(months: string[], since?: string | null): number[] {
   return out;
 }
 
+/** Consecutive days by month, each as the days counted from `start` it runs from and to. */
+function dayRuns(days: number[], start: number): Map<string, [number, number]> {
+  const out = new Map<string, [number, number]>();
+  for (const d of days) {
+    const m = iso(d).slice(0, 7), at = Math.round((d - start) / DAY);
+    out.set(m, [out.get(m)?.[0] ?? at, at + 1]);
+  }
+  return out;
+}
+
 /**
  * Each policy term's premium over its days in the months shown (and its finance charge, a kind of charge of its own),
  * and an estimate for the days no term covers, from the nearest term's daily premium.
@@ -138,13 +175,10 @@ export function insuranceCoverage(terms: PolicyTermIn[], months: string[], o: { 
   for (const s of spans) {
     const prem = zero(), fin = zero();
     let n = 0;
-    for (const d of days) {
-      if (d < s.a || d >= s.b) continue;
-      const m = iso(d).slice(0, 7);
-      prem[m] += s.daily; fin[m] += s.fin; n++;
+    for (const [m, [from, to]] of dayRuns(days.filter(d => d >= s.a && d < s.b), s.a)) {
+      prem[m] = r2(r2(s.daily * to) - r2(s.daily * from)); fin[m] = r2(r2(s.fin * to) - r2(s.fin * from)); n += to - from;
     }
     if (!n) continue;
-    for (const m of months) { prem[m] = r2(prem[m]); fin[m] = r2(fin[m]); }
     const total = Object.fromEntries(months.map(m => [m, r2(prem[m] + fin[m])]));
     const sum = (r: Record<string, number>) => r2(Object.values(r).reduce((a, v) => a + v, 0));
     const termDays = Math.round((s.b - s.a) / DAY);
@@ -180,8 +214,7 @@ export function insuranceCoverage(terms: PolicyTermIn[], months: string[], o: { 
     const a = st[0], b = st[st.length - 1];
     const near = [...pool].sort((p, q) => Math.min(Math.abs(p.a - b), Math.abs(p.b - a)) - Math.min(Math.abs(q.a - b), Math.abs(q.b - a)))[0];
     const m = zero();
-    for (const d of st) m[iso(d).slice(0, 7)] += near.daily;
-    for (const mo of months) m[mo] = r2(m[mo]);
+    for (const [mo, [from, to]] of dayRuns(st, a)) m[mo] = r2(r2(near.daily * to) - r2(near.daily * from));
     const est = r2(Object.values(m).reduce((x, v) => x + v, 0));
     const key = `cover:policy-missing:${pool[0].x.key}:${iso(a)}`;
     const period = `${dayWords(iso(a))} – ${dayWords(iso(b))}`;

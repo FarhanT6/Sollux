@@ -1,7 +1,7 @@
 /** Property tax rules by state: installment dates, defaults, redemption, sale dates. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { calendarFor, defaultTimeline, redemptionEstimate, nextBusinessDay, monthsFrom, installmentStatus, firstYear } from '../../src/lib/propertyTaxRules';
+import { calendarFor, defaultTimeline, redemptionEstimate, nextBusinessDay, monthsFrom, installmentStatus, firstYear, yearInstallments, type YearInstallments } from '../../src/lib/propertyTaxRules';
 
 test('California fiscal year: Nov 1 / Dec 10 and Feb 1 / Apr 10, weekends move to Monday', () => {
   const cal = calendarFor('CA', '2026-2027')!;
@@ -135,4 +135,36 @@ test('bills the lookup downloaded add their years when the site gave none, and f
   assert.equal(m.fromBills, 0);
   // Nothing read: still not found.
   assert.equal(mergeBillYears(null, [{ taxYear: null }]).report.found, false);
+});
+
+const YEAR: YearInstallments = {
+  taxYear: '2025-2026', status: 'DELINQUENT', annual: 621.18, amounts: [310.59, 310.59], delinquent: ['2025-12-10', '2026-04-10'],
+  paid: [null, null], logged: [null, null], penaltiesOwed: 72.1, balanceOwed: 693.28, lookedUpAt: '2026-12-20',
+};
+const late = (o: Partial<YearInstallments>, asOf = '2026-12-26') => yearInstallments('CA', { ...YEAR, ...o }, asOf).penalties;
+
+test('the 10% on a late installment is cut to the cent, as the county prints it', () => {
+  const i2 = calendarFor('CA', '2025-2026')!.installments[1];
+  assert.equal(installmentStatus(i2, 310.59, null, '2026-12-26').penalty, 41.05, '$31.05 and the $10 cost');
+  assert.equal(installmentStatus({ ...i2, cost: 0 }, 300, null, '2026-12-26').penalty, 30);
+});
+
+test('the county’s late penalties go on the installments they are for', () => {
+  assert.deepEqual(yearInstallments('CA', YEAR, '2026-12-26'), { installments: [310.59, 310.59], penalties: [31.05, 41.05] });
+  // Read in January: only the 1st was late, whatever has passed since.
+  assert.deepEqual(late({ lookedUpAt: '2026-01-05', penaltiesOwed: 31.05, balanceOwed: 652.23 }), [31.05, 0]);
+  // The 1st paid on time: the 2nd's alone. Part paid with no dates: the same.
+  assert.deepEqual(late({ status: 'PARTIALLY_PAID', paid: ['2025-12-01', null], penaltiesOwed: 41.05, balanceOwed: 351.64 }), [0, 41.05]);
+  assert.deepEqual(late({ status: 'PARTIALLY_PAID', penaltiesOwed: 41.05, balanceOwed: 351.64 }), [0, 41.05]);
+  // Paid off since (a redemption gives no installment dates): the year still carried them.
+  assert.deepEqual(late({ status: 'PAID' }), [31.05, 41.05]);
+});
+
+test('a logged payment says what was paid late; nothing is made up without a figure', () => {
+  assert.deepEqual(late({ logged: [310.59, 351.64], paid: ['2025-12-01', '2026-05-01'], status: 'PAID' }), [0, 41.05]);
+  assert.deepEqual(late({ penaltiesOwed: null, balanceOwed: null }), [0, 0], 'past its date and not marked paid, but no penalty on file');
+  assert.deepEqual(late({ amounts: [341.64, 351.64], annual: 693.28 }), [0, 0], 'a bill read with the penalties inside its installments');
+  // One figure for the year, no installments on file: halves by the state; billed once elsewhere.
+  assert.deepEqual(yearInstallments('CA', { ...YEAR, amounts: [null, null] }, '2026-12-26').installments, [310.59, 310.59]);
+  assert.equal(yearInstallments('FL', { ...YEAR, taxYear: '2025', amounts: [null, null] }, '2026-12-26').installments, null);
 });

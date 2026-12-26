@@ -83,6 +83,25 @@ test('a record the owner deletes is not recorded again; the real payment logged 
   assert.equal(Number((await api.db.statement.findUniqueOrThrow({ where: { id: ids.first } })).amountPaid), 194.4);
 });
 
+test('a pending payment does not take autopay\'s place; the account page says why a bill on autopay is not recorded', { skip }, async () => {
+  const { settleAutopay } = await import('../../src/services/autopay');
+  // Another line on autopay, its bill due five days ago; the owner logged the carrier's draft as pending.
+  const today = d(iso(new Date()));
+  const line = await api.db.utilityAccount.create({ data: { propertyId: ids.property, providerName: 'Sample Wireless 2', providerSlug: 'gmail-fallback', category: 'PHONE', accountNumber: '****5432' } });
+  const due = new Date(today.getTime() - 5 * DAY);
+  const st = await api.db.statement.create({ data: { utilityAccountId: line.id, statementDate: new Date(today.getTime() - 24 * DAY), dueDate: due, amountDue: 88.25, rawDataJson: { source: 'email' } } });
+  await api.db.payment.create({ data: { utilityAccountId: line.id, statementId: st.id, amount: 88.25, paymentDate: due, status: 'PENDING', notes: 'Autopay scheduled' } });
+  const on = await fetch(`${api.url}/api/utilities/${line.id}/autopay`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ autopay: true, since: iso(due) }) }).then(r => r.json() as Promise<{ recorded: { statementId: string }[] }>);
+  assert.deepEqual(on.recorded.map(l => l.statementId), [st.id], 'a pending payment pays nothing: autopay records the bill');
+  await settleAutopay(line.id);
+  const pays = await api.db.payment.findMany({ where: { utilityAccountId: line.id }, orderBy: { status: 'asc' } });
+  assert.deepEqual(pays.map(p => [p.status, p.paymentMethod]), [['PAID', 'AUTOPAY'], ['PENDING', null]], "autopay's record stays beside the pending one");
+
+  // The first line: its second bill's record was deleted by the owner, so the page says so; the first is paid.
+  const page = await fetch(`${api.url}/api/utilities/${ids.phone}`).then(r => r.json() as Promise<{ autopaySkipped: { statementId: string; reason: string }[] }>);
+  assert.deepEqual(page.autopaySkipped.map(k => [k.statementId, k.reason]), [[ids.second, 'removed']]);
+});
+
 test('the pay planner takes the next autopay bill from the account autopay draws on', { skip }, async () => {
   const { buildPayPlan } = await import('../../src/lib/payPlan');
   await api.db.bankBalance.create({ data: { bankAccountId: ids.bank, balance: 2_000, asOfDate: new Date() } as any });

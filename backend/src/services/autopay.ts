@@ -12,7 +12,10 @@
  * Recorded once per bill: one the owner deletes is remembered (`app_settings`
  * `autopay-removed:<account id>`) and not recorded again, and one marked as came back (FAILED) stays
  * as it is. When the real payment is logged as well (by hand, by the next bill's "payments received",
- * a portal's history), the record steps aside for it: the same amount within $1 and 5 days.
+ * a portal's history), the record steps aside for it: the same amount within $1 and 5 days — a payment that
+ * pays the bill, never one still pending (it deleted the record for a pending one, which pays nothing, and
+ * the bill read overdue for good). A record set aside is remembered apart (`autopay-replaced:<account id>`):
+ * if that payment stops paying the bill, the bill is listed as such, not as one the owner deleted.
  *
  * Run on the hour by the workers (`settleAllAutopay`), when the account page loads, and when autopay
  * is turned on or changed (with `dryRun`, to show the owner what will be recorded first).
@@ -28,11 +31,17 @@ import { autopayReview, autopayMarker, AUTOPAY_MARKED as MARKED, type AutopayLin
 
 const DAY = 86_400_000;
 const removedKey = (accountId: string) => `autopay-removed:${accountId}`;
+const replacedKey = (accountId: string) => `autopay-replaced:${accountId}`;
 
-async function removedFor(accountId: string): Promise<Set<string>> {
-  const row = await db.appSetting.findUnique({ where: { key: removedKey(accountId) } }).catch(() => null);
+async function idsAt(key: string): Promise<Set<string>> {
+  const row = await db.appSetting.findUnique({ where: { key } }).catch(() => null);
   try { return new Set(row ? (JSON.parse(row.value) as string[]) : []); } catch { return new Set(); }
 }
+async function keepIds(key: string, ids: Set<string>): Promise<void> {
+  const value = JSON.stringify([...ids].slice(-200));
+  await db.appSetting.upsert({ where: { key }, create: { key, value }, update: { value } });
+}
+const removedFor = (accountId: string) => idsAt(removedKey(accountId));
 
 /** A recorded autopay payment the owner deleted: not recorded again for that bill. */
 export async function rememberAutopayRemoved(accountId: string, notes: string | null): Promise<void> {
@@ -41,8 +50,7 @@ export async function rememberAutopayRemoved(accountId: string, notes: string | 
   const set = await removedFor(accountId);
   if (set.has(id)) return;
   set.add(id);
-  const value = JSON.stringify([...set].slice(-200));
-  await db.appSetting.upsert({ where: { key: removedKey(accountId) }, create: { key: removedKey(accountId), value }, update: { value } });
+  await keepIds(removedKey(accountId), set);
 }
 
 /**
@@ -66,7 +74,7 @@ export async function reviewAutopay(utilityAccountId: string, opts: { today?: Da
   const since = opts.override?.since ?? a.autopaySince ?? today;
   const daysBefore = opts.override?.daysBefore ?? a.autopayDaysBefore;
   const floor = new Date(Math.max(since.getTime(), today.getTime() - 400 * DAY));
-  const [bills, payments, removed] = await Promise.all([
+  const [bills, payments, removed, replaced] = await Promise.all([
     db.statement.findMany({
       where: { utilityAccountId, dueDate: { gte: floor } },
       select: { id: true, statementDate: true, dueDate: true, amountDue: true, trueUpDeferred: true, paidOverride: true, isDownPayment: true, pastDueCarried: true },
@@ -76,39 +84,40 @@ export async function reviewAutopay(utilityAccountId: string, opts: { today?: Da
       select: { id: true, statementId: true, amount: true, paymentDate: true, status: true, notes: true, paymentMethod: true },
     }),
     removedFor(utilityAccountId),
+    idsAt(replacedKey(utilityAccountId)),
   ]);
   const pays = payments.map(p => ({ ...p, amount: Number(p.amount) }));
   // The owner says these were paid by autopay after all: their own mark and deletion step aside.
   const force = new Set((opts.force ?? []).filter(id => bills.some(b => b.id === id)));
   if (force.size) {
-    for (const id of force) removed.delete(id);
+    for (const id of force) { removed.delete(id); replaced.delete(id); }
     for (const b of bills) if (force.has(b.id) && b.paidOverride === 'UNPAID') b.paidOverride = null;
     if (!opts.dryRun) {
       await db.statement.updateMany({ where: { id: { in: [...force] }, utilityAccountId, paidOverride: 'UNPAID' }, data: { paidOverride: null } });
-      const kept = [...(await removedFor(utilityAccountId))].filter(id => !force.has(id));
-      await db.appSetting.upsert({ where: { key: removedKey(utilityAccountId) }, create: { key: removedKey(utilityAccountId), value: JSON.stringify(kept) }, update: { value: JSON.stringify(kept) } });
+      await keepIds(removedKey(utilityAccountId), new Set([...(await removedFor(utilityAccountId))].filter(id => !force.has(id))));
+      await keepIds(replacedKey(utilityAccountId), new Set([...(await idsAt(replacedKey(utilityAccountId)))].filter(id => !force.has(id))));
     }
   }
 
   if (!opts.dryRun) {
-    // The real payment logged as well: the record steps aside for it.
+    // The real payment logged as well: the record steps aside for it — a payment that pays the bill, not one
+    // still pending or that came back.
     const records = pays.filter(p => MARKED.test(p.notes ?? '') && p.status !== 'FAILED');
-    let dropped = 0;
+    const paysTheBill = (p: { status: string }) => p.status !== 'FAILED' && p.status !== 'PENDING';
     for (const rec of records) {
-      const real = pays.find(p => p.id !== rec.id && !MARKED.test(p.notes ?? '') && p.status !== 'FAILED'
+      const real = pays.find(p => p.id !== rec.id && !MARKED.test(p.notes ?? '') && paysTheBill(p)
         && Math.abs(p.amount - rec.amount) <= 1 && Math.abs(p.paymentDate.getTime() - rec.paymentDate.getTime()) <= 5 * DAY
         && (!p.statementId || p.statementId === rec.statementId));
       if (!real) continue;
       await unapplyPaymentFromPlan(rec.id).catch(() => {});
       await unapplyPaymentFromLoan(rec.id).catch(() => {});
       await db.payment.delete({ where: { id: rec.id } });
-      await rememberAutopayRemoved(utilityAccountId, rec.notes);
+      const billId = MARKED.exec(rec.notes ?? '')?.[1];
+      if (billId && !replaced.has(billId)) { replaced.add(billId); await keepIds(replacedKey(utilityAccountId), replaced); }
       // The bill autopay paid is the one the real payment paid.
       if (!real.statementId && rec.statementId) await db.payment.update({ where: { id: real.id }, data: { statementId: rec.statementId } });
       await syncStatementPaid(rec.statementId);
-      dropped++;
     }
-    if (dropped) { removed.clear(); for (const id of await removedFor(utilityAccountId)) if (!force.has(id)) removed.add(id); }
   }
 
   const live = opts.dryRun ? pays : await db.payment.findMany({
@@ -117,7 +126,7 @@ export async function reviewAutopay(utilityAccountId: string, opts: { today?: Da
   }).then(r => r.map(p => ({ ...p, amount: Number(p.amount) })));
   const review = autopayReview({
     bills: bills.map(b => ({ ...b, amountDue: b.amountDue == null ? null : Number(b.amountDue), trueUpDeferred: b.trueUpDeferred == null ? null : Number(b.trueUpDeferred), pastDueCarried: b.pastDueCarried == null ? null : Number(b.pastDueCarried) })),
-    payments: live, since, daysBefore, today, removed,
+    payments: live, since, daysBefore, today, removed, replaced,
   });
   const plan = review.lines;
   if (opts.dryRun || !plan.length) return review;
