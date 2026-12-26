@@ -16,6 +16,7 @@
  * Pure: the route gathers each card's position, health and newest statement.
  */
 import type { CardHealth } from './cardHealth';
+import { utilizationOf } from '../services/creditCards';
 
 export type CardInsightKind = 'PAST_DUE' | 'LATE_FEES' | 'FEE_WAIVER' | 'INTEREST' | 'APR_REDUCTION' | 'BALANCE_TRANSFER' | 'PENALTY_APR' | 'UTILIZATION' | 'PROMO_PACE' | 'MIN_VS_INTEREST' | 'PAYDOWN_ORDER';
 export interface CardInsight {
@@ -40,7 +41,10 @@ export interface InsightCard {
   minPayoffMonths: number | null;
 }
 export interface CreditSnapshot {
-  utilization: number | null; debt: number; limits: number;
+  /** Of the cards with a limit on file: `used` of `limits`; `withoutLimit` cards owing something have none and are left out. */
+  utilization: number | null; used: number; limits: number; withoutLimit: number;
+  /** Everything owed on the open cards. */
+  debt: number;
   onTime12: number; late12: number; worstDaysLate12: number; cardsPastDue: number; cardsOver30: number;
   /** Lates in the last 12 months reported to the bureaus (30+ days past due on a statement date). */
   reported12: number;
@@ -206,14 +210,14 @@ export function cardInsights(cards: InsightCard[], today: Date = new Date()): { 
 
   // The credit snapshot.
   const debt = open.reduce((t, c) => t + Math.max(0, c.position.balance), 0);
-  const limits = open.reduce((t, c) => t + (c.position.limit ?? 0), 0);
-  const util = limits > 0 ? Math.round((debt / limits) * 1000) / 10 : null;
+  const { used, limits, utilization, withoutLimit } = utilizationOf(open.map(c => c.position));
+  const util = utilization == null ? null : Math.round(utilization * 10) / 10;
   if (util != null && util > 30 && !out.some(i => i.kind === 'UTILIZATION' && i.cardId == null)) {
     out.push({
       kind: 'UTILIZATION', severity: util >= 75 ? 'WARNING' : 'INFO', cardId: null, cardName: null, perYear: null,
       title: `Overall card utilization is ${util}%`,
-      detail: `${money2(debt)} owed across ${money2(limits)} of limits. Utilization is about a third of a credit score; under 30% helps, under 10% is best.${open.some(c => c.position.limit == null && c.position.balance > 0) ? ' Some cards have no limit on file, which makes this read high — add their limits.' : ''}`,
-      action: `Paying ${money2(debt - 0.3 * limits)} brings the total under 30%.`,
+      detail: `${money2(used)} owed across ${money2(limits)} of limits. Utilization is about a third of a credit score; under 30% helps, under 10% is best.${withoutLimit ? ` ${withoutLimit} card${withoutLimit === 1 ? ' has' : 's have'} no limit on file and ${withoutLimit === 1 ? 'is' : 'are'} left out — add ${withoutLimit === 1 ? 'its limit' : 'their limits'}.` : ''}`,
+      action: `Paying ${money2(used - 0.3 * limits)} brings the total under 30%.`,
     });
   }
   const onTime12 = open.reduce((t, c) => t + c.health.last12.onTime, 0);
@@ -221,7 +225,7 @@ export function cardInsights(cards: InsightCard[], today: Date = new Date()): { 
   const worst = Math.max(0, ...open.map(c => c.health.last12.worstDaysLate), ...open.map(c => c.health.daysPastDue));
   const reported12 = open.reduce((t, c) => t + c.health.last12.reported, 0);
   const snapshot: CreditSnapshot = {
-    utilization: util, debt: Math.round(debt * 100) / 100, limits: Math.round(limits * 100) / 100,
+    utilization: util, used, limits, withoutLimit, debt: Math.round(debt * 100) / 100,
     onTime12, late12, worstDaysLate12: worst, reported12,
     cardsPastDue: open.filter(c => c.health.daysPastDue > 0).length,
     cardsOver30: open.filter(c => (c.position.utilization ?? 0) > 30).length,

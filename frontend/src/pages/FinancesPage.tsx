@@ -111,7 +111,7 @@ export default function FinancesPage() {
   const raw = searchParams.get('tab');
 
   // Personal expenses moved to the Personal section.
-  if (raw === 'personal') return <Navigate to="/personal?tab=expenses" replace />;
+  if (raw === 'personal') return <Navigate to="/personal/spending" replace />;
   const toBills = billsRedirect(raw, searchParams.get('view')) ?? rentRedirect(raw, searchParams.get('view'));
   if (toBills) return <Navigate to={toBills} replace />;
 

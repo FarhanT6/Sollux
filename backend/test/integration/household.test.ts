@@ -35,7 +35,7 @@ test('a person, their card and loan, each list filtered to them, and removed', {
   assert.deepEqual(dadLoans.map(l => l.id), [ids.loan]);
 
   const h = await (await send('GET', '/household')).json() as any;
-  assert.deepEqual(h.members[0].linked, { cards: 1, loans: 1, bills: 0 });
+  assert.deepEqual(h.members[0].linked, { cards: 1, loans: 1, bills: 0, banks: 0 });
 
   assert.equal((await send('DELETE', `/household/${dad.id}`)).status, 204);
   const back = await api.db.creditCard.findUnique({ where: { id: ids.theirs } });

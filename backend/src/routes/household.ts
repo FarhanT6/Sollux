@@ -21,6 +21,7 @@ router.get('/', async (req, res, next) => {
       cards: await db.creditCard.count({ where: { userId, memberId } }),
       loans: await db.loan.count({ where: { userId, isPersonal: true, memberId } }),
       bills: await db.utilityAccount.count({ where: { property: { userId }, isPersonal: true, memberId } }),
+      banks: await db.bankAccount.count({ where: { userId, isPersonal: true, isActive: true, memberId } }),
     });
     // Who is looking: the owner, or someone signed in with their own login on the account
     // (shared family access), matched to their person by the login linked to it, else by name.
@@ -82,20 +83,23 @@ router.delete('/:id', async (req, res, next) => {
       db.loan.updateMany({ where: { userId, memberId: m.id }, data: { memberId: null } }),
       db.expense.updateMany({ where: { userId, memberId: m.id }, data: { memberId: null } }),
       db.utilityAccount.updateMany({ where: { property: { userId }, memberId: m.id }, data: { memberId: null } }),
+      db.bankAccount.updateMany({ where: { userId, memberId: m.id }, data: { memberId: null } }),
       db.householdMember.delete({ where: { id: m.id } }),
     ]);
     res.status(204).send();
   } catch (err) { next(err); }
 });
 
-// POST /api/household/assign { kind, id, memberId } — whose a card, loan, expense or personal bill is (null: the owner's).
+// POST /api/household/assign { kind, id, memberId, personal? } — whose a card, loan, expense, personal bill or bank account
+// is (null: the owner's). A bank account is on Personal only once given to someone; personal: false takes it off again.
 router.post('/assign', async (req, res, next) => {
   try {
     const userId = req.dbUserId!;
-    const { kind, id, memberId } = z.object({ kind: z.enum(['card', 'loan', 'expense', 'bill']), id: z.string(), memberId: z.string().nullable() }).parse(req.body);
+    const { kind, id, memberId, personal } = z.object({ kind: z.enum(['card', 'loan', 'expense', 'bill', 'bank']), id: z.string(), memberId: z.string().nullable(), personal: z.boolean().default(true) }).parse(req.body);
     if (memberId && !(await db.householdMember.findFirst({ where: { id: memberId, userId }, select: { id: true } }))) return res.status(404).json({ error: 'Person not found' });
     const r = kind === 'card' ? await db.creditCard.updateMany({ where: { id, userId }, data: { memberId } })
       : kind === 'loan' ? await db.loan.updateMany({ where: { id, userId }, data: { memberId } })
+      : kind === 'bank' ? await db.bankAccount.updateMany({ where: { id, userId }, data: { isPersonal: personal, memberId: personal ? memberId : null } })
       : kind === 'expense' ? await db.expense.updateMany({ where: { id, userId }, data: { memberId } })
       : await db.utilityAccount.updateMany({ where: { id, property: { userId } }, data: { memberId } });
     if (!r.count) return res.status(404).json({ error: 'Not found' });

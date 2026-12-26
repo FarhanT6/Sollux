@@ -1,7 +1,7 @@
 /**
  * Credit card statements that arrive with the bills (email, Drive, upload).
  *
- * They are not utility bills: they go to Personal → Credit cards, on the card
+ * They are not utility bills: they go to Personal, on the card
  * whose last four digits they print. A card Sollux does not have yet is
  * created from the statement. Matching to a utility account used to leave
  * them in review forever ("No match found"): Home Depot, Lowe's, PayPal

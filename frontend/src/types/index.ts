@@ -1296,6 +1296,9 @@ export interface BankAccount {
   notes?: string;
   watchForRentPayments?: boolean;
   watchForExpenses?: boolean;
+  /** The household's own money, listed on Personal under whose it is (memberId; null is the owner). */
+  isPersonal?: boolean;
+  memberId?: string | null;
   plaidAccountId?: string | null;
   balance: number;
   available?: number;

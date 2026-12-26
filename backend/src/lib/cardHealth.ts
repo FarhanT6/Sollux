@@ -19,8 +19,14 @@
  * - What the card cost: interest, late fees and other fees, less the fees and
  *   interest refunded, by month and for the last 12 months.
  *
+ * - The newest statement past its due date with nothing logged is past due only while no newer one should be out: once
+ *   one is overdue (personalDue's STALE_STATEMENT_DAYS) nothing on file says whether it was paid, so it is UNKNOWN,
+ *   neither on time nor late — Personal's Overview lists it under May already be paid.
+ *
  * Pure: the route gathers the rows. Exported for tests.
  */
+
+import { STALE_STATEMENT_DAYS } from './personalDue';
 
 export interface HLine { date: Date | string; amount: number; kind: string; description: string }
 export interface HStatement {
@@ -30,7 +36,7 @@ export interface HStatement {
 }
 export interface HPayment { date: Date | string; amount: number }
 
-export type PayStatus = 'ON_TIME' | 'LATE' | 'PAST_DUE' | 'DUE' | 'NOT_LOGGED' | 'NONE_DUE';
+export type PayStatus = 'ON_TIME' | 'LATE' | 'PAST_DUE' | 'DUE' | 'NOT_LOGGED' | 'UNKNOWN' | 'NONE_DUE';
 export interface PayRow {
   statementId: string; closingDate: string; dueDate: string | null; minimum: number;
   status: PayStatus; paidOn: string | null; paidByDue: number; daysLate: number | null;
@@ -58,7 +64,7 @@ export interface CardHealth {
     reported: number;
   };
   allTime: { interest: number; lateFees: number; otherFees: number; refunds: number; net: number };
-  /** The newest statement's minimum not paid and its due date gone: days past due now. */
+  /** Days past due now: the newest statement's minimum unpaid with its date gone, or one missed before it and still owed. */
   daysPastDue: number;
   daysUntil30: number | null;
   onTimeStreak: number;
@@ -200,14 +206,24 @@ export function cardHealth(statements: HStatement[], payments: HPayment[], today
     if (next && !missed) {
       return { ...base, status: 'NOT_LOGGED' as const, paidOn: null, paidByDue: r2(byDue), daysLate: null, reported: null, note: 'No payment on file, but the next statement shows nothing past due — it was probably paid.' };
     }
+    if (!next && !missed && now - s.c > STALE_STATEMENT_DAYS * DAY) {
+      return { ...base, status: 'UNKNOWN' as const, paidOn: null, paidByDue: r2(byDue), daysLate: null, reported: null, note: 'No payment on file and no statement since, so it may have been paid. Add the newer statements to know.' };
+    }
     const daysLate = Math.round((now - s.due) / DAY);
     const atSt = atStatement(s.due, null);
     return { ...base, pastDueAtStatement: atSt, status: 'PAST_DUE' as const, paidOn: null, paidByDue: r2(byDue), daysLate, reported: bucket(atSt?.days ?? null),
       note: next ? 'Missed: the next statement shows a past-due amount or a late fee, and no payment is on file since.' : null };
   });
 
-  const latest = history[history.length - 1];
-  const daysPastDue = latest?.status === 'PAST_DUE' && latest.dueDate && !sts.some(s => s.c > d0(latest.closingDate)) ? Math.max(0, Math.round((now - d0(latest.dueDate)) / DAY)) : 0;
+  // Back from the newest: one not due yet says nothing; a run of missed ones is past due since the first of them.
+  let missedSince: string | null = null;
+  for (const h of [...history].reverse()) {
+    if (h.status === 'PAST_DUE') missedSince = h.dueDate;
+    else if (h.status !== 'DUE') break;
+  }
+  // The newest statement, itself out of date, can't say an earlier one is still owed.
+  const stale = !sts.length || now - sts[sts.length - 1].c > STALE_STATEMENT_DAYS * DAY;
+  const daysPastDue = missedSince && !stale ? Math.max(0, Math.round((now - d0(missedSince)) / DAY)) : 0;
 
   // Costs by statement month.
   const byMonth = new Map<string, CostMonth>();
@@ -236,7 +252,7 @@ export function cardHealth(statements: HStatement[], payments: HPayment[], today
   const orphanLate = lateEvents.filter(e => !e.onFile && e.date > iso(now - 365 * DAY)).length;
   let streak = 0;
   for (const h of [...history].reverse()) {
-    if (h.status === 'DUE' || h.status === 'NONE_DUE') continue;
+    if (h.status === 'DUE' || h.status === 'NONE_DUE' || h.status === 'UNKNOWN') continue;
     if (h.status === 'ON_TIME' || h.status === 'NOT_LOGGED') streak++; else break;
   }
   return {
