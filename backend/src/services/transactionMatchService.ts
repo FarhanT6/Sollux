@@ -388,7 +388,7 @@ export async function syncTransactionsForItem(plaidItemId: string) {
       }
       // A check written or deposited and waiting: the bank has it now (pending or posted), so it is no longer pending here.
       if (withPending.has(bankAccount.id)) {
-        const cleared = await clearPendingByTransaction(bankAccount.id, { id: tx.transaction_id, amount: tx.amount, date: tx.date, name: tx.name || tx.merchant_name || '', pendingOf: tx.pending_transaction_id }).catch(() => null);
+        const cleared = await clearPendingByTransaction(bankAccount.id, { id: tx.transaction_id, amount: tx.amount, date: tx.date, name: tx.name || tx.merchant_name || '', pendingOf: tx.pending_transaction_id, merchant: tx.merchant_name, category: tx.personal_finance_category?.primary, detailed: tx.personal_finance_category?.detailed, check: tx.check_number }).catch(() => null);
         if (cleared) withPending = await pendingIn();
       }
       if (tx.pending) continue;
@@ -490,7 +490,9 @@ export async function syncTransactionsForItem(plaidItemId: string) {
       // Positive amount = money moving OUT of the account. A loan payment first:
       // it goes to the loan tracker, logged on its own when the match is sure.
       if ((bankAccount.watchForExpenses || bankAccount._count.loansPaidFrom > 0) && tx.amount > 0) {
-        const cands = await findLoanCandidates(name, tx.amount, plaidItem.userId, bankAccount.id);
+        const cands = await findLoanCandidates(name, tx.amount, plaidItem.userId, bankAccount.id, {
+          name: tx.name, merchant: tx.merchant_name, category: tx.personal_finance_category?.primary, detailed: tx.personal_finance_category?.detailed, check: tx.check_number,
+        });
         // Already read from its "you sent" email: that row becomes the bank's, applied now if it waited and this match is sure.
         const twin = await emailTwin(plaidItem.userId, bankAccount.id, tx.amount, new Date(tx.date));
         if (twin) {

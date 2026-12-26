@@ -13,6 +13,7 @@
  * from the bank sync); the owner can mark one cleared by hand too.
  */
 import { db } from '../config/db';
+import { couldBe, type LineText } from '../lib/lineWords';
 
 const DAY = 86_400_000;
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -142,11 +143,22 @@ export async function dropFromPendingDeposit(userId: string, token: string, amou
 const checkNo = (s: string | null | undefined) => String(s ?? '').match(/(?:check|chk|ck)\s*#?\s*(\d{3,7})\b|#\s*(\d{3,7})\b/i)?.slice(1).find(Boolean) ?? null;
 
 /**
+ * Whether a line of the item's amount could be it: its words name who was paid, or say nothing of what it was. A
+ * purchase at a shop or a payment to a card of the same amount cleared a loan payment that had not come out yet.
+ */
+function couldClear(l: LineText, p: { description: string; kind: string; sourceRef: string | null; direction: string; amount: unknown }): boolean {
+  if (p.direction === 'IN') return true;
+  const src = p.sourceRef ?? '';
+  const category = src.startsWith('loanpay:') ? 'Mortgages & loans' : src.startsWith('billpay:') ? 'Bills & utilities' : src.startsWith('taxpay:') ? 'Taxes' : undefined;
+  return couldBe(l, { names: [p.description], category, check: p.kind === 'CHECK', amount: Number(p.amount) });
+}
+
+/**
  * A transaction the bank shows (posted, or pending — the bank's balance has it either way): the oldest
  * uncleared pending item on that account of the same amount and direction, made before it, is cleared.
  * A check number on both picks the right one of two equal amounts. Plaid: a positive amount is money out.
  */
-export async function clearPendingByTransaction(bankAccountId: string, tx: { id: string; amount: number; date: string; name: string; pendingOf?: string | null }) {
+export async function clearPendingByTransaction(bankAccountId: string, tx: LineText & { id: string; amount: number; date: string; pendingOf?: string | null }) {
   // The posted copy of a transaction already seen while pending: the item it cleared then is the one (not a second of the same amount).
   // clearedBy is "plaid:<id>", or "plaid:<id>+<id>…" when several of the bank's lines made up one item.
   if (tx.pendingOf) {
@@ -164,7 +176,7 @@ export async function clearPendingByTransaction(bankAccountId: string, tx: { id:
   // Made before the bank saw it (three days' slack for a date entered late): when it was entered, or the
   // date it was sent or deposited if earlier — a payment logged days after the check went out.
   const made = (p: (typeof items)[number]) => Math.min(p.createdAt.getTime(), p.expectedDate ? p.expectedDate.getTime() : Infinity);
-  const cands = items.filter(p => day >= made(p) - 3 * DAY);
+  const cands = items.filter(p => day >= made(p) - 3 * DAY && couldClear(tx, p));
   if (!cands.length) return null;
   const no = checkNo(tx.name);
   const pick = (no && cands.find(p => checkNo(p.description) === no || checkNo(p.notes) === no)) || cands[0];
@@ -237,7 +249,7 @@ export function linesForItem(item: { amount: number; direction: string; made: nu
 export async function checkPendingWithBank(userId: string, now = new Date()): Promise<number> {
   const open = await db.pendingOutflow.findMany({
     where: { userId, cleared: false, bankAccount: { plaidAccountId: { not: null }, plaidItemId: { not: null } } },
-    select: { id: true, amount: true, direction: true, expectedDate: true, createdAt: true, sourceRef: true, bankAccountId: true, bankAccount: { select: { plaidAccountId: true, plaidItemId: true } } },
+    select: { id: true, amount: true, direction: true, kind: true, description: true, expectedDate: true, createdAt: true, sourceRef: true, bankAccountId: true, bankAccount: { select: { plaidAccountId: true, plaidItemId: true } } },
     orderBy: { createdAt: 'asc' },
   });
   if (!open.length) return 0;
@@ -252,14 +264,17 @@ export async function checkPendingWithBank(userId: string, now = new Date()): Pr
     if (!plaidItem) continue;
     const from = new Date(Math.max(Math.min(...items.map(made)) - 5 * DAY, now.getTime() - 90 * DAY));
     const accountIds = [...new Set(items.map(p => p.bankAccount.plaidAccountId!))];
-    let lines: (BankLine & { account: string })[] = [];
+    let lines: (BankLine & LineText & { account: string })[] = [];
     try {
       const resp = await plaidClient.transactionsGet({
         access_token: decrypt(plaidItem.accessTokenEnc),
         start_date: from.toISOString().slice(0, 10), end_date: now.toISOString().slice(0, 10),
-        options: { account_ids: accountIds, count: 500 },
+        options: { account_ids: accountIds, count: 500, include_personal_finance_category: true },
       });
-      lines = resp.data.transactions.map(t => ({ id: t.transaction_id, amount: t.amount, date: t.date, account: t.account_id }));
+      lines = resp.data.transactions.map(t => ({
+        id: t.transaction_id, amount: t.amount, date: t.date, account: t.account_id, name: t.name || t.merchant_name || '', merchant: t.merchant_name ?? null,
+        category: t.personal_finance_category?.primary ?? null, detailed: t.personal_finance_category?.detailed ?? null, check: t.check_number ?? null,
+      }));
     } catch (err) {
       console.warn('[Pending] bank lines:', err instanceof Error ? err.message : err);
       continue;
@@ -269,7 +284,7 @@ export async function checkPendingWithBank(userId: string, now = new Date()): Pr
       where: { bankAccountId: { in: items.map(p => p.bankAccountId) }, clearedBy: { startsWith: 'plaid:' } }, select: { clearedBy: true },
     })).flatMap(r => clearedIds(r.clearedBy)));
     for (const p of items) {
-      const free = lines.filter(l => l.account === p.bankAccount.plaidAccountId && !used.has(l.id));
+      const free = lines.filter(l => l.account === p.bankAccount.plaidAccountId && !used.has(l.id) && couldClear(l, p));
       const checks = p.direction === 'IN' ? await slipAmounts(p.sourceRef) : [];
       const hit = linesForItem({ amount: Number(p.amount), direction: p.direction, made: made(p), checks }, free);
       if (!hit) continue;

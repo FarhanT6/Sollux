@@ -38,12 +38,22 @@ before(async () => {
   await line(chk.id, '2026-12-10', 2000, 'CHASE CREDIT CRD AUTOPAY', { category: 'LOAN_PAYMENTS', detailedCategory: 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' });
   const zelle = await line(chk.id, '2026-12-11', 1200, 'Zelle payment to Sam R');
   ids.zelle = zelle.plaidTransactionId;
+  // A purchase of a loan's exact payment, logged by Sollux as that loan's payment before it read the words.
+  const small = await db.loan.create({ data: { userId: me.id, lender: 'Side Street Notes', loanType: 'PERSONAL', isActive: true, monthlyPayment: 500, payFromBankAccountId: chk.id } as any });
+  const bought = await line(chk.id, '2026-12-13', 500, 'PURCHASE AUTHORIZED ON 12/12 LOWES #1111 RIVERSIDE CA S586350012345678 CARD 4321');
+  ids.bought = bought.plaidTransactionId;
+  const wrongPay = await db.loanPayment.create({ data: { loanId: small.id, date: d('2026-12-13'), amount: 500, status: 'PAID', notes: 'From the bank: "LOWES"' } as any });
+  ids.wrongPay = wrongPay.id;
+  await db.outgoingTransaction.create({ data: { userId: me.id, bankAccountId: chk.id, plaidTransactionId: bought.plaidTransactionId, amount: 500, date: d('2026-12-13'), name: 'LOWES', matchType: 'LOAN', loanId: small.id, status: 'APPLIED', appliedType: 'LOAN_PAYMENT', appliedId: wrongPay.id } as any });
+  ids.sav = sav.id;
+  const proj = await db.developmentProject.create({ data: { userId: me.id, name: 'Hillside house' } as any });
+  ids.proj = proj.id;
   await line(chk.id, '2026-12-12', 3000, 'ONLINE TRANSFER TO SAV');
   await line(sav.id, '2026-12-12', -3000, 'ONLINE TRANSFER FROM CHK');
   await line(chk.id, '2026-12-14', 300, 'ATM WITHDRAWAL 1200 ELM GROVE LN');
   await line(chk.id, '2026-12-15', 80, 'PENDING THING', { pending: true });
   // The bank's balance on Dec 20: $10,000 at the start of the month, plus what moved since.
-  await db.bankBalance.create({ data: { bankAccountId: chk.id, balance: 10_000 + 40_000 + 2400 - 1800 - 2000 - 1200 - 3000 - 300, asOfDate: d('2026-12-20'), source: 'plaid' } as any });
+  await db.bankBalance.create({ data: { bankAccountId: chk.id, balance: 10_000 + 40_000 + 2400 - 1800 - 2000 - 1200 - 500 - 3000 - 300, asOfDate: d('2026-12-20'), source: 'plaid' } as any });
   await db.bankBalance.create({ data: { bankAccountId: sav.id, balance: 23_000, asOfDate: d('2026-12-20'), source: 'plaid' } as any });
 
   // Someone else's line: never theirs to label.
@@ -68,12 +78,15 @@ test('December by the bank: start balance, what is on record, what is not, moves
   const b = await res.json() as any;
   assert.equal(b.connected, true);
   const chk = b.accounts.find((a: any) => a.name.startsWith('Operating'));
-  assert.deepEqual([chk.start, chk.end], [10_000, 44_100]);
+  assert.deepEqual([chk.start, chk.end], [10_000, 43_600]);
   assert.equal(b.summary.start, 30_000);
-  assert.deepEqual([b.summary.in, b.summary.out, b.summary.between, b.summary.toCash], [42_400, 5300, 3000, 300]);
-  assert.deepEqual(b.summary.outRecorded.groups.map((g: any) => [g.group, g.total]), [['Mortgages & loans', 1800]]);
-  assert.deepEqual(b.summary.outUnrecorded.groups.map((g: any) => [g.group, g.total]), [['Credit cards', 2000], ['Sent to people', 1200]]);
-  assert.equal(b.summary.inRecorded.total, 42_400);
+  assert.deepEqual([b.summary.in, b.summary.out, b.summary.between, b.summary.toCash], [42_400, 5800, 3000, 300]);
+  assert.deepEqual([b.summary.outRecorded, b.summary.outUnrecorded], [1800, 3700]);
+  const out = b.lines.filter((l: any) => l.out && l.kind !== 'move');
+  assert.deepEqual(out.filter((l: any) => l.recorded).map((l: any) => [l.main, l.amount]), [['Mortgages & loans', 1800]]);
+  assert.deepEqual(out.filter((l: any) => !l.recorded).map((l: any) => [l.main, l.group, l.amount]),
+    [['Property work', 'Materials & supplies', 500], ['People, checks & transfers', 'Sent to people', 1200], ['Credit card payments', 'Credit cards', 2000]]);
+  assert.ok(b.lines.filter((l: any) => !l.out && l.kind === 'in').every((l: any) => l.recorded));
   assert.equal(b.pending, 1);
   assert.ok(!b.lines.some((l: any) => l.name === 'PENDING THING'));
 });
@@ -83,17 +96,48 @@ test('the owner says what a line was; another owner\'s line is out of reach', { 
   assert.equal((await send('PATCH', `/money-flow/bank-lines/${ids.zelle}`, { kind: 'Not a kind' })).status, 400);
   const b = await (await send('GET', '/money-flow/bank?from=2026-12-01&to=2026-12-31')).json() as any;
   const z = b.lines.find((l: any) => l.id === ids.zelle);
-  assert.deepEqual([z.group, z.what, z.how], ['Projects', 'Through the site manager', 'you']);
+  assert.deepEqual([z.main, z.group, z.what, z.how], ['Projects & money abroad', 'Projects', 'Through the site manager', 'you']);
   assert.equal((await send('PATCH', `/money-flow/bank-lines/${ids.theirs}`, { kind: 'Projects' })).status, 404);
+});
+
+test('a payment logged from a purchase is pointed out and taken off; a line said to be a project\'s is logged to it', { skip }, async () => {
+  const get = async () => (await (await send('GET', '/money-flow/bank?from=2026-12-01&to=2026-12-31')).json()) as any;
+  const { db } = api;
+  const buy = (await get()).lines.find((l: any) => l.id === ids.bought);
+  assert.deepEqual([buy.group, buy.recorded, buy.wrong?.ref], ['Materials & supplies', null, `loanpay:${ids.wrongPay}`]);
+  const off = await (await send('POST', `/money-flow/bank-lines/${ids.bought}/not-record`, { ref: `loanpay:${ids.wrongPay}`, takeOff: true })).json() as any;
+  assert.equal(off.removed, true);
+  assert.equal(await db.loanPayment.findUnique({ where: { id: ids.wrongPay } }), null);
+  assert.equal((await get()).lines.find((l: any) => l.id === ids.bought).wrong, null);
+
+  assert.equal((await send('PATCH', `/money-flow/bank-lines/${ids.zelle}`, { kind: 'Projects', projectId: ids.proj })).status, 200);
+  const sent = await db.projectTransfer.findMany({ where: { projectId: ids.proj } });
+  assert.deepEqual(sent.map((t: any) => [Number(t.amountUsd), t.recipient, t.method]), [[1200, 'Sam R', 'Zelle']]);
+  const z = (await get()).lines.find((l: any) => l.id === ids.zelle);
+  assert.deepEqual([z.recorded, z.how], [`transfer:${sent[0].id}`, 'you']);
+  // Said again to be something else: the transfer it made goes.
+  assert.equal((await send('PATCH', `/money-flow/bank-lines/${ids.zelle}`, { kind: 'Weddings & helping others' })).status, 200);
+  assert.equal(await db.projectTransfer.count({ where: { projectId: ids.proj } }), 0);
+  assert.deepEqual(await (await send('POST', '/money-flow/bank-lines/label', { ids: [ids.zelle, ids.theirs], kind: 'Projects', all: false })).json(), { labelled: 1 });
+});
+
+test('an account left out is not listed; money moved to it only moved', { skip }, async () => {
+  assert.equal((await send('PUT', `/money-flow/bank-accounts/${ids.sav}/left-out`, { leftOut: true })).status, 200);
+  const b = await (await send('GET', '/money-flow/bank?from=2026-12-01&to=2026-12-31')).json() as any;
+  assert.ok(!b.lines.some((l: any) => l.accountId === ids.sav));
+  assert.deepEqual([b.summary.start, b.summary.toLeftOut, b.summary.between, b.summary.outUnrecorded], [10_000, 3000, 0, 3700]);
+  assert.equal(b.accounts.find((a: any) => a.id === ids.sav).leftOut, true);
+  assert.equal((await send('PUT', `/money-flow/bank-accounts/${ids.sav}/left-out`, { leftOut: false })).status, 200);
+  assert.equal((await send('PUT', '/money-flow/bank-accounts/nope/left-out', { leftOut: true })).status, 404);
 });
 
 test('paid each month counts a payment once, and the bank\'s unlogged card payment', { skip }, async () => {
   const res = await send('GET', '/money-flow/months?months=1&through=2026-12');
   assert.equal(res.status, 200);
   const m = await res.json() as any;
-  const row = (g: string) => m.rows.find((r: any) => r.group === g);
-  assert.equal(row('Mortgages & loans').byMonth['2026-12'], 1800);
-  assert.deepEqual([row('Credit cards').byMonth['2026-12'], row('Credit cards').bankOnly['2026-12']], [2000, 2000]);
-  assert.equal(row('Projects').byMonth['2026-12'], 1200);
-  assert.ok(!row('Between your accounts') && !row('To your cash & apps'));
+  const cat = (n: string) => m.categories.find((c: any) => c.name === n);
+  assert.equal(cat('Mortgages & loans').byMonth['2026-12'], 1800);
+  assert.deepEqual([cat('Credit card payments').byMonth['2026-12'], cat('Credit card payments').bankOnly['2026-12']], [2000, 2000]);
+  assert.equal(cat('Projects & money abroad').byMonth['2026-12'], 1200);
+  assert.ok(!cat('Moved'));
 });

@@ -37,7 +37,7 @@ export function isManagerStatementPdf(text: string, fromManager: boolean): boole
   return text.replace(/\s/g, '').length >= 200 ? looksLikeManagerStatement(text) : fromManager;
 }
 
-/** The address in a From header: "Monty James <monty@example.com>" → "monty@example.com". */
+/** The address in a From header: "Sam Rivera <sam@example.com>" → "sam@example.com". */
 export const senderAddress = (from: string) => (from.match(/<([^>]+)>/)?.[1] ?? from).trim().toLowerCase();
 
 /** The manager profile whose sending address this is. */

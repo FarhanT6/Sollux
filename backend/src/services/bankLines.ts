@@ -35,10 +35,10 @@ export async function keepBankLines(userId: string, accountByPlaid: Map<string, 
   for (const t of lines) {
     const bankAccountId = accountByPlaid.get(t.account_id);
     if (!bankAccountId) continue;
-    let carried: { ownerKind: string | null; ownerNote: string | null } | null = null;
+    let carried: { ownerKind: string | null; ownerNote: string | null; ownerAll: boolean | null; ownerRef: string | null; notRefs: string[] } | null = null;
     if (t.pending_transaction_id) {
-      const was = await db.bankLine.findUnique({ where: { plaidTransactionId: t.pending_transaction_id }, select: { id: true, ownerKind: true, ownerNote: true } });
-      if (was) { carried = { ownerKind: was.ownerKind, ownerNote: was.ownerNote }; await db.bankLine.delete({ where: { id: was.id } }); }
+      const was = await db.bankLine.findUnique({ where: { plaidTransactionId: t.pending_transaction_id }, select: { id: true, ownerKind: true, ownerNote: true, ownerAll: true, ownerRef: true, notRefs: true } });
+      if (was) { const { id: _id, ...said } = was; carried = said; await db.bankLine.delete({ where: { id: was.id } }); }
     }
     const fields = {
       bankAccountId,
