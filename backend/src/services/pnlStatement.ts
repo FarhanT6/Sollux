@@ -24,9 +24,12 @@ import { db } from '../config/db';
 import { buildLedger } from '../lib/costLedger';
 import { typeOfAccount, operatingCharge, monthsBetween } from '../lib/costTypes';
 import { billMonthsFor } from './billMonths';
+import { billCharges, isFeeLikeCharge } from './chargeAnalytics';
+import { groupCharges } from '../lib/chargeNames';
+import { IN_BILL_FEES, lateFeesOf } from '../lib/billFees';
 import { monthRentDue } from '../lib/rentDue';
 import {
-  applyPicks, chargeKey, cleanPicks, DEFAULT_PICKS, EXPENSE_ORDER, INCOME_ORDER, SECTION_LABELS, fileSections, statementTitle,
+  applyPicks, cleanPicks, DEFAULT_PICKS, EXPENSE_ORDER, INCOME_ORDER, SECTION_LABELS, fileSections, statementTitle,
   type Basis, type PnlCharge, type PnlLine, type PnlPicks, type PnlRaw, type PnlSection, type FileSection,
 } from '../lib/pnlStatement';
 import { printable, wrap } from './rentLedger';
@@ -41,7 +44,7 @@ const picksKey = (userId: string, propertyId: string) => `pnl-picks:${userId}:${
 export const FEE_KEY = 'late-fees-penalties';
 const FEE_LABEL = 'Late fees and penalties';
 /** A charge line that is a late fee or penalty (counted with the bill's penalties and fees, not on its own). */
-const FEE_TEXT = /\blate\b|penalt|\bfinance charge\b|\binterest charge\b|returned (check|payment)|\bnsf\b|reconnect|disconnect|door ?hanger|collection fee/i;
+const FEE_TEXT = /\blate\b|penalt|\bfinance charge\b|\binterest charge\b|returned (check|payment)|\bnsf\b|reconnect|disconnect|door ?hanger|(?<!(?:trash|refuse|waste|garbage|recycling|organics|debris)\s)collection fee/i;
 
 export class PnlError extends Error { constructor(message: string, public status = 400) { super(message); } }
 
@@ -57,21 +60,32 @@ export async function savePicks(userId: string, propertyId: string, picks: unkno
   return p;
 }
 
-/** Each kind of charge, by month: added up from the bills (and payments, loans, tax) that printed it. */
+/**
+ * Each kind of charge, by month: added up from the bills (and payments, loans, tax) that printed it, one kind however
+ * each bill worded it (lib/chargeNames.ts), with each time it was charged.
+ */
 class Charges {
-  private by = new Map<string, PnlCharge & { fee?: boolean }>();
-  constructor(private months: string[]) {}
-  add(label: string, month: string, amount: number, fee = false) {
-    if (!this.months.includes(month) || !(Math.abs(amount) > 0.004)) return;
-    const key = fee ? FEE_KEY : chargeKey(label);
-    if (!key) return;
-    const c = this.by.get(key) ?? { key, label: fee ? FEE_LABEL : label.trim().slice(0, 80), months: Object.fromEntries(this.months.map(m => [m, 0])), total: 0, bills: 0, ...(fee ? { fee: true } : {}) };
-    c.months[month] = r2(c.months[month] + amount);
-    c.total = r2(c.total + amount);
-    c.bills += 1;
-    this.by.set(key, c);
+  private items: { label: string; amount: number; bill: string; month: string; date: string; fee: boolean }[] = [];
+  constructor(private months: string[], private provider = '') {}
+  add(label: string, month: string, amount: number, o: { bill: string; date: Date; fee?: boolean }) {
+    if (!this.months.includes(month) || !(Math.abs(amount) > 0.004) || !label.trim()) return;
+    this.items.push({ label: label.trim(), amount, bill: o.bill, month, date: o.date.toISOString().slice(0, 10), fee: !!o.fee });
   }
-  list() { return [...this.by.values()].filter(c => Math.abs(c.total) > 0.004).sort((a, b) => (a.fee ? -1 : 0) - (b.fee ? -1 : 0) || b.total - a.total); }
+  list(): PnlCharge[] {
+    const fees = this.items.filter(i => i.fee);
+    const kinds = groupCharges(this.items.filter(i => !i.fee), this.provider).map(k => ({ keys: k.keys.map(x => `kind:${x}`), name: k.name, items: k.items,
+      // A penalty by another name (contamination, a service interrupt): left out with every late fee and penalty.
+      fee: k.items.some(i => IN_BILL_FEES.test(i.label) && isFeeLikeCharge(i.label)) }));
+    if (fees.length) kinds.push({ keys: [FEE_KEY], name: FEE_LABEL, items: fees, fee: true });
+    return kinds.map((k): PnlCharge => {
+      const months = Object.fromEntries(this.months.map(m => [m, 0])) as Record<string, number>;
+      for (const i of k.items) months[i.month] = r2(months[i.month] + i.amount);
+      return {
+        key: k.keys[0], keys: k.keys, label: k.name, months, total: r2(k.items.reduce((t, i) => t + i.amount, 0)), bills: k.items.length, ...(k.fee ? { fee: true } : {}),
+        times: [...k.items].sort((a, b) => b.date.localeCompare(a.date) || b.month.localeCompare(a.month)).map(i => ({ date: i.date, month: i.month, label: i.label.slice(0, 160), amount: r2(i.amount) })),
+      };
+    }).filter(c => Math.abs(c.total) > 0.004).sort((a, b) => Number(b.key === FEE_KEY) - Number(a.key === FEE_KEY) || Number(!!b.fee) - Number(!!a.fee) || b.total - a.total);
+  }
 }
 
 /** The statement's figures before the picks: every section and line with its months. */
@@ -228,47 +242,46 @@ export async function pnlRaw(userId: string, propertyId: string, from: string, t
   });
   const { of: monthOf } = await billMonthsFor([...new Set(statements.map(s => s.utilityAccountId))]);
   const chargesBy = new Map<string, Charges>();
-  const chargesFor = (accountId: string) => { let c = chargesBy.get(accountId); if (!c) { c = new Charges(months); chargesBy.set(accountId, c); } return c; };
+  const providerOf = new Map((await db.utilityAccount.findMany({ where: { id: { in: [...new Set(statements.map(s => s.utilityAccountId))] } }, select: { id: true, providerName: true } })).map(a => [a.id, a.providerName]));
+  const chargesFor = (accountId: string) => { let c = chargesBy.get(accountId); if (!c) { c = new Charges(months, providerOf.get(accountId)); chargesBy.set(accountId, c); } return c; };
   for (const s of statements) {
     const m = monthOf.get(s.id)?.month || ym(s.statementDate);
     if (!months.includes(m)) continue;
     const c = chargesFor(s.utilityAccountId);
+    const on = { bill: s.id, date: s.statementDate };
     const fees = num(s.penaltiesFees);
-    if (fees > 0) c.add(FEE_LABEL, m, fees, true);
     const breakdown = (s.rawDataJson as any)?.chargeBreakdown;
-    if (breakdown && typeof breakdown === 'object' && !Array.isArray(breakdown)) {
-      for (const [label, v] of Object.entries(breakdown)) {
-        const amount = Number(v);
-        if (!Number.isFinite(amount) || !(Math.abs(amount) > 0.004)) continue;
-        // The bill's late fee is already its penalties and fees; one only printed on a line is counted there.
-        if (FEE_TEXT.test(label)) { if (!(fees > 0)) c.add(FEE_LABEL, m, amount, true); continue; }
-        // Lines that are not this bill's charges.
-        if (/previous balance|past due|balance forward|payment|credit|total|amount due|adjustment/i.test(label)) continue;
-        c.add(label, m, amount);
-      }
-    }
+    const printed = breakdown && typeof breakdown === 'object' && !Array.isArray(breakdown)
+      ? Object.entries(breakdown).map(([label, v]) => [label, Number(v)] as const).filter(([, v]) => Number.isFinite(v) && Math.abs(v) > 0.004) : [];
+    // The bill's late fees: its penalties and fees less the other fees they hold (contamination, a service interrupt),
+    // which are charges of their own below.
+    const lateLines = printed.filter(([label]) => FEE_TEXT.test(label));
+    c.add(lateLines.map(([label]) => label).join(', ') || FEE_LABEL, m, lateFeesOf(fees, printed, label => FEE_TEXT.test(label)), { ...on, fee: true });
+    // Lines that are not this bill's charges.
+    const own = printed.filter(([label]) => !FEE_TEXT.test(label) && !/previous balance|past due|balance forward|payment|credit|total|amount due|adjustment/i.test(label));
+    for (const [label, v] of Object.entries(billCharges(providerOf.get(s.utilityAccountId) ?? '', Object.fromEntries(own)))) c.add(label, m, v, on);
   }
   // Fees paid on top of a bill (a card or convenience fee), on the paid basis.
   if (basis === 'paid' && accountIds.length) {
-    const pays = await db.payment.findMany({ where: { utilityAccountId: { in: accountIds }, paymentDate: { gte: start, lt: end }, feeAmount: { gt: 0 }, status: { notIn: ['FAILED', 'PENDING'] } }, select: { utilityAccountId: true, feeAmount: true, paymentDate: true } });
-    for (const p of pays) chargesFor(p.utilityAccountId).add('Card and payment fees', ym(p.paymentDate), num(p.feeAmount), true);
+    const pays = await db.payment.findMany({ where: { utilityAccountId: { in: accountIds }, paymentDate: { gte: start, lt: end }, feeAmount: { gt: 0 }, status: { notIn: ['FAILED', 'PENDING'] } }, select: { id: true, utilityAccountId: true, feeAmount: true, paymentDate: true } });
+    for (const p of pays) chargesFor(p.utilityAccountId).add('Card or convenience fee on a payment', ym(p.paymentDate), num(p.feeAmount), { bill: p.id, date: p.paymentDate, fee: true });
   }
   // Loans: each payment's late fee.
   const loanIds = ledger.lines.filter(l => l.source === 'loan').map(l => l.key.slice('loan:'.length));
   if (loanIds.length) {
-    const lp = await db.loanPayment.findMany({ where: { loanId: { in: loanIds }, lateFee: { gt: 0 }, date: { gte: start, lt: end } }, select: { loanId: true, lateFee: true, date: true } });
-    for (const p of lp) chargesFor(`loan:${p.loanId}`).add(FEE_LABEL, ym(p.date), num(p.lateFee), true);
+    const lp = await db.loanPayment.findMany({ where: { loanId: { in: loanIds }, lateFee: { gt: 0 }, date: { gte: start, lt: end } }, select: { id: true, loanId: true, lateFee: true, date: true } });
+    for (const p of lp) chargesFor(`loan:${p.loanId}`).add('Late fee paid with the payment', ym(p.date), num(p.lateFee), { bill: p.id, date: p.date, fee: true });
   }
   // Property tax: what an installment was paid above its figure (a penalty, the processor's fee).
   const taxIds = ledger.lines.filter(l => l.source === 'tax' && l.key.startsWith('tax:')).map(l => l.key.slice('tax:'.length));
   if (taxIds.length && basis === 'paid') {
     const years = await db.taxAssessment.findMany({ where: { id: { in: taxIds } }, select: { id: true, annualTaxAmount: true, installment1Amount: true, installment2Amount: true } });
-    const paid = await db.propertyTaxPayment.findMany({ where: { taxAssessmentId: { in: taxIds }, kind: 'INSTALLMENT', date: { gte: start, lt: end } }, select: { taxAssessmentId: true, installment: true, amount: true, fee: true, date: true } });
+    const paid = await db.propertyTaxPayment.findMany({ where: { taxAssessmentId: { in: taxIds }, kind: 'INSTALLMENT', date: { gte: start, lt: end } }, select: { id: true, taxAssessmentId: true, installment: true, amount: true, fee: true, date: true } });
     for (const p of paid) {
       const t = years.find(y => y.id === p.taxAssessmentId); if (!t) continue;
       const figure = num(p.installment === 2 ? t.installment2Amount : t.installment1Amount) || num(t.annualTaxAmount) / 2;
       const extra = r2(num(p.amount) + num(p.fee) - figure);
-      if (extra > 0.004) chargesFor(`tax:${p.taxAssessmentId}`).add('Tax penalties and fees', ym(p.date), extra, true);
+      if (extra > 0.004) chargesFor(`tax:${p.taxAssessmentId}`).add('Tax penalties and fees', ym(p.date), extra, { bill: p.id, date: p.date, fee: true });
     }
   }
 

@@ -1261,6 +1261,35 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'Money → Finances → Loans → Desert Bridge Lending and Pacific Crest Bank (88 Mesquite Ln); Payments by month');
   }
 
+  // ── One charge worded a different way on each bill: a hauler's containers, a city's water and sewer ───────
+  {
+    const rep = acct(P.orchard, 'Republic Services');
+    const WASTE = ['1 Fl Waste Container 3 Yd, 1 Lift Per Week Pickup Service 06/01-06/30', 'Fl Waste Container Pickup Service', 'Waste Container 3 Yd Pickup Service 12/01-12/31', 'Waste Container 3 Cu Yd, 1 Lift Per Week'];
+    const RECYCLING = ['Recycling Service', '1 Fl Recycle Container 4 Yd, 1 Lift Per Week Recycling Service 06/01-06/30', 'Recycle Container 4 Yd, 1 Lift Per Week'];
+    const ORGANICS = ['Mixed Organics Cart Pickup Service', '1 Mixed Organics Cart 95/96 Gal, 1 Lift Per Week Pickup Service 06/01-06/30'];
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const bills = await db.statement.findMany({ where: { utilityAccountId: rep.id }, orderBy: { statementDate: 'desc' }, take: 14 });
+    for (const [i, b] of bills.entries()) {
+      const raw = (b.rawDataJson ?? {}) as Record<string, any>;
+      const { 'Trash and recycling service': service, ...others } = (raw.chargeBreakdown ?? {}) as Record<string, number>;
+      if (!service) continue;
+      const recycling = r2(service * 0.2), organics = r2(service * 0.2);
+      const lines = { [WASTE[i % 4]]: r2(service - recycling - organics), [RECYCLING[i % 3]]: recycling, [ORGANICS[i % 2]]: organics, ...others };
+      await db.statement.update({ where: { id: b.id }, data: { rawDataJson: { ...raw, chargeBreakdown: lines } } });
+    }
+    const water = await db.utilityAccount.findFirst({ where: { property: { userId, id: P.orchard.id }, category: 'WATER', isPersonal: false } });
+    const wb = water ? await db.statement.findMany({ where: { utilityAccountId: water.id }, orderBy: { statementDate: 'desc' }, take: 14 }) : [];
+    const WORDS: Record<string, string[]> = { 'Water service charge': ['Water Service Charge', 'WATER SERVICE', 'Wtr Svc Chg'], 'Water usage': ['Water Usage 14 HCF @ $4.10', 'Water Consumption (12 HCF)'], 'Sewer service': ['Sewer Service', 'SEWER', 'Wastewater charge'] };
+    for (const [i, b] of wb.entries()) {
+      const raw = (b.rawDataJson ?? {}) as Record<string, any>;
+      const lines = Object.fromEntries(Object.entries((raw.chargeBreakdown ?? {}) as Record<string, number>).map(([k, v]) => [WORDS[k]?.[i % WORDS[k].length] ?? k, v]));
+      await db.statement.update({ where: { id: b.id }, data: { rawDataJson: { ...raw, chargeBreakdown: lines } } });
+    }
+    scn('charge-wordings', 'One charge, worded a different way on each bill',
+      'Republic Services prints the same three containers a new way on most bills — with or without the size, the lifts a week, the dates — and the water bills say Sewer, SEWER SERVICE and Wastewater. Each is one kind of charge: on the P&L, open the account’s kinds of charge, then a kind to see each time it was charged, that day’s amount and how that bill worded it; unticking it leaves out every one. The account page’s charge history reads the same. Two charges printed on one bill are never put together, and different container sizes or usage tiers stay apart.',
+      'Money → Finances → P&L → P&L statement (Quail Run Duplex + ADU) → Republic Services → kinds of charge; the account page → Charges');
+  }
+
   // ── A property's P&L with charges left out: a hauler's contamination charge, late fees ───────
   {
     const rep = acct(P.orchard, 'Republic Services');
@@ -1270,7 +1299,7 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     for (const b of bills.filter((_, i) => i === 1 || i === 4)) {
       const raw = (b.rawDataJson ?? {}) as Record<string, any>;
       const lines = { ...(raw.chargeBreakdown ?? {}) } as Record<string, number>;
-      const main = Object.keys(lines).find(k => /trash|service/i.test(k));
+      const main = Object.keys(lines).find(k => /waste|trash/i.test(k));
       if (!main || lines[main] < 40) continue;
       lines[main] = Math.round((lines[main] - 38.5) * 100) / 100;
       lines['Contamination charge'] = 38.5;

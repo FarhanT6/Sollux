@@ -648,7 +648,13 @@ export interface PnlPicks {
   adjust: { vacancyPct: number | null; managementPct: number | null; reservesPerUnit: number | null };
   style: 'plain' | 'branded' | 'summary'; detail: 'lines' | 'summary'; columns: 'total' | 'monthly' | 'months' | 'both';
 }
-export interface PnlChargeView { key: string; label: string; months: Record<string, number>; total: number; bills: number; fee?: boolean; off: boolean }
+export interface PnlChargeView {
+  key: string; label: string; months: Record<string, number>; total: number; bills: number; fee?: boolean; off: boolean;
+  /** Every key it goes by: picked by any of them it is left out (backend lib/chargeNames.ts). */
+  keys?: string[];
+  /** Each time it was charged, newest first, in the words that bill used. */
+  times?: { date: string; month: string; label: string; amount: number }[];
+}
 export interface PnlLineView {
   key: string; label: string; sub?: string | null; link?: string | null; months: Record<string, number>; escrowed?: boolean;
   /** The page only: who is on the lease (the files never name tenants). */
