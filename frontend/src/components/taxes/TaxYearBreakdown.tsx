@@ -2,6 +2,7 @@ import type { TaxAssessment } from '../../types';
 import type { TaxPaymentRow } from '../../api/client';
 import { fmtMoney } from '../../lib/money';
 import { fmtDate } from '../../lib/date';
+import { yearShown } from '../../lib/taxBoard';
 
 /**
  * One tax year at a glance, read-only, above its edit fields (Taxes → a year): where its figures came from — the
@@ -73,7 +74,7 @@ export default function TaxYearBreakdown({ t, onOpenBill, payments = [] }: { t: 
                 <tr className="border-b border-white/5"><td className="py-1 text-gray-400" colSpan={2}>Special assessments &amp; direct charges (in the total)</td><td className="py-1 text-right text-gray-200">{fmtMoney(specialsTotal)}</td></tr>
               )}
               {owed.map(([k, v]) => <tr key={k} className="border-b border-white/5"><td className="py-1 text-red-300" colSpan={2}>{k}</td><td className="py-1 text-right text-red-300">{v}</td></tr>)}
-              <tr><td className="py-1 text-white font-medium" colSpan={2}>Total for {t.taxYear}</td><td className="py-1 text-right text-white font-medium">{fmtMoney(t.annualTaxAmount)}</td></tr>
+              <tr><td className="py-1 text-white font-medium" colSpan={2}>Total for {yearShown(t.taxYear)}</td><td className="py-1 text-right text-white font-medium">{fmtMoney(t.annualTaxAmount)}</td></tr>
             </tbody>
           </table>
           {t.billNumber && <p className="text-[11px] text-gray-500 mt-1">Bill {t.billNumber}</p>}
