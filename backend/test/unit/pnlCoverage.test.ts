@@ -52,8 +52,13 @@ test('each half of a tax year is its installment to the cent, with the late pena
   assert.equal(r.lines[1].charges, undefined);
   // Left out with the late fees, the installment is its own figure.
   const raw: PnlRaw = { months: YEAR, sections: [{ key: 'PROPERTY_TAX', label: 'Property tax', kind: 'expense', lines: [] }], covered: { PROPERTY_TAX: r.lines }, defaultCount: { PROPERTY_TAX: 'covered' } };
-  assert.equal(applyPicks(raw, DEFAULT_PICKS).sections[0].total, 693.2);
-  assert.equal(applyPicks(raw, { ...DEFAULT_PICKS, noFees: true }).sections[0].total, 652.15);
+  // Off the statement unless asked for, kept on its line; "no late fees" wins over it.
+  const off = applyPicks(raw, DEFAULT_PICKS).sections[0], on = applyPicks(raw, { ...DEFAULT_PICKS, taxLate: true }).sections[0];
+  assert.deepEqual([off.total, on.total], [652.15, 693.2]);
+  assert.deepEqual([off.lines[0].chargesOff, on.lines[0].chargesOff], [41.05, 0]);
+  assert.equal(applyPicks(raw, { ...DEFAULT_PICKS, taxLate: true, noFees: true }).sections[0].total, 652.15);
+  // Choices saved before there was one leave them off too.
+  assert.equal(applyPicks(raw, cleanPicks({ off: [], noFees: false })).sections[0].total, 652.15);
   // A year billed once, whose twelfth is not a whole cent: two calendar years of it add up to it.
   const once = [{ id: 'c', taxYear: '2025-2026', annual: 1000 }];
   const before = taxCoverage(once, YEAR.map(m => m.replace('2026', '2025')), { fiscal: true, capPct: 2 }), after = taxCoverage(once, YEAR, { fiscal: true, capPct: 2 });
@@ -163,7 +168,7 @@ test('back taxes with no tax years on file: the default’s own figure, until it
 
 test('an installment paid late with no penalty on file is said only where its half is shown', () => {
   const year = { id: 'a', taxYear: '2025-2026', annual: 800.2, installments: [400.1, 400.1] as [number, number], lateNoPenalty: [{ n: 1 as const }] };
-  const sub = (months: string[]) => taxCoverage([year], months, { fiscal: true, capPct: 2 }).lines.find(l => l.key === 'cover:tax:a')!.sub!;
+  const sub = (months: string[]) => taxCoverage([year], months, { fiscal: true, capPct: 2 }).lines.find(l => l.key === 'cover:tax:a')!.lateNote ?? '';
   assert.doesNotMatch(sub(YEAR), /paid late/, 'January to June is the 2nd');
   assert.match(sub(YEAR.map(m => m.replace('2026', '2025'))), /1st installment was paid late with no penalty on file/);
 });

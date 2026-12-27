@@ -662,7 +662,7 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     if (late) await db.taxAssessment.update({ where: { id: late.id }, data: { installment2Paid: D(FY, 4, 2), installment2Delinquent: D(FY, 3, 10), installment2Penalty: ruled(late.installment2Amount, 10) } });
     if (asked) await db.taxAssessment.update({ where: { id: asked.id }, data: { installment1Paid: D(FY - 1, 11, 19), installment1Delinquent: D(FY - 1, 11, 10) } });
     scn('tax-paid-late', 'Property tax paid late or left unpaid, on the P&L',
-      'A year left unpaid counts each half with its own late penalty in the months it covers, and the 1.5% a month the county adds from July as “Interest on unpaid property tax”, month by month (No late fees leaves both out). An installment paid after its date counts the penalty on file; one with none says so, with the state’s figure to add in one tap on the year.',
+      'The statement counts each half’s installment and leaves late penalties off, saying what it left. Tick Include property tax late penalties and interest and a year left unpaid counts each half with its own penalty in the months it covers, with the 1.5% a month the county adds from July as “Interest on unpaid property tax”, month by month. An installment paid after its date counts the penalty on file; one with none says so, with the state’s figure to add in one tap on the year.',
       `Finances → P&L → ${P.brawley.nickname} (unpaid) · ${P.orchard.nickname} (paid late) · Money → Taxes → ${P.storefront.nickname} → ${FY - 1}-${FY} (penalty to add)`);
   }
 

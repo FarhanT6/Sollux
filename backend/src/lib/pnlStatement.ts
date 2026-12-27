@@ -1,4 +1,4 @@
-import { periodWords, type CoverGap } from './pnlCoverage';
+import { FEE_KEY, periodWords, type CoverGap } from './pnlCoverage';
 
 /**
  * A property's profit and loss statement with the owner's picks (services/pnlStatement.ts gathers the figures):
@@ -58,6 +58,8 @@ export interface PnlLine {
   billedBack?: boolean;
   /** The page only: who is on the lease (the files never name tenants). */
   who?: string | null;
+  /** The page only, while late penalties are counted: an installment paid late with no penalty on file. */
+  lateNote?: string;
   /** Counted by coverage: months no tax year or policy on file covers, estimated (lib/pnlCoverage.ts). */
   missing?: boolean;
 }
@@ -91,6 +93,8 @@ export interface PnlPicks {
   reimbursements: ReimbursementPick;
   /** Every late fee and penalty left out, on every line. */
   noFees: boolean;
+  /** Property tax's late penalties, the interest on back taxes and payment fees counted: left off unless asked for (the Taxes page keeps them). */
+  taxLate: boolean;
   debtService: boolean;
   capital: boolean;
   /** How each section is counted (section key → how; 'actual' when not given). */
@@ -117,7 +121,7 @@ export interface PnlPicks {
 
 export const DEFAULT_ADJUST: Adjustments = { vacancyPct: null, managementPct: null, reservesPerUnit: null };
 export const DEFAULT_PICKS: PnlPicks = {
-  off: [], charges: {}, reimbursements: 'income', noFees: false, debtService: false, capital: false,
+  off: [], charges: {}, reimbursements: 'income', noFees: false, taxLate: false, debtService: false, capital: false,
   count: {}, countMonth: null, set: {}, added: [], spread: false, adjust: { ...DEFAULT_ADJUST },
   style: 'plain', detail: 'lines', columns: 'total',
 };
@@ -191,6 +195,7 @@ export function cleanPicks(v: unknown): PnlPicks {
     charges,
     reimbursements: o.reimbursements === 'offset' || o.reimbursements === 'exclude' || o.reimbursements === 'neither' ? o.reimbursements : 'income',
     noFees: o.noFees === true,
+    taxLate: o.taxLate === true,
     debtService: o.debtService === true,
     capital: o.capital === true,
     count,
@@ -318,7 +323,7 @@ export function applyPicks(raw: PnlRaw, picksIn: PnlPicks) {
     const how: CountHow = asked === 'covered' && !raw.covered?.[key] ? 'actual' : asked;
     const lines: PickedLine[] = (how === 'covered' ? raw.covered![key] : s.lines).map(l => {
       const offCharges = new Set(picks.charges[l.key] ?? []);
-      const charges = l.charges?.map(c => ({ ...c, off: (c.keys ?? [c.key]).some(k => offCharges.has(k)) || (picks.noFees && !!c.fee) }));
+      const charges = l.charges?.map(c => ({ ...c, off: (c.keys ?? [c.key]).some(k => offCharges.has(k)) || (picks.noFees && !!c.fee) || (key === 'PROPERTY_TAX' && !picks.taxLate && c.key === FEE_KEY) }));
       const base = zero();
       for (const m of months) base[m] = r2((l.months[m] ?? 0) - (charges ?? []).filter(c => c.off).reduce((t, c) => t + (c.months[m] ?? 0), 0));
       const chargesOff = r2((charges ?? []).filter(c => c.off).reduce((t, c) => t + c.total, 0));

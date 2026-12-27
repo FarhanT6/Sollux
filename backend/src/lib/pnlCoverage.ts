@@ -125,7 +125,8 @@ export function taxCoverage(years: TaxYearIn[], months: string[], o: { fiscal: b
       .map(l => `the ${l.n === 1 ? '1st' : '2nd'} installment was paid late with no penalty on file: open the year on the Tax tab to add it`);
     lines.push({
       key: `cover:tax:${y.id}`, label: `Tax year ${y.taxYear}`, link: o.link ?? null, months: m,
-      sub: `${mine.length < 12 ? `${periodWords(mine)} only, ${mine.length} of its 12 months` : periodWords(mine)} · ${money(y.annual)} for the tax year${lateTotal > 0 ? `, ${money(lateTotal)} late penalties in these months` : ''}${asks.map(a => ` · ${a}`).join('')}`,
+      sub: `${mine.length < 12 ? `${periodWords(mine)} only, ${mine.length} of its 12 months` : periodWords(mine)} · ${money(y.annual)} for the tax year${lateTotal > 0 ? `, ${money(lateTotal)} late penalties in these months` : ''}`,
+      ...(asks.length ? { lateNote: asks.join(' · ') } : {}),
       ...(lateTotal > 0 ? { charges: [
         { key: 'tax', label: 'Tax', months: tax, total: r2(Object.values(tax).reduce((a, v) => a + v, 0)), bills: 1 },
         { key: FEE_KEY, label: 'Late penalties and costs', months: late, total: lateTotal, bills: 1, fee: true },

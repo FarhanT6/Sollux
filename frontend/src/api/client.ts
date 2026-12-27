@@ -643,7 +643,7 @@ export type PnlCountHow = 'actual' | 'month' | 'average' | 'covered';
 export type PnlPer = 'month' | 'total';
 export interface PnlAddedLine { id: string; section: string; label: string; amount: number; per: PnlPer }
 export interface PnlPicks {
-  off: string[]; charges: Record<string, string[]>; reimbursements: 'income' | 'offset' | 'exclude' | 'neither'; noFees: boolean; debtService: boolean; capital: boolean;
+  off: string[]; charges: Record<string, string[]>; reimbursements: 'income' | 'offset' | 'exclude' | 'neither'; noFees: boolean; taxLate: boolean; debtService: boolean; capital: boolean;
   count: Record<string, PnlCountHow>; countMonth: string | null; set: Record<string, { amount: number; per: PnlPer }>; added: PnlAddedLine[]; spread: boolean;
   adjust: { vacancyPct: number | null; managementPct: number | null; reservesPerUnit: number | null };
   style: 'plain' | 'branded' | 'summary'; detail: 'lines' | 'summary'; columns: 'total' | 'monthly' | 'months' | 'both';
@@ -659,6 +659,8 @@ export interface PnlLineView {
   key: string; label: string; sub?: string | null; link?: string | null; months: Record<string, number>; escrowed?: boolean;
   /** The page only: who is on the lease (the files never name tenants). */
   who?: string | null; kind?: string | null; billedBack?: boolean;
+  /** Said while late penalties are counted: an installment paid late with no penalty on file. */
+  lateNote?: string;
   included: boolean; leftOutBy?: 'owner' | 'debt-service' | 'capital' | 'reimbursements' | 'escrow';
   amount: number; actual: number; counted: Record<string, number>; chargesOff: number; charges?: PnlChargeView[];
   countedBy: 'actual' | 'month' | 'average' | 'spread' | 'covered' | 'set' | 'added' | 'adjust'; cycle?: number; addedId?: string; adjust?: string; set?: { amount: number; per: PnlPer };
@@ -679,7 +681,7 @@ export interface PnlStatementView {
 /** The owner's P&L picks with every field there: an older server (one whose update did not deploy) sends fewer, and the
  *  page read `picks.adjust.vacancyPct` of nothing and went blank. */
 const pnlPicksOf = (p: Partial<PnlPicks> | null | undefined): PnlPicks => ({
-  off: [], charges: {}, reimbursements: 'income', noFees: false, debtService: false, capital: false,
+  off: [], charges: {}, reimbursements: 'income', noFees: false, taxLate: false, debtService: false, capital: false,
   count: {}, countMonth: null, set: {}, added: [], spread: false, style: 'plain', detail: 'lines', columns: 'total',
   ...(p ?? {}),
   adjust: { vacancyPct: null, managementPct: null, reservesPerUnit: null, ...(p?.adjust ?? {}) },
