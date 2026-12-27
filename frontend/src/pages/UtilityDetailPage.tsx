@@ -47,6 +47,7 @@ import { scrollIntoRoot } from '../lib/scrollIntoRoot';
 import { useDataRefresh } from '../lib/dataChanged';
 import { useSyncRun, syncRunLine } from '../lib/useSyncRun';
 import FinancedOnBill from '../components/utility/FinancedOnBill';
+import PaidBackLine from '../components/utility/PaidBackLine';
 import PromisedCredits from '../components/utility/PromisedCredits';
 import type { PromisedCreditT, AutopaySkip } from '../api/client';
 import { autopaySkipWords, autopayCanForce } from '../lib/autopayWords';
@@ -1832,7 +1833,7 @@ export default function UtilityDetailPage() {
       addPlan={() => setShowPlanModal(true)} addLoan={() => setShowLoanModal(true)} hasPlan={!!plan} hasLoan={!!loan}
       financed={<FinancedOnBill accountId={account.id} providerName={account.providerName} compact always={account.category === 'PHONE' || showFinanced} className="mb-3" />}
       addFinanced={() => setShowFinanced(true)}
-      todos={<div className="mb-3">{creditsCard('mb-3')}<TodoList accountId={account.id} propertyId={propertyId!} compact title="To do" collapseKey="sollux:account-todos-collapsed" /></div>}
+      todos={<div className="mb-3"><PaidBackLine accountId={account.id} propertyId={propertyId!} category={account.category} className="mb-3 px-1" />{creditsCard('mb-3')}<TodoList accountId={account.id} propertyId={propertyId!} compact title="To do" collapseKey="sollux:account-todos-collapsed" /></div>}
       charges={<ChargeAnalyticsPanel accountId={account.id} />}
       modals={modals}
     />
@@ -2030,6 +2031,7 @@ export default function UtilityDetailPage() {
             <PaymentPlanCard plan={plan} accountId={accountId!} onUpdate={setPlan} onDelete={() => setPlan(null)} provider={account?.providerName} onLogDown={logDownPayment} />
           </div>
         )}
+        <PaidBackLine accountId={account.id} propertyId={propertyId!} category={account.category} />
         {/* Credits the provider promised, waiting for the bill that should show them. */}
         {creditsCard('')}
         {/* This account's to-dos (components/todos/TodoList.tsx): every property's are on Home → To do. */}

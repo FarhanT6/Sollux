@@ -73,6 +73,11 @@ export const NAV = [
     icon: (z: number) => <Ico size={z}><path d="M3 21h18"/><path d="M9 21V7H5l7-5 7 5v14"/><rect x="9" y="13" width="2" height="4"/><rect x="13" y="13" width="2" height="4"/></Ico>,
   },
   {
+    // Utility bills against what tenants paid back (pages/UtilityReimbursementsPage.tsx); on a computer, a Rent & tenants tab.
+    group: 'Properties', to: '/reimbursements', label: 'Utility reimbursements', phoneOnly: true, module: 'operations' as ModuleKey,
+    icon: (z: number) => <Ico size={z} d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" />,
+  },
+  {
     group: 'Properties', to: '/repairs', label: 'Repairs', phoneOnly: true, module: 'operations' as ModuleKey,
     icon: (z: number) => <Ico size={z} d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />,
   },

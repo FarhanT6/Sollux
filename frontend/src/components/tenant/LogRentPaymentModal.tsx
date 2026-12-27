@@ -42,13 +42,16 @@ const monthLabel = (ym: string) => {
 };
 const monthOptions = (center: string) => monthsAround(center);
 
-export default function LogRentPaymentModal({ target, period, method: initialMethod, onClose, onSaved }: {
+export default function LogRentPaymentModal({ target, period, method: initialMethod, utilities, onClose, onSaved }: {
   /** method: how it was paid, when it is already known (opened from a wallet in Cash, checks & apps). */
   target: LogRentTarget; period?: string; method?: RentPaymentMethod; onClose: () => void; onSaved: () => void;
+  /** Opened to log utilities paid back for a month's bill (Rent & tenants → Utility reimbursements), and what is left of the tenant's share. */
+  utilities?: { month: string; amount: number | null };
 }) {
   const thisMonth = thisMonthISO();
+  const typed = useRef(false);
   const owedNow = target.remainingThisMonth ?? target.rent;
-  const [amount, setAmount] = useState(String(owedNow > 0 ? owedNow : target.rent));
+  const [amount, setAmount] = useState(utilities ? utilities.amount?.toFixed(2) ?? '' : String(owedNow > 0 ? owedNow : target.rent));
   const [forMonth, setForMonth] = useState(period || thisMonth);
   const [paidDate, setPaidDate] = useState(() => todayISO());
   const [method, setMethod] = useState<RentPaymentMethod>(initialMethod ?? 'ZELLE');
@@ -63,7 +66,7 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   // Rent, a utility payment (on the lease's utility invoices), a split across several, or a credit.
-  const [kind, setKind] = useState<'rent' | 'split' | 'utilities' | 'credit'>('rent');
+  const [kind, setKind] = useState<'rent' | 'split' | 'utilities' | 'credit'>(utilities ? 'utilities' : 'rent');
   // Split: each part as typed, filled in from what is owed.
   const [split, setSplit] = useState<SplitDraft>(emptySplit);
   // Credit toward rent: what for, and whether to record the property expense the tenant paid.
@@ -72,16 +75,20 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
   const reason = CREDIT_REASONS.find(r => r.key === creditFor)!;
   const [invoices, setInvoices] = useState<OpenInvoice[] | null>(null);
   const [invoiceId, setInvoiceId] = useState('');
+  // Utilities on no invoice: the month whose bill they pay back; '' goes by the date received.
+  const [billMonth, setBillMonth] = useState(utilities?.month ?? '');
   useEffect(() => {
     if (kind !== 'utilities' || invoices) return;
     getReimbursableItems(target.leaseId)
       .then(r => {
         const open = r.invoices.filter(i => i.outstanding > 0.005).sort((a, b) => a.periodStart.localeCompare(b.periodStart));
         setInvoices(open);
-        if (open[0]) { setInvoiceId(open[0].id); if (kind === 'utilities') setAmount(open[0].outstanding.toFixed(2)); }
+        // Opened for one month's bill: the invoice that covers it, if there is one.
+        const first = utilities ? open.find(i => i.periodStart.slice(0, 7) <= utilities.month && i.periodEnd.slice(0, 7) >= utilities.month) : open[0];
+        if (first) { setInvoiceId(first.id); if (kind === 'utilities' && !typed.current) setAmount(first.outstanding.toFixed(2)); }
       })
       .catch(() => setInvoices([]));
-  }, [kind, invoices, target.leaseId]);
+  }, [kind, invoices, target.leaseId, utilities]);
   const invoiceLabel = (i: OpenInvoice) => {
     const a = monthLabel(i.periodStart.slice(0, 7)), b = monthLabel(i.periodEnd.slice(0, 7));
     return a === b ? a : `${a} – ${b}`;
@@ -93,7 +100,6 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
   const [owed, setOwed] = useState<Map<string, { rent: number; owed: number }> | null>(null);
   // The months the back rent is for, to say where this payment goes and what stays owed.
   const [backMonths, setBackMonths] = useState<BackRentMonth[]>([]);
-  const typed = useRef(false);
   useEffect(() => {
     getLease(target.leaseId).then(l => {
       setOwed(owedByMonth({ ...l, arrearsBalance: target.arrears }, months, thisMonth));
@@ -174,7 +180,7 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
     if (kind === 'utilities') {
       try {
         if (invoiceId) await payUtilityInvoice(invoiceId, { amount: amt, paidAt: paidDate, method, bankAccountId: bank, notes: note });
-        else await createReimbursementPayment(target.leaseId, { amount: amt, paidDate, method, bankAccountId: bank, notes: note, allocations: [] });
+        else await createReimbursementPayment(target.leaseId, { amount: amt, paidDate, method, bankAccountId: bank, notes: note, allocations: [], forMonth: billMonth || null });
         onSaved();
       } catch (e) {
         setErr(describeApiError(e, 'The utility payment was not saved.'));
@@ -286,12 +292,20 @@ export default function LogRentPaymentModal({ target, period, method: initialMet
                   <option value="">Not on an invoice</option>
                 </select>
               )}
-              {invoices?.length === 0 && <p className="text-[11px] text-gray-500 mt-1">No open utility invoice: it is kept on the lease's utility payments.</p>}
             </div>
             <div>
               <span className={label}>Date received</span>
               <input type="date" className={input} value={paidDate} onChange={e => setPaidDate(e.target.value)} />
             </div>
+            {invoices && !invoiceId && (
+              <div className="col-span-2">
+                <span className={label}>Which month&rsquo;s bill it pays back</span>
+                <select className={input} value={billMonth} onChange={e => setBillMonth(e.target.value)}>
+                  <option value="">Go by the date received</option>
+                  {[...new Set([...(billMonth ? [billMonth] : []), ...months])].filter(m => m <= thisMonth).sort().reverse().map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}
+                </select>
+              </div>
+            )}
           </div>
         )}
 

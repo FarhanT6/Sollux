@@ -153,6 +153,8 @@ When you fix something or build something new, add the situation it handles to
    *Where:* Bills → Check against PDFs…
 33. **Everyday situations across the portfolio** — Net-metering true-up (home SDG&E), escrowed home insurance and Seaview property tax, a premium-financed policy, a payment arrangement, a tenant falling behind with a 3-day notice and an eviction case, Section 8, a commercial NNN tenant, a pending lease, a vacant house in turnover, a property-tax default, insurance claims, code citations, repairs with messages, a project abroad, tax forms.  
    *Where:* Throughout
+34. **A trailer park’s one electric bill, paid back space by space** — Date Palm Trailer Park’s IID bill for each month against what its five spaces paid back: the months add up, but the newest is short Space 4’s share and one before is $85.00 short on Space 2’s; a late fee is left out of what the tenants owe, and one bill is on two spaces’ invoices.  
+   *Where:* Rent & tenants → Utility reimbursements
 
 ## What not to hand over
 

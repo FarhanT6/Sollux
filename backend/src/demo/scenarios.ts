@@ -21,6 +21,7 @@ import { propertyFacts, cleanResearch, checkValue, checkImproved } from '../serv
 import { encrypt } from '../crypto/encrypt';
 import { logTaxPayment } from '../services/taxPayments';
 import { recordNotice } from '../services/noticeTracker';
+import { createInvoice, payInvoice } from '../services/reimbursement';
 
 const DAY = 86_400_000;
 const D = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d, 12));
@@ -1621,6 +1622,67 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
         `Next month's rent reads as likely, under the rent roll: the tenant with an eviction filed counts as nothing, tenants who missed this month at what their record says, and ${l.tenants[0]?.fullName ?? 'one tenant'} at the owner's own ${money(figure)} for the month, with its note. Each says why; clicking a cost shows each bill's expected figure and how it was worked out; Month by month shows how far off the same forecast was over the last six months beside the rent roll.`,
         'Money → Finances → P&L → What to expect; Rent & tenants → Tenants & rent → Forecast');
     }
+  }
+
+  // ── 39. A trailer park's one electric bill, paid back space by space ──────────────────────────────
+  // The money sat in each tenant's own payment history and nothing set it against the bill; and a bill could go on
+  // one tenant's invoice only, so the next space's failed. Now each month's IID bill reads against what every space
+  // paid back for it: these add up but two months.
+  {
+    const park = await db.property.create({ data: { userId, nickname: 'Date Palm Trailer Park', address: '88 Date Palm Rd', city: 'El Centro', county: 'Imperial', state: 'CA', zip: '92243', country: 'US', type: 'RESIDENTIAL_MULTI', acquisitionDate: D(y - 6, 5, 3), acquisitionPrice: 610_000, estimatedValue: 790_000 } });
+    c.bump('properties');
+    const power = await db.utilityAccount.create({ data: { propertyId: park.id, providerName: 'IID', providerSlug: 'iid', category: 'ELECTRIC', accountNumber: '****4471', billingCadence: 'MONTHLY', serviceLabel: 'Park master meter' } });
+    c.bump('utilityAccounts');
+    // Billed on the 6th, dearest in August; the newest is this month's once it is out.
+    const newest = TODAY.getUTCDate() >= 7 ? firstOf(TODAY) : addMonths(firstOf(TODAY), -1);
+    const season = [0.72, 0.7, 0.74, 0.82, 1, 1.3, 1.62, 1.7, 1.44, 1.02, 0.78, 0.74];
+    const bills: { id: string; month: Date; charge: number; paid: number }[] = [];
+    for (let k = 11; k >= 0; k--) {
+      const month = addMonths(newest, -k), issued = addDays(month, 5);
+      const charge = r2(1_240 * season[month.getUTCMonth()] + (k * 7) % 11);
+      const fee = k === 4 ? 25 : 0; // paid late once: the owner's to pay, not the tenants'
+      const key = pdfKey({ ...P.elcentro, id: park.id }, power.id, issued);
+      const pdf = k < 2 ? await c.writePdf(key, 'IID statement (demo)', [['Account:', '****4471 · Park master meter'], ['Current charges:', money(charge)], ['Due:', ymd(addDays(issued, 19))]]) : null;
+      const s = await db.statement.create({ data: { utilityAccountId: power.id, statementDate: issued, billingPeriodStart: addDays(issued, -32), billingPeriodEnd: addDays(issued, -2), dueDate: addDays(issued, 19), amountDue: r2(charge + fee), penaltiesFees: fee || null, balance: r2(charge + fee), sourceType: 'MANUAL', ...(pdf ? { pdfS3Key: pdf } : {}), rawDataJson: { source: 'portal' } } });
+      const paidOn = addDays(issued, 14);
+      if (paidOn <= TODAY) { await db.payment.create({ data: { utilityAccountId: power.id, statementId: s.id, paymentDate: paidOn, amount: r2(charge + fee), paymentMethod: 'ACH' } as Prisma.PaymentUncheckedCreateInput }); c.bump('payments'); }
+      c.bump('statements');
+      bills.push({ id: s.id, month, charge, paid: 0 });
+    }
+    const spaces: [string, string, number, number][] = [['Space 1', 'Teresa Longoria', 540, 24], ['Space 2', 'Mack Ellison', 540, 21], ['Space 3', 'Dolores Pineda', 565, 20], ['Space 4', 'Wes Arden', 520, 18], ['Space 5', 'Nadia Koury', 565, 17]];
+    const leaseIds: string[] = [];
+    for (const [space, name, rent, share] of spaces) {
+      const unit = await db.unit.create({ data: { propertyId: park.id, unitLabel: space } });
+      const l = await db.lease.create({ data: { unitId: unit.id, rentAmount: rent, status: 'ACTIVE', leaseType: 'MONTH_TO_MONTH', startDate: D(y - 3, 2, 1), rentDueDay: 1, arrearsBalance: 0 } });
+      const t = await db.tenant.create({ data: { userId, fullName: name } });
+      await db.leaseTenant.create({ data: { leaseId: l.id, tenantId: t.id } });
+      await db.utilityReimbursement.create({ data: { leaseId: l.id, enabled: true, rulesJson: [{ category: 'ELECTRIC', mode: 'PERCENT', value: share }] } });
+      leaseIds.push(l.id);
+      c.bump('leases'); c.bump('tenants');
+      for (let k = 12; k >= 0; k--) {
+        const month = addMonths(firstOf(TODAY), -k), on = addDays(month, 1);
+        if (on > TODAY) continue;
+        await db.rentPayment.create({ data: { leaseId: l.id, periodDate: month, paidDate: on, amount: rent, method: 'MONEY_ORDER', status: 'RECEIVED' } });
+        c.bump('rentPayments');
+      }
+      for (const [i, b] of bills.entries()) {
+        const back = bills.length - 1 - i;
+        // The newest bill: Space 4 has not paid yet, Space 1 pays its invoice (below). Three months before: Space 2 paid part of its share.
+        if (back === 0 && (space === 'Space 4' || space === 'Space 1')) continue;
+        const owed = r2(b.charge * share / 100), on = addDays(b.month, back === 0 ? 6 : 11);
+        await db.reimbursementPayment.create({ data: { leaseId: l.id, amount: back === 3 && space === 'Space 2' ? r2(owed - 85) : owed, paidDate: on > TODAY ? TODAY : on, method: space === 'Space 5' ? 'CASH' : 'ZELLE' } });
+        c.bump('reimbursementPayments');
+      }
+    }
+    // One bill on the invoices of two spaces: the newest, asked of Space 4 and of Space 1.
+    const at = ymd(addDays(newest, 4));
+    const [one] = [await createInvoice(leaseIds[0], userId, ymd(newest), at), await createInvoice(leaseIds[3], userId, ymd(newest), at)];
+    c.bump('reimbursementInvoices', 2);
+    await payInvoice(one.id, userId, { amount: r2(bills[bills.length - 1].charge * 0.24), paidAt: ymd(addDays(newest, 6) > TODAY ? TODAY : addDays(newest, 6)), method: 'ZELLE' });
+    c.bump('reimbursementPayments');
+    scn('park-electric', "A trailer park's one electric bill, paid back space by space",
+      `Date Palm Trailer Park's IID bill for each month against what its five spaces paid back: the months add up, but the newest is short Space 4's share and one before is $85.00 short on Space 2's. A late fee on one bill is left out of what the tenants owe, and the newest bill is on the invoices of two spaces.`,
+      'Rent & tenants → Utility reimbursements; Date Palm Trailer Park → IID; a space’s tenant → Utility reimbursement');
   }
 
   return out;

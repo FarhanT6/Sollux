@@ -339,9 +339,32 @@ export const getReimbursementPayments = (leaseId: string) =>
 export const createReimbursementPayment = (leaseId: string, data: {
   amount: number; paidDate: string; method: string; bankAccountId?: string | null; notes?: string | null;
   allocations: { key: string; amount: number }[]; invoiceId?: string | null;
+  /** YYYY-MM: the month whose bill it pays, when it is matched to none. */
+  forMonth?: string | null;
 }) => api.post(`/reimbursements/lease/${leaseId}/payments`, data).then(r => r.data);
 export const deleteReimbursementPayment = (id: string) =>
   api.delete(`/reimbursements/payments/${id}`);
+
+/** A property's utility bills by month against what its tenants paid back (backend services/utilityPayback.ts). */
+export type PaybackVerdict = 'even' | 'short' | 'over' | 'no-bill' | 'nothing';
+export interface PaybackPayment { id: string; amount: number; received: string; method: string; by: 'bill' | 'owner' | 'date'; from: 'payment' | 'rent' | 'invoice' }
+export interface PaybackTenant { leaseId: string; tenantId: string | null; tenant: string; unit: string; rent: number; arrears: number; here: boolean; asked: number | null; paid: number; payments: PaybackPayment[] }
+export interface PaybackBill { id: string; accountId: string; label: string; date: string; charge: number; leftOut: number; hasPdf: boolean; link: string }
+export interface PaybackMonth { month: string; billed: number | null; paid: number; difference: number | null; verdict: PaybackVerdict; waiting: string[]; bills: PaybackBill[]; tenants: PaybackTenant[] }
+export interface UtilityPayback {
+  properties: { id: string; name: string; paid: number; paysBack: boolean }[]; thisMonth: string;
+  property: {
+    id: string; name: string; lag: 0 | 1; chosen: boolean; otherBills: number; count: number; total: { billed: number; paid: number; difference: number };
+    accounts: { id: string; label: string; category: string; compared: boolean }[]; months: PaybackMonth[];
+  } | null;
+}
+export const getUtilityPayback = (params: { propertyId?: string; count?: number } = {}) =>
+  api.get<UtilityPayback>('/reimbursements/payback', { params }).then(r => r.data);
+export const saveUtilityPayback = (propertyId: string, body: { accountIds?: string[]; lag?: 0 | 1 }) =>
+  api.put(`/reimbursements/payback/${propertyId}`, body);
+/** The month whose bill a tenant's utility payment is for; null goes by the day it came in. */
+export const setReimbursementPaymentMonth = (id: string, forMonth: string | null) =>
+  api.patch(`/reimbursements/payments/${id}`, { forMonth });
 
 /** Waive a late fee charged on a month. */
 export const waiveRentCharge = (leaseId: string, chargeId: string) =>

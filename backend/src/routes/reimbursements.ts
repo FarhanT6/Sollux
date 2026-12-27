@@ -6,6 +6,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { attachDbUser } from '../middleware/requireAuth';
 import * as r from '../services/reimbursement';
+import { utilityPayback, savePaybackPicks, setPaymentMonth } from '../services/utilityPayback';
 
 const router = Router();
 router.use(attachDbUser);
@@ -21,6 +22,27 @@ const RuleSchema = z.object({
   mode: z.enum(['PERCENT', 'FULL', 'FLAT_MONTHLY']),
   value: z.number().min(0),
   label: z.string().optional(),
+});
+
+const Month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
+
+// A property's utility bills by month against what its tenants paid back for them.
+router.get('/payback', async (req, res) => {
+  const parsed = z.object({ propertyId: z.string().min(1).optional(), count: z.coerce.number().int().min(1).max(36).optional() }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid request.' });
+  try { res.json(await utilityPayback(req.dbUserId!, parsed.data)); } catch (err) { fail(res, err); }
+});
+
+router.put('/payback/:propertyId', async (req, res) => {
+  const parsed = z.object({ accountIds: z.array(z.string()).min(1).optional(), lag: z.union([z.literal(0), z.literal(1)]).optional() }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Pick at least one bill to compare with.' });
+  try { await savePaybackPicks(req.dbUserId!, req.params.propertyId, parsed.data); res.status(204).send(); } catch (err) { fail(res, err); }
+});
+
+router.patch('/payments/:id', async (req, res) => {
+  const parsed = z.object({ forMonth: Month.nullable() }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Pick a month.' });
+  try { await setPaymentMonth(req.dbUserId!, req.params.id, parsed.data.forMonth); res.status(204).send(); } catch (err) { fail(res, err); }
 });
 
 router.get('/lease/:leaseId', async (req, res) => {
@@ -127,6 +149,7 @@ router.post('/lease/:leaseId/payments', async (req, res) => {
     notes: z.string().nullable().optional(),
     allocations: z.array(z.object({ key: z.string().min(1), amount: z.number().min(0) })).default([]),
     invoiceId: z.string().nullable().optional(),
+    forMonth: Month.nullable().optional(),
   }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Enter an amount and a date.' });
   try { res.status(201).json(await r.recordReimbursementPayment(req.params.leaseId, req.dbUserId!, parsed.data)); } catch (err) { fail(res, err); }

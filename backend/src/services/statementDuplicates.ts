@@ -90,13 +90,15 @@ export async function mergeStatements(userId: string, keepId: string, dropId: st
   ]);
   if (!keep || !drop || keep.id === drop.id || keep.utilityAccountId !== drop.utilityAccountId) return false;
   const moved = await db.payment.count({ where: { statementId: drop.id } });
-  const keepBilled = await db.reimbursementInvoiceLine.findFirst({ where: { statementId: keep.id }, select: { id: true } });
+  // Tenants already billed for the row that stays keep one line for it; the others' follow it.
+  const keepBilled = (await db.reimbursementInvoiceLine.findMany({ where: { statementId: keep.id }, select: { invoice: { select: { reimbursementId: true } } } })).map(l => l.invoice.reimbursementId);
   await db.$transaction([
     db.payment.updateMany({ where: { statementId: drop.id }, data: { statementId: keep.id } }),
     // A bank debit matched to the dropped row, and a tenant reimbursement
     // billed from it, follow it to the statement that stays.
     db.outgoingTransaction.updateMany({ where: { statementId: drop.id }, data: { statementId: keep.id } }),
-    db.reimbursementInvoiceLine.updateMany({ where: { statementId: drop.id }, data: { statementId: keepBilled ? null : keep.id } }),
+    db.reimbursementInvoiceLine.updateMany({ where: { statementId: drop.id, invoice: { reimbursementId: { in: keepBilled } } }, data: { statementId: null } }),
+    db.reimbursementInvoiceLine.updateMany({ where: { statementId: drop.id }, data: { statementId: keep.id } }),
     db.reimbursementAllocation.updateMany({ where: { statementId: drop.id }, data: { statementId: keep.id } }),
     db.statement.update({
       where: { id: keep.id },
