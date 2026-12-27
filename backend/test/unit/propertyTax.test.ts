@@ -1,7 +1,7 @@
 /** Property tax rules by state: installment dates, defaults, redemption, sale dates. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { calendarFor, defaultTimeline, redemptionEstimate, nextBusinessDay, monthsFrom, installmentStatus, firstYear, yearInstallments, type YearInstallments } from '../../src/lib/propertyTaxRules';
+import { calendarFor, defaultTimeline, redemptionEstimate, nextBusinessDay, monthsFrom, installmentStatus, firstYear, yearInstallments, backTaxInterestByMonth, type YearInstallments } from '../../src/lib/propertyTaxRules';
 
 test('California fiscal year: Nov 1 / Dec 10 and Feb 1 / Apr 10, weekends move to Monday', () => {
   const cal = calendarFor('CA', '2026-2027')!;
@@ -150,7 +150,8 @@ test('the 10% on a late installment is cut to the cent, as the county prints it'
 });
 
 test('the county’s late penalties go on the installments they are for', () => {
-  assert.deepEqual(yearInstallments('CA', YEAR, '2026-12-26'), { installments: [310.59, 310.59], penalties: [31.05, 41.05] });
+  const all = yearInstallments('CA', YEAR, '2026-12-26');
+  assert.deepEqual([all.installments, all.penalties], [[310.59, 310.59], [31.05, 41.05]]);
   // Read in January: only the 1st was late, whatever has passed since.
   assert.deepEqual(late({ lookedUpAt: '2026-01-05', penaltiesOwed: 31.05, balanceOwed: 652.23 }), [31.05, 0]);
   // The 1st paid on time: the 2nd's alone. Part paid with no dates: the same.
@@ -167,4 +168,55 @@ test('a logged payment says what was paid late; nothing is made up without a fig
   // One figure for the year, no installments on file: halves by the state; billed once elsewhere.
   assert.deepEqual(yearInstallments('CA', { ...YEAR, amounts: [null, null] }, '2026-12-26').installments, [310.59, 310.59]);
   assert.equal(yearInstallments('FL', { ...YEAR, taxYear: '2025', amounts: [null, null] }, '2026-12-26').installments, null);
+});
+
+test('a year on the delinquent roll is still two halves: the county’s page puts it all in the 2nd, its interest in what is owed', () => {
+  // $800.20 left unpaid: 10% of each half, the $10 cost, and 1.5% a month from July, read in December.
+  const roll = { annual: 800.2, amounts: [null, 800.2] as [null, number], delinquent: [null, '2026-04-10'] as [null, string], penaltiesOwed: 162.04, balanceOwed: 962.24 };
+  const y = (o: Partial<YearInstallments> = {}) => yearInstallments('CA', { ...YEAR, ...roll, ...o }, '2026-12-26');
+  assert.deepEqual([y().annual, y().installments, y().penalties], [800.2, [400.1, 400.1], [40.01, 50.01]]);
+  assert.deepEqual(y().unpaid, [{ tax: 800.2, penalty: 90.02, from: '2026-07', until: '2026-12' }]);
+  // The 1st kept from an earlier reading of its bill: the same.
+  assert.deepEqual(y({ amounts: [400.1, 800.2] }).penalties, [40.01, 50.01]);
+  // Its own bill's penalties on file: those, and the rest is still interest.
+  assert.deepEqual(y({ penalty: [40.01, 50.01] }).penalties, [40.01, 50.01]);
+  assert.equal(y({ penalty: [40.01, 50.01] }).unpaid[0].tax, 800.2);
+  // The 1st paid on time, the 2nd alone on the roll: the year is both, and only the 2nd was late.
+  const half = y({ annual: 400.1, amounts: [400.1, 400.1], paid: ['2025-12-01', null], penaltiesOwed: 86.02, balanceOwed: 486.12 });
+  assert.deepEqual([half.annual, half.installments, half.penalties, half.unpaid.map(u => u.tax)], [800.2, [400.1, 400.1], [0, 50.01], [400.1]]);
+  // Redeemed since, no installment dates: the penalties stand, the interest ends that month.
+  assert.deepEqual(y({ status: 'PAID', default: { redeemedOn: '2026-10-05' } }).unpaid.map(u => u.until), ['2026-10']);
+});
+
+test('interest on back taxes adds up to the county’s own figure, month by month', () => {
+  const by = backTaxInterestByMonth({ tax: 800.2, from: '2026-07', until: '2026-12' });
+  assert.deepEqual(Object.values(by), [12, 12.01, 12, 12, 12.01, 12]);
+  assert.equal(Object.values(by).reduce((t, v) => Math.round((t + v) * 100) / 100, 0), 72.02);
+  assert.deepEqual(backTaxInterestByMonth({ tax: 800.2, from: '2026-07', until: '2026-06' }), {});
+  // A default dated June 30, as the county prints it, and one dated July 1 run the same months.
+  const at = (defaultDate: string) => redemptionEstimate('CA', { tax: 2000, penalties: 210, costs: 0, defaultDate }, '2025-12-15')!.months;
+  assert.deepEqual([at('2025-06-30'), at('2025-07-01')], [6, 6]);
+});
+
+test('an installment paid late: its penalty when a bill gave it, else named and never made up', () => {
+  const paid = { status: 'PAID', paid: ['2025-12-20', '2026-04-01'] as [string, string], penaltiesOwed: null, balanceOwed: null };
+  const none = yearInstallments('CA', { ...YEAR, ...paid }, '2026-12-26');
+  assert.deepEqual([none.penalties, none.lateNoPenalty, none.unpaid], [[0, 0], [{ n: 1, paid: '2025-12-20', byRule: 31.05 }], []]);
+  const known = yearInstallments('CA', { ...YEAR, ...paid, penalty: [31.05, null] }, '2026-12-26');
+  assert.deepEqual([known.penalties, known.lateNoPenalty], [[31.05, 0], []]);
+  // Zero on file is an answer (the county waived it); a bill's "if paid late" figure on one paid in time is not a penalty.
+  assert.deepEqual(yearInstallments('CA', { ...YEAR, ...paid, penalty: [0, 41.05] }, '2026-12-26').penalties, [0, 0]);
+  assert.deepEqual(yearInstallments('CA', { ...YEAR, ...paid, penalty: [0, 41.05] }, '2026-12-26').lateNoPenalty, []);
+  // Paid after June 30: the penalty, and the interest for the months since.
+  const after = yearInstallments('CA', { ...YEAR, ...paid, paid: ['2025-12-01', '2026-08-14'], penalty: [null, 50.37] }, '2026-12-26');
+  assert.deepEqual([after.penalties, after.unpaid], [[0, 41.05], [{ tax: 310.59, penalty: 41.05, from: '2026-07', until: '2026-08' }]]);
+});
+
+test('an installment paid after June 30 and logged: what was paid is counted once, its interest in the months it is for', () => {
+  const paid = (amount: number) => yearInstallments('CA', { ...YEAR, status: 'PAID', paid: ['2025-12-01', '2026-08-14'], logged: [null, amount], penaltiesOwed: null, balanceOwed: null }, '2026-12-26');
+  const sum = (y: ReturnType<typeof paid>) => Math.round((310.59 + y.penalties[1] + y.unpaid.flatMap(u => Object.values(backTaxInterestByMonth(u))).reduce((a, v) => a + v, 0)) * 100) / 100;
+  // $310.59, its $41.05, two months' interest ($9.32) and a $1.50 processor's fee.
+  assert.deepEqual([paid(362.46).penalties[1], sum(paid(362.46))], [42.55, 362.46]);
+  // Less than the interest would make it: what was paid, and nothing on top.
+  assert.deepEqual([paid(351.64).penalties[1], paid(351.64).unpaid, sum(paid(351.64))], [41.05, [], 351.64]);
 });

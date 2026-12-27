@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { taxCoverage, insuranceCoverage, taxYearMonths, periodWords } from '../../src/lib/pnlCoverage';
+import { taxCoverage, backTaxLine, insuranceCoverage, taxYearMonths, periodWords, FEE_KEY, type BackTaxDefault } from '../../src/lib/pnlCoverage';
 import { applyPicks, DEFAULT_PICKS, cleanPicks, type PnlRaw } from '../../src/lib/pnlStatement';
 
 const YEAR = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`);
@@ -52,8 +52,13 @@ test('each half of a tax year is its installment to the cent, with the late pena
   assert.equal(r.lines[1].charges, undefined);
   // Left out with the late fees, the installment is its own figure.
   const raw: PnlRaw = { months: YEAR, sections: [{ key: 'PROPERTY_TAX', label: 'Property tax', kind: 'expense', lines: [] }], covered: { PROPERTY_TAX: r.lines }, defaultCount: { PROPERTY_TAX: 'covered' } };
-  assert.equal(applyPicks(raw, DEFAULT_PICKS).sections[0].total, 693.2);
-  assert.equal(applyPicks(raw, { ...DEFAULT_PICKS, noFees: true }).sections[0].total, 652.15);
+  // Off the statement unless asked for, kept on its line; "no late fees" wins over it.
+  const off = applyPicks(raw, DEFAULT_PICKS).sections[0], on = applyPicks(raw, { ...DEFAULT_PICKS, taxLate: true }).sections[0];
+  assert.deepEqual([off.total, on.total], [652.15, 693.2]);
+  assert.deepEqual([off.lines[0].chargesOff, on.lines[0].chargesOff], [41.05, 0]);
+  assert.equal(applyPicks(raw, { ...DEFAULT_PICKS, taxLate: true, noFees: true }).sections[0].total, 652.15);
+  // Choices saved before there was one leave them off too.
+  assert.equal(applyPicks(raw, cleanPicks({ off: [], noFees: false })).sections[0].total, 652.15);
   // A year billed once, whose twelfth is not a whole cent: two calendar years of it add up to it.
   const once = [{ id: 'c', taxYear: '2025-2026', annual: 1000 }];
   const before = taxCoverage(once, YEAR.map(m => m.replace('2026', '2025')), { fiscal: true, capPct: 2 }), after = taxCoverage(once, YEAR, { fiscal: true, capPct: 2 });
@@ -111,4 +116,59 @@ test('the statement counts them by coverage on its own on the billed basis, and 
   const rec = applyPicks(raw, cleanPicks({ ...DEFAULT_PICKS, count: { PROPERTY_TAX: 'actual' } }));
   assert.equal(rec.sections.find(x => x.key === 'PROPERTY_TAX')!.total, 300);
   assert.equal(rec.gaps.length, 0);
+});
+
+// Two years left unpaid, in default: $1,000.00 of 2024-25 and $800.20 of 2025-26.
+const BACK = [
+  { taxYear: '2025-2026', unpaid: [{ tax: 800.2, penalty: 90.02, from: '2026-07', until: '2026-12' }] },
+  { taxYear: '2024-2025', unpaid: [{ tax: 1000, penalty: 110, from: '2025-07', until: '2026-12' }] },
+];
+const DEFAULT: BackTaxDefault = { taxYear: '2024-2025', covers: ['2025-2026'], status: 'OPEN', redeemedOn: null, taxAmount: 1800.2, penalties: null, toRedeem: null, goodThrough: null, planBalance: null, payments: [] };
+const back = (d: Partial<BackTaxDefault> = {}, months = YEAR, asOf = '2026-12-26') => backTaxLine(BACK, [{ ...DEFAULT, ...d }], months, { asOf });
+
+test('back taxes: each month’s interest is that month’s cost, all of it a late charge', () => {
+  const l = back()!;
+  assert.deepEqual([l.months['2026-01'], l.months['2026-06'], l.months['2026-07'], l.months['2026-12']], [15, 15, 27, 27]);
+  assert.equal(Math.round(Object.values(l.months).reduce((a, b) => a + b, 0) * 100) / 100, 252.02);
+  assert.deepEqual([l.charges![0].key, l.charges![0].fee, l.charges![0].total], [FEE_KEY, true, 252.02]);
+  assert.match(l.sub!, /1\.5% a month on \$1,800\.20 left unpaid from 2024-2025 to 2025-2026/);
+  // The year before: 2024-25 alone, from July. Before that, none.
+  assert.equal(Object.values(back({}, YEAR.map(m => m.replace('2026', '2025')))!.months).reduce((a, b) => a + b, 0), 90);
+  assert.equal(back({}, YEAR.map(m => m.replace('2026', '2024'))), null);
+  // Not before the property was the owner's.
+  assert.equal(backTaxLine(BACK, [DEFAULT], YEAR, { asOf: '2026-12-26', since: '2026-12-02' })!.months['2026-11'], 0);
+  // With no default on file, the same interest.
+  assert.deepEqual(backTaxLine(BACK, [], YEAR, { asOf: '2026-12-26' })!.months, l.months);
+});
+
+test('back taxes: what the county asks beyond the tax, penalties and interest is named, and counted when paid', () => {
+  // Tax 1,800.20, penalties 200.02, interest 342.02 through December: 2,342.24, and $48.00 of other fees.
+  assert.match(back({ toRedeem: 2390.24, goodThrough: '2026-12-31' })!.sub!, /asks \$2,390\.24 to redeem it through Dec 31, 2026, \$48\.00 of it other fees/);
+  assert.doesNotMatch(back({ toRedeem: 2390.24, goodThrough: '2026-09-30' })!.sub!, /other fees/, 'an older figure is short of the interest since');
+  // Redeemed in October: the interest to then, and the fees with that payment.
+  const paidIn = BACK.map(y => ({ ...y, unpaid: y.unpaid.map(u => ({ ...u, until: '2026-10' })) }));
+  const l = backTaxLine(paidIn, [{ ...DEFAULT, status: 'REDEEMED', redeemedOn: '2026-10-20', payments: [{ date: '2026-10-20', amount: 2338.23 + 10 }] }], YEAR, { asOf: '2026-12-26' })!;
+  // 1,800.20 + 200.02 + 240.00 (16 months of $15) + 48.01 (4 of $12.00) = 2,288.23
+  assert.equal(l.months['2026-10'], 87);
+  assert.equal(l.months['2026-11'], 0);
+});
+
+test('back taxes on a plan: the interest runs on what is left of it', () => {
+  // $2,000 on the plan, a quarter paid in June: three quarters of the interest from July.
+  const l = back({ status: 'PLAN', planBalance: 1500, payments: [{ date: '2026-06-15', amount: 500 }] })!;
+  assert.deepEqual([l.months['2026-06'], l.months['2026-07']], [15, 20.25]);
+});
+
+test('back taxes with no tax years on file: the default’s own figure, until it is redeemed', () => {
+  const line = (d: Partial<BackTaxDefault>) => backTaxLine([], [{ ...DEFAULT, covers: [], taxAmount: 1000, ...d }], YEAR, { asOf: '2026-12-26' });
+  assert.equal(line({})!.months['2026-03'], 15);
+  assert.equal(line({ status: 'REDEEMED', redeemedOn: '2026-02-10' })!.months['2026-03'], 0);
+  assert.equal(line({ status: 'REDEEMED' }), null, 'the day it was redeemed is not known');
+});
+
+test('an installment paid late with no penalty on file is said only where its half is shown', () => {
+  const year = { id: 'a', taxYear: '2025-2026', annual: 800.2, installments: [400.1, 400.1] as [number, number], lateNoPenalty: [{ n: 1 as const }] };
+  const sub = (months: string[]) => taxCoverage([year], months, { fiscal: true, capPct: 2 }).lines.find(l => l.key === 'cover:tax:a')!.lateNote ?? '';
+  assert.doesNotMatch(sub(YEAR), /paid late/, 'January to June is the 2nd');
+  assert.match(sub(YEAR.map(m => m.replace('2026', '2025'))), /1st installment was paid late with no penalty on file/);
 });

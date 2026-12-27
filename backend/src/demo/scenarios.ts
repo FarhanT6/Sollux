@@ -647,6 +647,25 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     }
   }
 
+  // ── 12e. Property tax paid late, or not at all: each half with its penalty, and the interest since July ──
+  {
+    const FY = TODAY.getUTCMonth() >= 6 ? TODAY.getUTCFullYear() : TODAY.getUTCFullYear() - 1; // the fiscal year that started last July
+    const yearOf = (id: string) => db.taxAssessment.findFirst({ where: { propertyId: id, taxYear: `${FY - 1}-${String(FY).slice(2)}` } });
+    const [unpaid, late, asked] = await Promise.all([yearOf(P.brawley.id), yearOf(P.orchard.id), yearOf(P.storefront.id)]);
+    if (unpaid) {
+      // As the county's delinquent roll shows it: the whole year in the 2nd installment, penalties and interest together.
+      const tax = Number(unpaid.annualTaxAmount), half = r2(tax / 2), penalties = r2(Math.floor(half * 10 + 1e-6) / 100 * 2 + 10);
+      const months = Math.max(1, (TODAY.getUTCFullYear() - FY) * 12 + TODAY.getUTCMonth() - 5), owed = r2(penalties + tax * 0.015 * months);
+      await db.taxAssessment.update({ where: { id: unpaid.id }, data: { installment1Amount: null, installment2Amount: tax, penaltiesOwed: owed, balanceOwed: r2(tax + owed) } });
+    }
+    const ruled = (v: unknown, cost: number) => r2(Math.floor(Number(v) * 10 + 1e-6) / 100 + cost);
+    if (late) await db.taxAssessment.update({ where: { id: late.id }, data: { installment2Paid: D(FY, 4, 2), installment2Delinquent: D(FY, 3, 10), installment2Penalty: ruled(late.installment2Amount, 10) } });
+    if (asked) await db.taxAssessment.update({ where: { id: asked.id }, data: { installment1Paid: D(FY - 1, 11, 19), installment1Delinquent: D(FY - 1, 11, 10) } });
+    scn('tax-paid-late', 'Property tax paid late or left unpaid, on the P&L',
+      'The statement counts each half’s installment and leaves late penalties off, saying what it left. Tick Include property tax late penalties and interest and a year left unpaid counts each half with its own penalty in the months it covers, with the 1.5% a month the county adds from July as “Interest on unpaid property tax”, month by month. An installment paid after its date counts the penalty on file; one with none says so, with the state’s figure to add in one tap on the year.',
+      `Finances → P&L → ${P.brawley.nickname} (unpaid) · ${P.orchard.nickname} (paid late) · Money → Taxes → ${P.storefront.nickname} → ${FY - 1}-${FY} (penalty to add)`);
+  }
+
   // ── 12b. A login saved, but fetching left off on an active account ────────────────────────────
   // Older code could leave fetching off after an account was reactivated; it read "No website login".
   {

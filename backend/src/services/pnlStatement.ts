@@ -34,8 +34,9 @@ import {
 } from '../lib/pnlStatement';
 import { printable, wrap } from './rentLedger';
 import { designPnlPdf, figureHeads, type DesignInput } from './pnlPdfDesign';
-import { FEE_KEY, taxCoverage, insuranceCoverage, taxYearMonths, type PolicyTermIn } from '../lib/pnlCoverage';
-import { yearInstallments } from '../lib/propertyTaxRules';
+import { FEE_KEY, backTaxLine, taxCoverage, insuranceCoverage, taxYearMonths, type PolicyTermIn } from '../lib/pnlCoverage';
+import { paidLatePenalty, yearInstallments } from '../lib/propertyTaxRules';
+import { sameTaxYear } from '../lib/taxLookupReport';
 import { assessmentCap, annualFromPolicy } from '../lib/propertyOutlook';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -275,13 +276,18 @@ export async function pnlRaw(userId: string, propertyId: string, from: string, t
   // Property tax: what an installment was paid above its figure (a penalty, the processor's fee).
   const taxIds = ledger.lines.filter(l => l.source === 'tax' && l.key.startsWith('tax:')).map(l => l.key.slice('tax:'.length));
   if (taxIds.length && basis === 'paid') {
-    const years = await db.taxAssessment.findMany({ where: { id: { in: taxIds } }, select: { id: true, annualTaxAmount: true, installment1Amount: true, installment2Amount: true } });
+    const years = await db.taxAssessment.findMany({ where: { id: { in: taxIds } }, select: { id: true, annualTaxAmount: true, installment1Amount: true, installment2Amount: true, installment1Penalty: true, installment2Penalty: true, installment1Paid: true, installment2Paid: true, installment1Delinquent: true, installment2Delinquent: true, payments: { where: { kind: 'INSTALLMENT' }, select: { installment: true } } } });
     const paid = await db.propertyTaxPayment.findMany({ where: { taxAssessmentId: { in: taxIds }, kind: 'INSTALLMENT', date: { gte: start, lt: end } }, select: { id: true, taxAssessmentId: true, installment: true, amount: true, fee: true, date: true } });
     for (const p of paid) {
       const t = years.find(y => y.id === p.taxAssessmentId); if (!t) continue;
       const figure = num(p.installment === 2 ? t.installment2Amount : t.installment1Amount) || num(t.annualTaxAmount) / 2;
       const extra = r2(num(p.amount) + num(p.fee) - figure);
       if (extra > 0.004) chargesFor(`tax:${p.taxAssessmentId}`).add('Tax penalties and fees', ym(p.date), extra, { bill: p.id, date: p.date, fee: true });
+    }
+    // Only marked paid: the late penalty on file.
+    for (const t of years) for (const i of [1, 2] as const) {
+      const at = i === 1 ? t.installment1Paid : t.installment2Paid, late = paidLatePenalty(t, i);
+      if (at && at >= start && at < end && late > 0 && !t.payments.some(p => (p.installment ?? 1) === i)) chargesFor(`tax:${t.id}`).add('Tax penalties and fees', ym(at), late, { bill: `${t.id}:${i}`, date: at, fee: true });
     }
   }
 
@@ -371,31 +377,45 @@ async function coverage(propertyId: string, months: string[], start: Date) {
     select: {
       id: true, taxYear: true, annualTaxAmount: true, escrowLoanId: true, status: true, penaltiesOwed: true, balanceOwed: true, lookedUpAt: true,
       installment1Amount: true, installment1Delinquent: true, installment1Paid: true, installment2Amount: true, installment2Delinquent: true, installment2Paid: true,
+      installment1Penalty: true, installment2Penalty: true,
       payments: { where: { kind: 'INSTALLMENT' }, select: { installment: true, amount: true, fee: true } },
     },
   });
+  const defaults = await db.taxDefault.findMany({
+    where: { propertyId },
+    select: { taxYear: true, coversYears: true, status: true, redeemedOn: true, taxAmount: true, penalties: true, costs: true, amountToRedeem: true, redeemGoodThrough: true, payPlanJson: true, payments: { select: { date: true, amount: true, fee: true } } },
+  });
   const asOf = isoDay(new Date());
-  /** The year's installments and the late penalty on each (lib/propertyTaxRules.ts). */
+  const day = (d: Date | null) => (d ? isoDay(d) : null), figure = (v: unknown) => (v == null ? null : num(v as any));
+  /** The year's installments, the late penalty on each and what was left unpaid (lib/propertyTaxRules.ts). */
   const yearIn = (y: typeof taxRows[number]) => {
-    const day = (d: Date | null) => (d ? isoDay(d) : null), figure = (v: unknown) => (v == null ? null : num(v as any));
     const logged = (i: 1 | 2) => { const of = y.payments.filter(p => (p.installment ?? 1) === i); return of.length ? r2(of.reduce((t, p) => t + num(p.amount) + num(p.fee), 0)) : null; };
-    return {
-      id: y.id, taxYear: y.taxYear, annual: num(y.annualTaxAmount), escrowed: !!y.escrowLoanId,
-      ...yearInstallments(prop?.state, {
-        taxYear: y.taxYear, status: y.status, annual: num(y.annualTaxAmount),
-        amounts: [figure(y.installment1Amount), figure(y.installment2Amount)],
-        delinquent: [day(y.installment1Delinquent), day(y.installment2Delinquent)],
-        paid: [day(y.installment1Paid), day(y.installment2Paid)],
-        logged: [logged(1), logged(2)],
-        penaltiesOwed: figure(y.penaltiesOwed), balanceOwed: figure(y.balanceOwed), lookedUpAt: day(y.lookedUpAt),
-      }, asOf),
-    };
+    const own = defaults.find(d => [d.taxYear, ...d.coversYears].some(n => sameTaxYear(n, y.taxYear)));
+    const f = yearInstallments(prop?.state, {
+      taxYear: y.taxYear, status: y.status, annual: num(y.annualTaxAmount),
+      amounts: [figure(y.installment1Amount), figure(y.installment2Amount)],
+      delinquent: [day(y.installment1Delinquent), day(y.installment2Delinquent)],
+      paid: [day(y.installment1Paid), day(y.installment2Paid)],
+      logged: [logged(1), logged(2)],
+      penalty: [figure(y.installment1Penalty), figure(y.installment2Penalty)],
+      penaltiesOwed: figure(y.penaltiesOwed), balanceOwed: figure(y.balanceOwed), lookedUpAt: day(y.lookedUpAt),
+      default: own ? { redeemedOn: day(own.redeemedOn) } : null,
+    }, asOf);
+    return { id: y.id, taxYear: y.taxYear, escrowed: !!y.escrowLoanId, ...f };
   };
   let tax: ReturnType<typeof taxCoverage> | null = null;
   if (taxRows.some(y => num(y.annualTaxAmount) > 0)) {
     const fiscal = taxRows.some(y => taxYearMonths(y.taxYear)?.fiscal) || (!taxRows.some(y => taxYearMonths(y.taxYear)) && prop?.state === 'CA');
-    tax = taxCoverage(taxRows.map(yearIn), months,
-      { fiscal, capPct: assessmentCap(prop?.state ?? '', false).pct, since, link: `/portfolio/${propertyId}?tab=Tax` });
+    const years = taxRows.map(yearIn), link = `/portfolio/${propertyId}?tab=Tax`;
+    tax = taxCoverage(years, months, { fiscal, capPct: assessmentCap(prop?.state ?? '', false).pct, since, link });
+    // What the county adds each month to tax left unpaid after June 30.
+    const interest = backTaxLine(years.filter(y => !y.escrowed), String(prop?.state ?? '').toUpperCase().startsWith('CA') ? defaults.map(d => ({
+      taxYear: d.taxYear, covers: d.coversYears, status: d.status, redeemedOn: day(d.redeemedOn),
+      taxAmount: figure(d.taxAmount), penalties: d.penalties != null || d.costs != null ? r2(num(d.penalties) + num(d.costs)) : null,
+      toRedeem: figure(d.amountToRedeem), goodThrough: day(d.redeemGoodThrough), planBalance: (d.payPlanJson as { balance?: number | null } | null)?.balance ?? null,
+      payments: d.payments.map(p => ({ date: isoDay(p.date), amount: r2(num(p.amount) + num(p.fee)) })),
+    })) : [], months, { asOf, since, link });
+    if (interest) tax.lines.push(interest);
   }
   // Policies, and premium finance agreements on the insurance accounts (a policy with no premium on file takes its loan's).
   const accounts = (await db.utilityAccount.findMany({ where: { propertyId, isPersonal: false }, select: { id: true, category: true, providerName: true, escrowLoanId: true } }))

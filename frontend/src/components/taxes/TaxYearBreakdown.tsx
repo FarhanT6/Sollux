@@ -13,7 +13,9 @@ import { yearShown } from '../../lib/taxBoard';
 const n = (v: unknown): number | null => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 const day = (v?: string | null) => (v ? fmtDate(String(v).slice(0, 10)) : null);
 
-export default function TaxYearBreakdown({ t, onOpenBill, payments = [] }: { t: TaxAssessment; onOpenBill: () => void; payments?: TaxPaymentRow[] }) {
+export default function TaxYearBreakdown({ t, onOpenBill, payments = [], onAddPenalty, busy }: { t: TaxAssessment; onOpenBill: () => void; payments?: TaxPaymentRow[];
+  /** Save the state's late penalty on an installment paid after its date. */
+  onAddPenalty?: (n: 1 | 2, amount: number) => void; busy?: boolean }) {
   const inst = ([1, 2] as const).map(k => {
     // A payment logged for it says what was paid and its confirmation.
     const logged = payments.filter(p => p.kind === 'INSTALLMENT' && p.taxAssessmentId === t.id && p.installment === k);
@@ -23,6 +25,9 @@ export default function TaxYearBreakdown({ t, onOpenBill, payments = [] }: { t: 
       due: day(k === 1 ? t.installment1Due : t.installment2Due),
       late: day(k === 1 ? t.installment1Delinquent : t.installment2Delinquent),
       paid: day(k === 1 ? t.installment1Paid : t.installment2Paid),
+      penalty: n(k === 1 ? t.installment1Penalty : t.installment2Penalty) || null,
+      // Paid after its date with no penalty on file, and no payment logged to say what was paid.
+      byRule: logged.length ? null : (r => (r && r.penalty == null ? r.byRule : null))(t.computed?.installments.find(i => i.n === k)?.paidLate),
       logged: logged.map(p => [fmtMoney(p.amount + (p.fee ?? 0)), p.confirmation ? `confirmation ${p.confirmation}` : null].filter(Boolean).join(' · ')).join('; '),
     };
   }).filter(i => i.amount != null || i.due || i.paid);
@@ -66,8 +71,13 @@ export default function TaxYearBreakdown({ t, onOpenBill, payments = [] }: { t: 
                   <td className="py-1 text-gray-300">
                     {[i.due ? `due ${i.due}` : null, i.late ? `late after ${i.late}` : null].filter(Boolean).join(' · ') || '—'}
                     <span className={`block ${i.paid ? 'text-emerald-400' : 'text-gray-500'}`}>{i.paid ? `Paid ${i.paid}${i.logged ? ` — ${i.logged}` : ''}` : 'Not paid'}</span>
+                    {i.byRule ? (
+                      <span className="block text-amber-300">Paid after its date, with no late penalty on file.
+                        {onAddPenalty && <button type="button" disabled={busy} onClick={() => onAddPenalty(i.k, i.byRule!)} className="ml-1 underline text-amber-400 hover:text-amber-300 disabled:opacity-50">Add {fmtMoney(i.byRule)}, the state’s penalty</button>}
+                      </span>
+                    ) : null}
                   </td>
-                  <td className="py-1 text-right text-gray-200">{i.amount != null ? fmtMoney(i.amount) : '—'}</td>
+                  <td className="py-1 text-right text-gray-200">{i.amount != null ? fmtMoney(i.amount) : '—'}{i.penalty ? <span className="block text-red-300">+ {fmtMoney(i.penalty)} late</span> : null}</td>
                 </tr>
               ))}
               {specials.length > 0 && (

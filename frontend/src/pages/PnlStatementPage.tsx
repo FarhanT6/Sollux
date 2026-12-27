@@ -55,6 +55,8 @@ const SECTION_NAMES: Record<string, string> = {
 const INCOME_ADD = ['OTHER_INCOME', 'RENT'];
 const EXPENSE_ADD = ['MAINTENANCE', 'UTILITIES', 'INSURANCE', 'PROPERTY_TAX', 'HOA', 'MANAGEMENT', 'OTHER', 'CAPITAL'];
 const SUGGEST = ['Landscaping', 'Repairs', 'Pest control', 'Cleaning', 'Supplies', 'Pool service', 'Legal and professional fees', 'Advertising', 'Laundry', 'Parking', 'Storage'];
+/** Property tax's late penalties, interest and payment fees (backend lib/pnlCoverage.ts FEE_KEY). */
+const isTaxLate = (c: { key: string }) => c.key === 'late-fees-penalties';
 const COUNTABLE = ['RENT', 'REIMBURSEMENTS', 'OTHER_INCOME', 'UTILITIES', 'INSURANCE', 'PROPERTY_TAX', 'HOA', 'MAINTENANCE', 'MANAGEMENT', 'OTHER'];
 const seg = (on: boolean) => `px-2.5 py-1.5 ${on ? 'bg-amber-500/20 text-amber-300' : 'text-gray-400 hover:text-gray-200'}`;
 const newId = () => Math.random().toString(36).slice(2, 10);
@@ -193,13 +195,16 @@ export default function PnlStatementPage() {
 
   // Every late fee and penalty on the statement, whether left out or not.
   const fees = useMemo(() => {
-    if (!s) return { total: 0, lines: 0 };
-    let total = 0, lines = 0;
+    if (!s) return { total: 0, lines: 0, tax: 0 };
+    let total = 0, lines = 0, tax = 0;
     for (const sec of s.sections.filter(x => x.included || x.key === 'REIMBURSEMENTS')) for (const l of sec.lines) {
-      const f = (l.charges ?? []).filter(c => c.fee).reduce((t, c) => t + c.total, 0);
+      const late = sec.key === 'PROPERTY_TAX' ? (l.charges ?? []).filter(isTaxLate).reduce((t, c) => t + c.total, 0) : 0;
+      tax += late;
+      // Property tax's own are left off already unless they are asked for.
+      const f = (l.charges ?? []).filter(c => c.fee).reduce((t, c) => t + c.total, 0) - (s.picks.taxLate ? 0 : late);
       if (f > 0.004) { total += f; lines++; }
     }
-    return { total, lines };
+    return { total, lines, tax };
   }, [s]);
   const sectionTotal = (key: string) => s?.sections.find(x => x.key === key)?.lines.reduce((t, l) => t + (l.leftOutBy === 'owner' ? 0 : l.amount), 0) ?? 0;
   const billedBack = s?.sections.find(x => x.key === 'UTILITIES')?.lines.filter(l => l.billedBack).map(l => l.label) ?? [];
@@ -251,7 +256,7 @@ export default function PnlStatementPage() {
             <span className={off ? 'text-gray-600 line-through' : 'text-gray-200'} title={l.who ? `On the lease: ${l.who} (not on the PDF or CSV)` : undefined}>
               {l.link ? <Link to={l.link} className="hover:text-amber-400" onClick={e => e.stopPropagation()}>{l.label}</Link> : l.label}
               {sec.key === 'UTILITIES' && l.kind && UTILITY_KIND[l.kind] && <span className="text-gray-500 no-underline"> · {UTILITY_KIND[l.kind]}</span>}
-              {l.sub && <span className="text-gray-500 no-underline"> · {l.sub}</span>}
+              {l.sub && <span className="text-gray-500 no-underline"> · {l.sub}{l.lateNote && s.picks.taxLate && !s.picks.noFees ? ` · ${l.lateNote}` : ''}</span>}
               {off && l.leftOutBy && LEFT_OUT[l.leftOutBy] && <span className="text-[10px] text-gray-500 ml-1.5 no-underline">({LEFT_OUT[l.leftOutBy]})</span>}
               {off && l.leftOutBy === 'reimbursements' && sec.key === 'UTILITIES' && <span className="text-[10px] text-gray-500 ml-1.5 no-underline">(tenants pay it back)</span>}
             </span>
@@ -292,7 +297,8 @@ export default function PnlStatementPage() {
             <div className="rounded-lg p-2 space-y-1 text-xs" style={{ background: 'rgba(255,255,255,0.03)' }}>
               <p className="text-gray-500">What its bills charged in these months. Untick one to leave it out (the rest of the bill stays); open one to see each time it was charged and how that bill worded it.</p>
               {l.charges!.map(c => {
-                const byAll = c.fee && s.picks.noFees;
+                const byTax = sec.key === 'PROPERTY_TAX' && !s.picks.taxLate && isTaxLate(c);
+                const byAll = (c.fee && s.picks.noFees) || byTax;
                 // From the picks, so a tick answers at once (the figures follow when the statement reloads).
                 const isOff = byAll || chargeOff(l.key, c);
                 const at = `${l.key}|${c.key}`;
@@ -304,7 +310,7 @@ export default function PnlStatementPage() {
                         <span className={isOff ? 'text-gray-600 line-through' : 'text-gray-300 group-hover/c:text-white'}>{c.label}</span>
                         {c.fee && <span className="text-[10px] px-1.5 ml-2 rounded-full bg-red-900/40 text-red-300">fee</span>}
                         <span className="text-gray-500 ml-2 group-hover/c:text-amber-400">{c.times?.length ? `${open[at] ? '▾' : '▸'} ` : '· '}{howOften(c)}</span>
-                        {byAll && <span className="text-[10px] text-gray-500 ml-2">(all fees left out)</span>}
+                        {byAll && <span className="text-[10px] text-gray-500 ml-2">({byTax && !s.picks.noFees ? 'left off: tick “Include property tax late penalties and interest” to count it' : 'all fees left out'})</span>}
                       </button>
                       <span className={`tabular-nums ${isOff ? 'text-gray-600 line-through' : 'text-gray-300'}`}>{fmtMoney(c.total)}</span>
                     </div>
@@ -378,7 +384,7 @@ export default function PnlStatementPage() {
     </select>
   );
   const countable = s ? s.sections.filter(x => COUNTABLE.includes(x.key) && x.lines.some(l => l.countedBy !== 'added' && l.countedBy !== 'adjust')) : [];
-  const anyChoice = s && (s.picks.off.length > 0 || Object.values(s.picks.charges).some(c => c.length) || s.picks.noFees || s.picks.reimbursements !== 'income' || s.picks.debtService || s.picks.capital
+  const anyChoice = s && (s.picks.off.length > 0 || Object.values(s.picks.charges).some(c => c.length) || s.picks.noFees || s.picks.taxLate || s.picks.reimbursements !== 'income' || s.picks.debtService || s.picks.capital
     || Object.keys(s.picks.count).length > 0 || Object.keys(s.picks.set).length > 0 || s.picks.spread || s.picks.adjust.vacancyPct || s.picks.adjust.managementPct || s.picks.adjust.reservesPerUnit);
 
   return (
@@ -456,7 +462,14 @@ export default function PnlStatementPage() {
                 <input type="checkbox" className="mt-1" checked={s.picks.noFees} onChange={e => void pick({ ...s.picks, noFees: e.target.checked })} />
                 <span>
                   <span className="text-gray-200">Leave out every late fee and penalty</span>
-                  <span className="block text-xs text-gray-500">{fees.total > 0.004 ? `${fmtMoney(fees.total)} on ${fees.lines} line${fees.lines > 1 ? 's' : ''}: bills’ late fees and penalties, tax penalties, loan late fees, card fees` : 'None in these months'}</span>
+                  <span className="block text-xs text-gray-500">{fees.total > 0.004 ? `${fmtMoney(fees.total)} on ${fees.lines} line${fees.lines > 1 ? 's' : ''}: bills’ late fees and penalties, ${s.picks.taxLate ? 'tax penalties, ' : ''}loan late fees, card fees` : 'None in these months'}</span>
+                </span>
+              </label>
+              <label className={`flex items-start gap-2 ${s.picks.noFees ? 'opacity-60' : 'cursor-pointer'}`}>
+                <input type="checkbox" className="mt-1" checked={s.picks.taxLate && !s.picks.noFees} disabled={s.picks.noFees} onChange={e => void pick({ ...s.picks, taxLate: e.target.checked })} />
+                <span>
+                  <span className="text-gray-200">Include property tax late penalties and interest</span>
+                  <span className="block text-xs text-gray-500">{fees.tax > 0.004 ? `${fmtMoney(fees.tax)} in these months${s.picks.noFees ? ' — left off with every late fee' : s.picks.taxLate ? '' : ' — not on the statement, PDF or CSV'}; the Taxes page keeps the record either way` : 'None in these months'}</span>
                 </span>
               </label>
               <label className="flex items-start gap-2 cursor-pointer">
@@ -536,7 +549,7 @@ export default function PnlStatementPage() {
                 {s.picks.style === 'summary' && <p className="text-xs text-gray-500 mt-2">The owner summary is one page of totals with each month’s net operating income; for a column per month, use the letterhead.</p>}
               </div>
               {anyChoice && (
-                <button onClick={() => void pick({ ...s.picks, off: [], charges: {}, reimbursements: 'income', noFees: false, debtService: false, capital: false, count: {}, set: {}, spread: false, adjust: { vacancyPct: null, managementPct: null, reservesPerUnit: null } })}
+                <button onClick={() => void pick({ ...s.picks, off: [], charges: {}, reimbursements: 'income', noFees: false, taxLate: false, debtService: false, capital: false, count: {}, set: {}, spread: false, adjust: { vacancyPct: null, managementPct: null, reservesPerUnit: null } })}
                   className="text-xs text-gray-500 hover:text-amber-400 text-left">Count everything from the records again (keeps your own lines and the file’s look)</button>
               )}
             </div>

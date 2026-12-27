@@ -196,7 +196,11 @@ export interface LookupYear {
   billNumber?: string | null; assessedValue?: number | null; landValue?: number | null; improvementValue?: number | null; marketValue?: number | null;
   exemptionsValue?: number | null; exemptionsNote?: string | null; baseYear?: string | null; taxRate?: number | null;
   specialAssessments?: { name: string; amount: number; phone?: string | null; cfd?: boolean }[] | null;
+  /** The late penalty and cost charged on each installment, paid or owed. */
+  installment1Penalty?: number | null; installment2Penalty?: number | null;
   penaltiesOwed?: number | null; balanceOwed?: number | null;
+  /** Fills only what a year on file leaves blank (a paid year's own bill: the owner's dates and logged payments stand). */
+  fillOnly?: boolean;
   /** Where on the county's site the year was read ("current bill page", "defaulted bill"), and that page's address. */
   readFrom?: string | null; pageUrl?: string | null;
 }
@@ -232,6 +236,7 @@ export function cleanReport(r: any): LookupReport {
       ? y.specialAssessments.filter((a: any) => str(a?.name) && num(a?.amount) != null).slice(0, 60)
         .map((a: any) => ({ name: str(a.name)!, amount: num(a.amount)!, phone: str(a.phone), cfd: !!a.cfd || /mello|\bcfd\b|community facilities|\bcdd\b/i.test(String(a.name)) }))
       : null,
+    installment1Penalty: num(y.installment1Penalty), installment2Penalty: num(y.installment2Penalty),
     penaltiesOwed: num(y.penaltiesOwed), balanceOwed: num(y.balanceOwed),
     readFrom: str(y.readFrom)?.slice(0, 160) ?? null, pageUrl: /^https:\/\//.test(String(y.pageUrl ?? '')) ? str(y.pageUrl) : null,
   }));
@@ -310,6 +315,7 @@ export function yearFromBill(f: Record<string, any>): LookupYear | null {
     billNumber: s(f.billNumber), assessedValue: n(f.assessedValue), landValue: n(f.landValue), improvementValue: n(f.improvementValue), marketValue: n(f.marketValue),
     exemptionsValue: n(f.exemptionsValue), exemptionsNote: s(f.exemptionsNote), baseYear: s(f.baseYear), taxRate: n(f.taxRate),
     specialAssessments: Array.isArray(f.specialAssessments) ? f.specialAssessments : null,
+    installment1Penalty: n(f.installment1Penalty), installment2Penalty: n(f.installment2Penalty),
     penaltiesOwed: n(f.penaltiesOwed), balanceOwed: n(f.balanceOwed),
     readFrom: "the county's tax bill PDF",
   };

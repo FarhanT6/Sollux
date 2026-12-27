@@ -220,7 +220,7 @@ export async function runReadTool(userId: string, name: string, input: any, toda
         db.taxAssessment.findMany({ where, orderBy: { taxYear: 'desc' }, take: 40, select: {
           id: true, propertyId: true, taxYear: true, apn: true, taxingAuthority: true, annualTaxAmount: true, status: true, installment1Amount: true, installment1Due: true, installment1Delinquent: true, installment1Paid: true,
           installment2Amount: true, installment2Due: true, installment2Delinquent: true, installment2Paid: true, assessedValue: true, landValue: true, improvementValue: true, exemptionsValue: true, baseYear: true,
-          specialAssessmentsJson: true, penaltiesOwed: true, balanceOwed: true, escrowLoanId: true, documentS3Key: true, sourceUrl: true, lookedUpAt: true } }),
+          specialAssessmentsJson: true, installment1Penalty: true, installment2Penalty: true, penaltiesOwed: true, balanceOwed: true, escrowLoanId: true, documentS3Key: true, sourceUrl: true, lookedUpAt: true } }),
         db.taxDefault.findMany({ where, select: { propertyId: true, taxYear: true, status: true, defaultNumber: true, defaultDate: true, taxAmount: true, penalties: true, amountToRedeem: true, redeemGoodThrough: true, powerToSellDate: true, payPlanJson: true, certificateNumber: true, certificateHolder: true } }),
       ]);
       // Payments logged to the county: what each paid (an installment, a plan installment, a redemption), when, how much.

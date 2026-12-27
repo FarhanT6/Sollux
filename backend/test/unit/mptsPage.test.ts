@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMptsDetails, parseMptsBill, mptsReport, mptsBillUrl, mptsOriginalBillUrl } from '../../src/lib/mptsPage';
+import { parseMptsDetails, parseMptsBill, parseMailedBill, mptsReport, mptsBillUrl, mptsOriginalBillUrl } from '../../src/lib/mptsPage';
 import { pageText, billLinksIn, directPagesFor, billYearOf, sameTaxYear } from '../../src/lib/taxLookupReport';
 
 const dl = (pairs: [string, string][]) => `<dl class="dl-horizontal">${pairs.map(([k, v]) => `<dt>${k}</dt>\n<dd>${v}</dd>`).join('\n')}</dl>`;
@@ -136,4 +136,46 @@ test("a bill's year is the one its heading names; a reprint of an unpaid year is
   assert.equal(billYearOf('TAX YEAR: 2025\nCUHSD 2016 SER 2019 BD $36.36\n2016 - 2019 BONDS'), null);
   assert.equal(billYearOf(''), null);
   assert.equal(billYearOf('2024 - 2026 PROPERTY TAX BILL'), null, 'not one fiscal year');
+});
+
+/** A mailed bill's text as layoutText gives it. */
+const mailed = (fy: number, first: string, second: string, extra: string, marks: string, total: string, stub = fy) => `IMPERIAL COUNTY ${fy} - ${fy + 1} PROPERTY TAX BILL
+Original bill date 08/21/${fy}
+LAND 0 40,000 40,000
+STRUCTURAL IMPROVEMENTS 0 9,000 9,000
+NET TAXABLE VALUE 49,000
+PENALTY & COST $${extra}   FEES $0.00
+1st INSTALLMENT $${first}   2nd INSTALLMENT $${second}   TOTAL TAXES
+${marks}  $${total}
+2nd INSTALLMENT PAYMENT STUB   TAX YEAR: ${stub}
+DELINQUENT AFTER 04/10/${fy + 1} (INCLUDES 10% PENALTY OF $40.01 AND $10.00 COST) $450.11`;
+
+test('a year’s own bill: each half without its penalty, the penalty charged on it, and when it was paid', () => {
+  // The 1st paid after December 10: its 10% is inside the figure the bill prints.
+  const late = parseMailedBill(mailed(2025, '440.11', '400.10', '40.01', 'PAID ON 12/22/2025   PAID ON 03/30/2026', '840.21'))!;
+  assert.deepEqual([late.annual, late.installments, late.penalties, late.paid], [800.2, [400.1, 400.1], [40.01, 0], ['2025-12-22', '2026-03-30']]);
+  assert.deepEqual([late.net, late.land, late.improvements, late.billDate], [49000, 40000, 9000, '2025-08-21']);
+  // Neither paid: both penalties, the 2nd's $10 cost with it.
+  const none = parseMailedBill(mailed(2025, '440.11', '450.11', '90.02', 'DELINQUENT AFTER 12/10/2025   DELINQUENT AFTER 04/10/2026', '890.22'))!;
+  assert.deepEqual([none.penalties, none.paid, none.delinquent], [[40.01, 50.01], [null, null], ['2025-12-10', '2026-04-10']]);
+  // Not due yet: the penalty its stub says a late payment would add is not one.
+  assert.deepEqual(parseMailedBill(mailed(2025, '400.10', '400.10', '0.00', 'PAID ON 12/01/2025   DELINQUENT AFTER 04/10/2026', '800.20'))!.penalties, [0, 0]);
+  // Figures that do not add up, another year's reprint: not read.
+  assert.equal(parseMailedBill(mailed(2025, '440.11', '400.10', '0.00', 'PAID ON 12/22/2025   PAID ON 03/30/2026', '840.21')), null);
+  assert.equal(parseMailedBill(mailed(2025, '440.11', '400.10', '40.01', 'PAID ON 12/22/2025   PAID ON 03/30/2026', '840.21', 2022)), null);
+});
+
+test('the late penalty charged on each installment, paid since or not; a year on the delinquent roll from its own bill', () => {
+  const url = 'https://common2.mptsweb.com/MBC/imperial/tax/main/012345678000/2025/0000';
+  const codes = code('00001', '1 PERCENT FULL VALUE', '1.000000', '$400.10', '$400.10', '$800.20');
+  const paidLate = parseMptsDetails(page(2025, 'CS - Current Secured', inst('PAID', '12/10/2025', '$440.11', '$440.11', '$0.00') + inst('DUE', '4/10/2026', '$400.10', '$0.00', '$400.10'), codes, '$400.10'))!;
+  const [y] = mptsReport([{ url, details: paidLate, bill: null }], '012-345-678', '2026-01-15', 'Imperial')!.years!;
+  assert.deepEqual([y.installment1Amount, y.installment1Penalty, y.installment2Penalty, y.penaltiesOwed], [400.1, 40.01, null, null]);
+
+  const roll = parseMptsDetails(delinquent(2025, '$780.20', '$962.24'))!;
+  const bill = parseMailedBill(mailed(2025, '440.11', '450.11', '90.02', 'DELINQUENT AFTER 12/10/2025   DELINQUENT AFTER 04/10/2026', '890.22'))!;
+  const older = parseMailedBill(mailed(2024, '390.00', '390.00', '0.00', 'PAID ON 12/01/2024   PAID ON 03/30/2025', '780.00'))!;
+  const r = mptsReport([{ url, details: roll, bill: null, mailed: bill }], '012-345-678', '2026-12-26', 'Imperial', [older])!;
+  assert.deepEqual(r.years!.map(x => [x.taxYear, x.status, x.annualTaxAmount, x.installment1Amount, x.installment2Amount, x.installment1Penalty, x.installment2Penalty, x.balanceOwed ?? null, !!x.fillOnly]),
+    [['2025-2026', 'DELINQUENT', 800.2, 400.1, 400.1, 40.01, 50.01, 962.24, false], ['2024-2025', 'PAID', 780, 390, 390, null, null, null, true]]);
 });

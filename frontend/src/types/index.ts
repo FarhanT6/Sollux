@@ -735,6 +735,9 @@ export interface TaxAssessment {
   baseYear?: string | null;
   taxRate?: number | string | null;
   specialAssessments?: SpecialAssessment[] | null;
+  /** The late penalty and cost charged on each installment, paid or owed. */
+  installment1Penalty?: number | string | null;
+  installment2Penalty?: number | string | null;
   penaltiesOwed?: number | string | null;
   balanceOwed?: number | string | null;
   sourceUrl?: string | null;
@@ -744,7 +747,9 @@ export interface TaxAssessment {
   /** The state's rules applied to this year (server-computed). */
   computed?: {
     calendar: { yearLabel: string; notes: string[] } | null;
-    installments: { n: 1 | 2; amount: number | null; due: string | null; delinquentAfter: string | null; paid: string | null; state: 'paid' | 'upcoming' | 'due' | 'delinquent'; penalty: number }[];
+    installments: { n: 1 | 2; amount: number | null; due: string | null; delinquentAfter: string | null; paid: string | null; state: 'paid' | 'upcoming' | 'due' | 'delinquent'; penalty: number;
+      /** Paid after its date: the penalty on file, and what the state's rule adds. */
+      paidLate?: { penalty: number | null; byRule: number } }[];
     discount: { by: string; rate: number } | null;
   };
   property?: Pick<Property, 'id' | 'address' | 'nickname'> & { city?: string; state?: string; county?: string | null };

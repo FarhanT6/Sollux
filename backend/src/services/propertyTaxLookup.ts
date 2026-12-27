@@ -29,8 +29,8 @@ import { BaseScraperProvider } from '../scrapers/base';
 import { connectorFor, filesUrlFor } from './connector';
 import { meteredCreate, paramsFor, PRIMARY_MODEL } from '../ai/models';
 import { withAiContext, costOf, checkBudget } from '../ai/meter';
-import { startUrlFor, siteNoteFor, cleanReport, sameStreetAddress, sameTaxYear, billYearOf, mergeBillYears, directPagesFor, gatherDirectPages, rangeSearchNote, type LookupReport } from '../lib/taxLookupReport';
-import { parseMptsDetails, parseMptsBill, mptsReport, fiscalLabel } from '../lib/mptsPage';
+import { startUrlFor, siteNoteFor, cleanReport, sameStreetAddress, sameTaxYear, billYearOf, mergeBillYears, directPagesFor, gatherDirectPages, rangeSearchNote, type DirectPage, type LookupReport } from '../lib/taxLookupReport';
+import { parseMptsDetails, parseMptsBill, parseMailedBill, mptsReport, fiscalLabel, type MailedBill, type MptsBill, type MptsDetails } from '../lib/mptsPage';
 import { homeToday } from '../lib/rentDueState';
 import { SANDIEGO_ADDRAPN, inSanDiegoCounty, streetParts, pickFields, whereFor, candidatesFrom, addressLabel, nearbyWhere, nearbyCandidates } from '../lib/sanGisParcels';
 
@@ -72,6 +72,8 @@ const TOOLS: Anthropic.Tool[] = [
               billNumber: { type: 'string' }, assessedValue: { type: 'number', description: 'Net taxable value.' }, landValue: { type: 'number' }, improvementValue: { type: 'number' },
               marketValue: { type: 'number' }, exemptionsValue: { type: 'number' }, exemptionsNote: { type: 'string' }, baseYear: { type: 'string' }, taxRate: { type: 'number', description: 'Percent.' },
               specialAssessments: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, amount: { type: 'number' }, phone: { type: 'string' }, cfd: { type: 'boolean' } }, required: ['name', 'amount'] } },
+              installment1Penalty: { type: 'number', description: 'The late penalty and cost charged on the 1st installment, paid or still owed; leave the installment itself without it. Never what paying late would add.' },
+              installment2Penalty: { type: 'number', description: 'The same for the 2nd installment.' },
               penaltiesOwed: { type: 'number' }, balanceOwed: { type: 'number' },
               readFrom: { type: 'string', description: 'Where on the site this year was read, in a few words: "current bill page", "prior years tab", "defaulted bill", "bill PDF".' },
               pageUrl: { type: 'string', description: 'The address of the page this year was read from.' },
@@ -446,12 +448,11 @@ export async function readTaxesDirect(p: Prop, say: (t: string) => void, cancell
   if (got.error) { run.error = got.error; return run; }
   // Read in code (lib/mptsPage.ts): every year the county shows — those left unpaid on its delinquent roll too — with
   // the default and the years it covers, and each year's bill PDF. No AI; the AI reads only a page it cannot.
-  const parsed = got.years.flatMap(y => {
+  const parsed: { url: string; details: MptsDetails; bill: MptsBill | null; page: DirectPage; mailed?: MailedBill | null }[] = got.years.flatMap(y => {
     const details = parseMptsDetails(y.html);
     return details ? [{ url: y.page.url, details, bill: y.billText ? parseMptsBill(y.billText) : null, page: y.page }] : [];
   });
-  const coded = parsed.length === got.years.length ? mptsReport(parsed, p.apn, homeToday(), p.county ?? '') : null;
-  if (coded) {
+  if (parsed.length && parsed.length === got.years.length) {
     say('saving each year\'s bill');
     const getPdf = async (url: string): Promise<Buffer | null> => {
       const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT, Accept: 'application/pdf,*/*' }, redirect: 'follow', signal: AbortSignal.timeout(45_000) }).catch(() => null);
@@ -461,6 +462,7 @@ export async function readTaxesDirect(p: Prop, say: (t: string) => void, cancell
     };
     const { layoutText } = await import('./pdfForms');
     const bills: { taxYear: string; pdf: Buffer }[] = [];
+    const paid: MailedBill[] = [];
     for (const y of parsed.slice(0, 8)) {
       if (await cancelled()) break;
       const year = fiscalLabel(y.details.fy);
@@ -470,13 +472,34 @@ export async function readTaxesDirect(p: Prop, say: (t: string) => void, cancell
       for (const url of [...new Set([y.details.billPdf, y.page.billPdf].filter((u): u is string => !!u))]) {
         const pdf = await getPdf(url);
         if (!pdf) continue;
-        const named = billYearOf(await layoutText(pdf).catch(() => ''));
+        const text = await layoutText(pdf).catch(() => '');
+        const named = billYearOf(text);
         if (named && !sameTaxYear(named, year)) { console.log(`[TaxLookup] ${p.id}: the ${year} bill link gave a bill headed ${named} — not kept`); continue; }
         bills.push({ taxYear: year, pdf });
+        y.mailed = parseMailedBill(text);
         break;
       }
     }
-    console.log(`[TaxLookup] ${p.id}: read ${parsed.length} year(s) from the county's pages in code · ${bills.length} bill PDF(s)`);
+    // The years before the last one with a page: the county takes a year's page down once it is paid, and its mailed
+    // bill still says what was charged, when each half was paid and any late penalty. Back to the purchase, or three
+    // years when its day is not on file.
+    const bought = (await db.property.findUnique({ where: { id: p.id }, select: { acquisitionDate: true } }))?.acquisitionDate?.toISOString().slice(0, 10) ?? null;
+    const read = new Set(parsed.map(y => y.details.fy)), now = pages[0].fy;
+    for (const pg of pages.slice(0, 8)) {
+      if (read.has(pg.fy) || !pg.billPdf || (bought ? `${pg.fy + 1}-06-30` < bought : pg.fy < now - 3)) continue;
+      if (await cancelled()) break;
+      const pdf = await getPdf(pg.billPdf);
+      const mailed = pdf ? parseMailedBill(await layoutText(pdf).catch(() => '')) : null;
+      if (!pdf || mailed?.fy !== pg.fy) break;
+      // Not all paid: its page is still there, past a paid year.
+      const html = mailed.paid[0] && mailed.paid[1] ? null : await get(pg.url).catch(() => null);
+      const details = html ? parseMptsDetails(html) : null;
+      if (details?.fy === pg.fy) parsed.push({ url: pg.url, details, bill: null, page: pg, mailed });
+      else paid.push(mailed);
+      bills.push({ taxYear: fiscalLabel(pg.fy), pdf });
+    }
+    const coded = mptsReport(parsed, p.apn, homeToday(), p.county ?? '', paid)!;
+    console.log(`[TaxLookup] ${p.id}: read ${parsed.length} year(s) from the county's pages in code, ${paid.length} from their bills · ${bills.length} bill PDF(s)`);
     return { ok: true, report: coded, steps: 0, costUsd: 0, bills };
   }
   const read = got.read;
@@ -484,7 +507,7 @@ export async function readTaxesDirect(p: Prop, say: (t: string) => void, cancell
   const report = TOOLS.find(t => t.name === 'report')!;
   const system = `You read a county's property tax pages for one parcel and report what they show, for its owner. Property: ${p.address}, ${p.city}, ${p.state} ${p.zip}${p.county ? ` — ${p.county} County` : ''}. Parcel number: ${p.apn}.
 Each page below is the county's own page, with its address. The Tax Details pages are one per fiscal year; a bill page is that year's tax bill. Read from them, for every year they show:
-1. each installment's amount, due date, the date it becomes delinquent, whether and when it was paid, penalties and balance owed, the bill number;
+1. each installment's amount, due date, the date it becomes delinquent, whether and when it was paid, any late penalty and cost charged on it (paid or owed, apart from the installment itself), penalties and balance owed, the bill number;
 2. the values on the roll: land, improvements, market value, exemptions and which, net taxable value, the base year if shown, the tax rate;
 3. every direct charge and special assessment with its amount;
 4. anything left unpaid: a defaulted year (default number, default date, amount to redeem and the date it is good through, any plan of redemption — status PLAN when a pay plan is in effect, its annual payment and balance — and the power-to-sell date if shown).
@@ -517,7 +540,7 @@ async function readTaxes(p: Prop, say: (t: string) => void, cancelled: () => Pro
   const system = `You operate a web browser to look up a property's taxes on its county's official tax website, for the property's owner.
 Property: ${p.address}, ${p.city}, ${p.state} ${p.zip}${p.county ? ` — ${p.county} County` : ''}. Parcel number (APN / parcel ID / folio / account): ${p.apn}. Search the tax collector's site BY THIS PARCEL NUMBER.
 Goal: find the parcel on the county treasurer-tax collector's (or tax collector's) own site — or the vendor site it links to for its tax search (Grant Street / county-taxes.com, MPTS, publicaccessnow, Tyler and the like) — and read:
-1. the current tax year's bill: each installment's amount, due date, the date it becomes delinquent, whether and when it was paid, penalties and balance owed, the bill number;
+1. the current tax year's bill: each installment's amount, due date, the date it becomes delinquent, whether and when it was paid, any late penalty and cost charged on it (paid or owed, apart from the installment itself), penalties and balance owed, the bill number;
 2. the values on the roll: land, improvements, market (just) value, exemptions and which, net taxable value, the base year if shown, the tax rate;
 3. every direct charge and special assessment on the bill (Mello-Roos / CFD, CDD, lighting, vector control …) with its amount and phone number if shown;
 4. every earlier year the site lists, back to the earliest it shows — open its prior years / tax history / previous bills view and read each one, paid or not — except the years already in Sollux as paid in full (below). Many county sites keep earlier years in a SEPARATE search, not on the current bill's page (a "Prior Year Tax Records", "Tax History", "Payment History" or "Bill History" page of the treasurer's site): when the bill page shows only the current year, find that search in the site's menus and search it by the parcel number before you report; only when the site has none, say so in notes;
@@ -938,13 +961,28 @@ export async function saveBillPdfs(userId: string, propertyId: string, bills: { 
   return put;
 }
 
+/** Whether a year not on file has its tax logged already: a payment for it, an expense, or bills on a tax account in its months. */
+async function loggedOtherwise(propertyId: string, taxYear: string): Promise<boolean> {
+  const fy = Number(taxYear.slice(0, 4));
+  const paid = await db.propertyTaxPayment.findMany({ where: { propertyId, taxAssessmentId: null }, select: { taxYear: true } });
+  if (paid.some(p => sameYear(p.taxYear, taxYear))) return true;
+  const during = { gte: new Date(`${fy}-07-01T00:00:00Z`), lt: new Date(`${fy + 1}-07-01T00:00:00Z`) };
+  if (await db.expense.count({ where: { propertyId, category: 'PROPERTY_TAX', date: during } })) return true;
+  return (await db.statement.count({ where: { utilityAccount: { propertyId, category: 'TAXES' }, dueDate: during } })) > 0;
+}
+
 export async function saveReport(propertyId: string, r: LookupReport): Promise<{ years: number; defaults: number; added: number }> {
   const now = new Date();
   const prop = await db.property.findUnique({ where: { id: propertyId }, select: { apn: true, county: true, state: true } });
   // The parcel number (and county) the county site showed fill what is missing.
   const fill = { ...(r.apn && !prop?.apn ? { apn: r.apn } : {}), ...(r.county && !prop?.county ? { county: r.county.replace(/\s+county$/i, '') } : {}) };
   if (Object.keys(fill).length) await db.property.update({ where: { id: propertyId }, data: fill });
-  const existing = await db.taxAssessment.findMany({ where: { propertyId }, select: { id: true, taxYear: true } });
+  const existing = await db.taxAssessment.findMany({ where: { propertyId } });
+  // Paid years read from their own bills: one paid by a redemption keeps no installment dates, and one whose tax the
+  // owner logged another way is not added, so costs count it once. New ones are the lender's when the tax is escrowed.
+  const fromBills = (r.years ?? []).some(y => y.fillOnly);
+  const redeemed = fromBills ? (await db.taxDefault.findMany({ where: { propertyId }, select: { taxYear: true, coversYears: true } })).flatMap(d => [d.taxYear, ...d.coversYears]) : [];
+  const escrowLoanId = [...existing].sort((a, b) => b.taxYear.localeCompare(a.taxYear))[0]?.escrowLoanId ?? null;
   let years = 0, added = 0;
   for (const y of r.years ?? []) {
     // The year's total: as shown, or both installments' sum; one installment alone is not the year.
@@ -960,15 +998,21 @@ export async function saveReport(propertyId: string, r: LookupReport): Promise<{
       billNumber: y.billNumber, assessedValue: y.assessedValue, landValue: y.landValue, improvementValue: y.improvementValue, marketValue: y.marketValue,
       exemptionsValue: y.exemptionsValue, exemptionsNote: y.exemptionsNote, baseYear: y.baseYear, taxRate: y.taxRate,
       specialAssessmentsJson: y.specialAssessments?.length ? (y.specialAssessments as unknown as Prisma.InputJsonValue) : undefined,
+      installment1Penalty: y.installment1Penalty, installment2Penalty: y.installment2Penalty,
       penaltiesOwed: y.penaltiesOwed, balanceOwed: y.balanceOwed, apn: r.apn, taxingAuthority: r.taxingAuthority,
       sourceUrl: y.pageUrl ?? r.sourceUrl, sourceNote: y.readFrom, lookedUpAt: now,
     });
     const match = existing.find(e => sameYear(e.taxYear, y.taxYear));
-    if (match) { await db.taxAssessment.update({ where: { id: match.id }, data: data as any }); years++; }
-    else if ((total ?? estimate) != null) {
+    if (y.fillOnly && redeemed.some(d => sameYear(d, y.taxYear))) { delete (data as any).installment1Paid; delete (data as any).installment2Paid; }
+    if (match) {
+      // Its bill fills the blanks: the dates and figures on file (a logged payment's) stand; its status moves on.
+      const fill = y.fillOnly ? Object.fromEntries(Object.entries(data).filter(([k]) => (match as Record<string, unknown>)[k] == null || (k === 'status' && match.status !== 'PAID'))) : data;
+      await db.taxAssessment.update({ where: { id: match.id }, data: fill as any }); years++;
+    }
+    else if ((total ?? estimate) != null && !(y.fillOnly && await loggedOtherwise(propertyId, y.taxYear))) {
       const note = total == null ? 'Annual total taken as twice the installment shown (California installments are equal halves).' : undefined;
-      const created = await db.taxAssessment.create({ data: { propertyId, taxYear: y.taxYear, ...(data as any), annualTaxAmount: (total ?? estimate)!, ...(note ? { notes: note } : {}) } });
-      existing.push({ id: created.id, taxYear: created.taxYear });
+      const created = await db.taxAssessment.create({ data: { propertyId, taxYear: y.taxYear, ...(data as any), annualTaxAmount: (total ?? estimate)!, ...(y.fillOnly && escrowLoanId ? { escrowLoanId } : {}), ...(note ? { notes: note } : {}) } });
+      existing.push(created);
       years++; added++;
     }
   }
