@@ -31,7 +31,9 @@ const TABLE: [RegExp, PhoneRoute | ((m: RegExpMatchArray) => PhoneRoute)][] = [
   // Under More.
   [/^\/portfolio\/[^/]+$/, { title: 'Property', back: '/portfolio', backLabel: 'Portfolio' }],
   [/^\/tenants\/[^/]+$/, { title: 'Tenant', back: '/tenants', backLabel: 'Tenants' }],
-  [/^\/personal\/cards\/[^/]+$/, { title: 'Card', back: '/personal?tab=cards', backLabel: 'Personal' }],
+  [/^\/personal\/cards\/[^/]+$/, { title: 'Card', back: '/personal', backLabel: 'Personal' }],
+  [/^\/personal\/spending$/, { title: 'Spending', back: '/more', backLabel: 'More' }],
+  [/^\/personal\/debt$/, { title: 'Pay down debt', back: '/more', backLabel: 'More' }],
   [/^\/projects\/[^/]+$/, { title: 'Project', back: '/projects', backLabel: 'Projects' }],
   [/^\/notices\/[^/]+$/, { title: 'Notice', back: '/legal', backLabel: 'Legal' }],
   [/^\/repairs\/[^/]+$/, { title: 'Repair', back: '/repairs', backLabel: 'Repairs' }],

@@ -8,7 +8,7 @@ import { fmtDate } from '../../lib/date';
  * Credit health: the snapshot (the parts of a credit score Sollux can see —
  * payment history and utilization — and what the cards cost), the insights
  * with what to say when calling the issuer, and one card's payment history
- * and costs. Used on Personal → Credit cards, a card's History tab and Insights.
+ * and costs. Used on Personal → Pay down debt, a card's History tab and Insights.
  */
 
 const BAND: Record<string, [string, string]> = {
@@ -27,7 +27,7 @@ export function CreditSnapshot({ s }: { s: CreditSnapshotT }) {
       </div>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3">
         <div><p className="text-xs text-gray-500">Payment history (12 mo)</p><p className={`text-sm font-medium ${ph[1]}`}>{ph[0]}</p><p className="text-xs text-gray-500">{s.onTime12} on time · {s.late12} late{s.late12 ? ` · ${s.reported12 ? `${s.reported12} reported` : 'none reported'}` : ''}</p></div>
-        <div><p className="text-xs text-gray-500">Utilization</p><p className={`text-sm font-medium ${ut[1]}`}>{s.utilization != null ? `${s.utilization}% · ` : ''}{ut[0]}</p><p className="text-xs text-gray-500">{fmtMoney(s.debt)} of {fmtMoney(s.limits)}{s.cardsOver30 ? ` · ${s.cardsOver30} card${s.cardsOver30 === 1 ? '' : 's'} over 30%` : ''}</p></div>
+        <div><p className="text-xs text-gray-500">Utilization</p><p className={`text-sm font-medium ${ut[1]}`}>{s.utilization != null ? `${s.utilization}% · ` : ''}{ut[0]}</p><p className="text-xs text-gray-500">{fmtMoney(s.used)} of {fmtMoney(s.limits)}{s.withoutLimit ? ` · ${s.withoutLimit} with no limit on file left out` : ''}{s.cardsOver30 ? ` · ${s.cardsOver30} card${s.cardsOver30 === 1 ? '' : 's'} over 30%` : ''}</p></div>
         <div><p className="text-xs text-gray-500">Past due now</p><p className={`text-sm font-medium ${s.cardsPastDue ? 'text-red-400' : 'text-emerald-400'}`}>{s.cardsPastDue ? `${s.cardsPastDue} card${s.cardsPastDue === 1 ? '' : 's'}` : 'None'}</p></div>
         <div><p className="text-xs text-gray-500">Fees & interest (12 mo)</p><p className={`text-sm font-medium ${s.feesAndInterest12 > 0 ? 'text-red-400' : 'text-white'}`}>{fmtMoney(s.feesAndInterest12)}</p><p className="text-xs text-gray-500">after refunds</p></div>
       </div>
@@ -86,7 +86,7 @@ export function CardInsightList({ items, title = 'What to do', showCard = true, 
 
 const STATUS: Record<string, [string, string]> = {
   ON_TIME: ['On time', 'pill-green'], LATE: ['Late', 'pill-amber'], PAST_DUE: ['Past due', 'pill-red'], DUE: ['Due', 'pill-gray'],
-  NOT_LOGGED: ['No payment logged', 'pill-gray'], NONE_DUE: ['Nothing due', 'pill-gray'],
+  NOT_LOGGED: ['No payment logged', 'pill-gray'], UNKNOWN: ['May be paid', 'pill-gray'], NONE_DUE: ['Nothing due', 'pill-gray'],
 };
 
 /** A row of filter chips, each with its count. */
@@ -131,7 +131,7 @@ export function CardHistory({ h, insights }: { h: CardHealthT; insights: CardIns
   const sum = (k: 'interest' | 'lateFees' | 'otherFees' | 'refunds') => costs.reduce((t, c) => t + c[k], 0);
   const t = { interest: sum('interest'), lateFees: sum('lateFees'), otherFees: sum('otherFees'), refunds: sum('refunds') };
   const net = t.interest + t.lateFees + t.otherFees - t.refunds;
-  const settled = rows.filter(r => (r.dueDate ?? '') <= today);
+  const settled = rows.filter(r => (r.dueDate ?? '') <= today && r.status !== 'UNKNOWN');
   const onTime = settled.filter(r => r.status === 'ON_TIME' || r.status === 'NOT_LOGGED').length;
   const late = settled.filter(r => r.status === 'LATE' || r.status === 'PAST_DUE');
   const reported = rows.filter(r => r.reported);

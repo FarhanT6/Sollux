@@ -526,26 +526,65 @@ router.post('/transactions/:tid/expense', async (req, res, next) => {
 });
 
 // ── Payments ────────────────────────────────────────────────────────────────
+const PaymentFields = z.object({ date: z.string(), amount: z.number().positive(), fromBankAccountId: z.string().nullable().optional(), confirmation: z.string().nullable().optional(), method: z.string().nullable().optional(), notes: z.string().nullable().optional() });
+
+async function logCardPayment(cardId: string, p: z.infer<typeof PaymentFields>) {
+  const date = new Date(p.date);
+  // A payment pays the newest statement that closed before it.
+  const statement = await db.cardStatement.findFirst({ where: { cardId, closingDate: { lt: date } }, orderBy: { closingDate: 'desc' }, select: { id: true } });
+  // Already on a statement (read from it before it was logged): fill that one in rather than log it twice.
+  const listed = await statementPaymentFor(cardId, date, p.amount, p.confirmation);
+  if (listed) {
+    const merged = await db.cardPayment.update({
+      where: { id: listed.id },
+      data: { fromBankAccountId: p.fromBankAccountId ?? listed.fromBankAccountId, confirmation: p.confirmation ?? listed.confirmation, method: p.method ?? null, notes: p.notes ?? listed.notes },
+    });
+    return { payment: merged, alreadyOnStatement: true };
+  }
+  return { payment: await db.cardPayment.create({ data: { ...p, date, cardId, statementId: statement?.id ?? null } }), alreadyOnStatement: false };
+}
+
 router.post('/:id/payments', async (req, res, next) => {
   try {
     const card = await ownedCard(req.params.id, req.dbUserId!);
     if (!card) return res.status(404).json({ error: 'Card not found' });
-    const p = z.object({ date: z.string(), amount: z.number().positive(), fromBankAccountId: z.string().nullable().optional(), confirmation: z.string().nullable().optional(), method: z.string().nullable().optional(), notes: z.string().nullable().optional() }).parse(req.body);
+    const p = PaymentFields.parse(req.body);
     const bad = await checkRefs(req.dbUserId!, { bankAccountId: p.fromBankAccountId });
     if (bad) return res.status(404).json({ error: bad });
-    const date = new Date(p.date);
-    // A payment pays the newest statement that closed before it.
-    const statement = await db.cardStatement.findFirst({ where: { cardId: card.id, closingDate: { lt: date } }, orderBy: { closingDate: 'desc' }, select: { id: true } });
-    // Already on a statement (read from it before it was logged): fill that one in rather than log it twice.
-    const listed = await statementPaymentFor(card.id, date, p.amount, p.confirmation);
-    if (listed) {
-      const merged = await db.cardPayment.update({
-        where: { id: listed.id },
-        data: { fromBankAccountId: p.fromBankAccountId ?? listed.fromBankAccountId, confirmation: p.confirmation ?? listed.confirmation, method: p.method ?? null, notes: p.notes ?? listed.notes },
-      });
-      return res.status(200).json({ ...merged, alreadyOnStatement: true });
+    const r = await logCardPayment(card.id, p);
+    if (r.alreadyOnStatement) return res.status(200).json({ ...r.payment, alreadyOnStatement: true });
+    res.status(201).json(r.payment);
+  } catch (err) { next(err); }
+});
+
+// POST /batch-payments { items: [{ cardId, ...a payment as for /:id/payments }] } — several cards' payments logged at once
+// (Personal → Log payment), as loans' and bills' are: one already on record (the same amount within three days) is
+// skipped and said so, the rest go in.
+router.post('/batch-payments', async (req, res, next) => {
+  try {
+    const items = z.array(PaymentFields.extend({ cardId: z.string() })).min(1).max(100).parse(req.body?.items);
+    const userId = req.dbUserId!;
+    const cards = await db.creditCard.findMany({ where: { id: { in: items.map(i => i.cardId) }, userId }, select: { id: true, name: true } });
+    // Every card and account is the owner's, checked before anything is written.
+    if (cards.length !== new Set(items.map(i => i.cardId)).size) return res.status(404).json({ error: 'Card not found' });
+    for (const i of items) {
+      if (Number.isNaN(Date.parse(i.date))) return res.status(400).json({ error: 'Give each payment a date.' });
+      const bad = await checkRefs(userId, { bankAccountId: i.fromBankAccountId });
+      if (bad) return res.status(404).json({ error: bad });
     }
-    res.status(201).json(await db.cardPayment.create({ data: { ...p, date, cardId: card.id, statementId: statement?.id ?? null } }));
+    const logged: { cardId: string; id: string; amount: number }[] = [];
+    const skipped: { cardId: string; name: string; why: string }[] = [];
+    for (const { cardId, ...p } of items) {
+      const near = 3 * 86_400_000, at = Date.parse(p.date);
+      const twin = await db.cardPayment.findFirst({
+        where: { cardId, amount: { gte: p.amount - 0.005, lte: p.amount + 0.005 }, date: { gte: new Date(at - near), lte: new Date(at + near) } },
+        select: { date: true },
+      });
+      if (twin) { skipped.push({ cardId, name: cards.find(c => c.id === cardId)!.name, why: `a $${p.amount.toFixed(2)} payment on ${twin.date.toISOString().slice(0, 10)} is already logged` }); continue; }
+      const { payment } = await logCardPayment(cardId, p);
+      logged.push({ cardId, id: payment.id, amount: Number(payment.amount) });
+    }
+    res.status(201).json({ logged, skipped });
   } catch (err) { next(err); }
 });
 

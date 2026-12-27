@@ -19,7 +19,7 @@ const glyph = (d: string) => (
 export default function FinancesScreen() {
   const [params, setParams] = useSearchParams();
   const tab = params.get('tab');
-  if (tab === 'personal') return <Navigate to="/personal?tab=expenses" replace />;
+  if (tab === 'personal') return <Navigate to="/personal/spending" replace />;
   const toBills = billsRedirect(tab, params.get('view')) ?? rentRedirect(tab, params.get('view'));
   if (toBills) return <Navigate to={toBills} replace />;
   const { section, view } = resolveFinance(tab, params.get('view'));

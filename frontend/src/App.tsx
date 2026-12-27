@@ -152,11 +152,13 @@ export default function App() {
           <Route path="operating-expenses" element={<Responsive phone={<OperatingExpensesPage />} desktop={<Navigate to="/finances?tab=costs&view=property" replace />} />} />
           <Route path="bills" element={<BillsPage />} />
           <Route path="personal" element={<Section group="personal"><PersonalPage /></Section>} />
+          <Route path="personal/spending" element={<Section group="personal"><PersonalPage view="spending" /></Section>} />
+          <Route path="personal/debt" element={<Section group="personal"><PersonalPage view="debt" /></Section>} />
           <Route path="vault" element={<Section group="personal"><VaultPage /></Section>} />
           <Route path="personal/cards/:id" element={<CreditCardPage />} />
           {/* Compliance is part of Legal (folded under it there). */}
           <Route path="compliance" element={<Navigate to="/legal" replace />} />
-          <Route path="projects" element={<Section group="personal"><ProjectsPage /></Section>} />
+          <Route path="projects" element={<Section group="rent"><ProjectsPage /></Section>} />
           <Route path="projects/:id" element={<ProjectsPage />} />
           <Route path="loans/:id" element={<LoanDetailPage />} />
 

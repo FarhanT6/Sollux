@@ -875,8 +875,17 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     const rosa = await db.user.upsert({ where: { email }, create: { email, fullName: 'Rosa Morgan', ownerUserId: userId }, update: { ownerUserId: userId } });
     await db.householdMember.update({ where: { id: c.people.mom.id }, data: { loginUserId: rosa.id } });
     scn('household', 'A parent’s and a brother’s money tracked alongside the owner’s',
-      'Personal shows Everyone, Me, Rosa and Daniel: Rosa’s card, phone bill and expenses (she has her own family login), Daniel’s car loan; the owner’s personal bills sit with the home but stay out of the property’s costs.',
+      'Personal shows Everyone, Me, Rosa and Daniel: Rosa’s card, phone bill and expenses (she has her own family login), Daniel’s car loan; the owner’s and Rosa’s own checking accounts; the owner’s personal bills sit with the home but stay out of the property’s costs.',
       'Personal; Bills → Personal');
+    // Its last statement is two months old and its limit was never entered: it may be paid, and how much of it is used can't be said.
+    await db.creditCard.create({ data: {
+      userId, name: 'Everyday Visa', issuer: 'Wells Fargo', network: 'VISA', last4: '4417', memberId: c.people.brother.id, status: 'ACTIVE', purchaseApr: 21.24,
+      statements: { create: { closingDate: addDays(TODAY, -70), dueDate: addDays(TODAY, -45), newBalance: 1_284.6, minimumPayment: 40, purchaseApr: 21.24 } },
+    } });
+    c.bump('creditCards'); c.bump('cardStatements');
+    scn('card-may-be-paid', 'A card whose newest statement is two months old',
+      'Daniel’s Everyday Visa is past its due date but nothing newer is on file, so Personal lists it under May already be paid, not Late; with no limit entered it is left out of how much of the limits is used, and Worth doing offers to fill it in.',
+      'Personal → Overview');
   }
 
   // ── 25. A property manager's monthly statement ─────────────────────────────────────────────────
@@ -907,12 +916,12 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     const pass = tryEncrypt('demo-password'), user = tryEncrypt('owner@example.com');
     if (biz && pass && user) await db.cardLogin.create({ data: { cardId: biz.id, userId, loginUrl: 'https://secure.chase.com', usernameEnc: user, passwordEnc: pass, status: 'done', lastRunAt: addDays(TODAY, -4), lastFetchedAt: addDays(TODAY, -4) } });
     const store = cards[1];
-    if (store) { const s = await db.cardStatement.findFirst({ where: { cardId: store.id }, orderBy: { closingDate: 'desc' } }); if (s) await db.cardStatement.update({ where: { id: s.id }, data: { feesCharged: 40, pastDueAmount: 35 } }); }
+    if (store) { const s = await db.cardStatement.findFirst({ where: { cardId: store.id }, orderBy: { closingDate: 'desc' } }); if (s) await db.cardStatement.update({ where: { id: s.id }, data: { feesCharged: 40 } }); }
     await db.creditCard.create({ data: { userId, name: 'Chase Business Cash', issuer: 'Chase', network: 'VISA', last4: '2210', isBusiness: true, status: 'ACTIVE', notes: 'Added again from a statement — the same card as Business Cash Visa' } });
     c.bump('creditCards');
     scn('cards', 'Card statements, card fees, and a card entered twice',
-      'Business Cash Visa’s statements come from the issuer’s website (login saved, fetched after each closing date); the store card paid at the minimum shows interest and a late fee; the same Visa was added twice — Cards offers to merge.',
-      'Personal → Credit cards');
+      'Business Cash Visa’s statements come from the issuer’s website (login saved, fetched after each closing date); the store card paid at the minimum shows interest and a late fee, and its newest statement a payment missed on the one before (Late, though its own due date is ahead); the same Visa was added twice — Worth doing offers to merge.',
+      'Personal → Overview, Pay down debt');
   }
 
   // ── 27. A bill filed twice ──────────────────────────────────────────────────────────────────────

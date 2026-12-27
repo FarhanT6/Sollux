@@ -6,7 +6,7 @@ import { useDataRefresh } from '../../lib/dataChanged';
 /**
  * "These cards look like one account": cards filed more than once (a statement
  * with no card number made a new card each time), merged in one click into the
- * card with the newest statement. Shown on Personal's Overview and Credit cards.
+ * card with the newest statement. Shown on Personal → Pay down debt; the Overview lists them under Worth doing.
  */
 export default function DuplicateCards({ cardIds, onMerged }: { /** The cards on screen: only groups touching them are shown. */ cardIds: string[]; onMerged: () => void }) {
   const [groups, setGroups] = useState<CardDuplicateGroup[]>([]);

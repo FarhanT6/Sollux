@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import BelongsTo from '../components/household/BelongsTo';
+import BelongsTo, { household, whoLabel } from '../components/household/BelongsTo';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   getCreditCard, getCreditCards, deleteCreditCard, mergeCreditCard, updateCreditCard, deleteCardStatement, cardStatementUrl, getCardTransactions, updateCardTransaction,
   deleteCardTransaction, cardTransactionToExpense, createCardTransaction, createCardPayment, deleteCardPayment, getBankAccounts, getProperties,
-  type CreditCardT, type CardTxnT,
+  type CreditCardT, type HouseholdT, type CardTxnT,
   getCardHealth, getCreditHealth, type CardHealthT, type CardInsightT,
 } from '../api/client';
 import type { Property } from '../types';
@@ -15,7 +15,7 @@ import StatementImport from '../components/cards/StatementImport';
 import CardFetch from '../components/cards/CardFetch';
 import CardPayments from '../components/cards/CardPayments';
 import { CardHistory } from '../components/cards/CreditHealth';
-import { STATUS_PILL, utilTone } from './PersonalPage';
+import { STATUS_PILL, utilTone } from '../lib/cardStatus';
 import { fmtMoney } from '../lib/money';
 import { fmtDate, todayISO } from '../lib/date';
 import BackLink from '../components/ui/BackLink';
@@ -155,7 +155,11 @@ export default function CreditCardPage() {
   const [properties, setProperties] = useState<Property[]>([]);
   const [banks, setBanks] = useState<{ id: string; name: string; last4?: string | null; accountType?: string }[]>([]);
   const [editing, setEditing] = useState(false);
-  const [importing, setImporting] = useState(false);
+  // ?upload=1: from Personal's "Add a statement".
+  const [importing, setImporting] = useState(params.get('upload') === '1');
+  // Whose it is, for the way back to their part of Personal; null with nobody else in the household.
+  const [hh, setHh] = useState<HouseholdT | null>(null);
+  useEffect(() => { void household().then(h => setHh(h?.members.length ? h : null)); }, []);
   // Payment history, costs and this card's insights — loaded when the History tab opens.
   const [history, setHistory] = useState<{ h: CardHealthT; insights: CardInsightT[] } | null>(null);
   useEffect(() => {
@@ -191,23 +195,27 @@ export default function CreditCardPage() {
       <p className="text-sm text-gray-300">{loadError === 'gone' ? "This card isn't on your account any more." : 'The card could not be loaded.'}</p>
       <div className="flex gap-3 text-sm">
         {loadError === 'failed' && <button onClick={() => void load()} className="text-amber-400 hover:text-amber-300">Try again</button>}
-        <Link to="/personal?tab=cards" className="text-amber-400 hover:text-amber-300">Back to your cards</Link>
+        <Link to="/personal" className="text-amber-400 hover:text-amber-300">Back to Personal</Link>
       </div>
     </div>
   );
   if (!card) return <div className="p-6 text-sm text-gray-500">Loading…</div>;
   const p = card.position;
   const st = p.statementStatus ? STATUS_PILL[p.statementStatus] : null;
+  const who = whoLabel(hh, card.memberId);
   const maxMonth = Math.max(1, ...spendingMonths.map(([, v]) => v));
   const catTotal = spendingCats.reduce((t, [, v]) => t + v, 0);
 
   return (
     <div>
       <PageHeader title={card.name} subtitle={[card.issuer, card.network, card.last4 ? `••${card.last4}` : null, card.cardholderName, card.isBusiness ? 'Business' : null, card.status !== 'ACTIVE' ? card.status.toLowerCase() : null].filter(Boolean).join(' · ')}
-        breadcrumb={[{ label: 'Personal', href: '/personal?tab=cards' }, { label: card.name }]}
+        breadcrumb={[{ label: 'Personal', href: '/personal' }, { label: card.name }]}
         action={<div className="flex gap-2"><button onClick={() => { setImporting(true); setEditing(false); }} className="btn btn-primary text-xs">Upload statement</button><button onClick={() => setPaying({ date: todayISO(), amount: p.statementRemaining ? String(p.statementRemaining) : '', fromBankAccountId: card.autopayFromBankAccountId ?? '', confirmation: '' })} className="btn text-xs">Log payment</button><button onClick={() => { setEditing(true); setImporting(false); }} className="btn text-xs">Edit card</button></div>} />
       <div className="px-6 py-5">
-        <BelongsTo kind="card" id={card.id} memberId={card.memberId} onChanged={load} className="mb-3" />
+        <div className="flex items-center gap-3 flex-wrap mb-3">
+          <BelongsTo kind="card" id={card.id} memberId={card.memberId} onChanged={load} />
+          {hh && <Link to={`/personal?person=${card.memberId ?? 'me'}`} className="text-xs text-amber-400 hover:text-amber-300">{who === 'Me' ? 'See everything of yours' : `See everything of ${who}’s`}</Link>}
+        </div>
         {editing && <CardEditor card={card} onDone={async saved => { setEditing(false); if (saved) await load(); }} />}
         {importing && <StatementImport cards={cards} fixedCardId={card.id} onDone={async () => { setImporting(false); await load(); }} />}
         {paying && (
@@ -258,7 +266,7 @@ export default function CreditCardPage() {
               <p className="section-label mt-4">Cycle</p>
               <Row k="Statement closes" v={card.statementClosingDay ? `day ${card.statementClosingDay}${p.nextClosingDate ? ` · next ${fmtDate(p.nextClosingDate, 'MMM d')}` : ''}` : '—'} />
               <Row k="Payment due" v={card.paymentDueDay ? `day ${card.paymentDueDay}` : '—'} />
-              <Row k="Autopay" v={`${AUTOPAY[card.autopay] ?? card.autopay}${card.autopay === 'FIXED' ? ` ${m(card.autopayAmount)}` : ''}${card.autopayFromName ? ` from ${card.autopayFromName}` : ''}`} tone={card.autopay === 'NONE' ? 'text-amber-400' : undefined} />
+              <Row k="Autopay" v={<>{`${AUTOPAY[card.autopay] ?? card.autopay}${card.autopay === 'FIXED' ? ` ${m(card.autopayAmount)}` : ''}`}{card.autopayFromName && <> from <Link to="/settings?tab=banking" className="underline decoration-white/20 hover:decoration-white/60">{card.autopayFromName}</Link></>}</>} tone={card.autopay === 'NONE' ? 'text-amber-400' : undefined} />
               <Row k="Last statement" v={p.latestClosingDate ? <>{fmtDate(p.latestClosingDate, 'MMM d, yyyy')} {st && <span className={`pill ${st.pill} ml-1`}>{st.label}</span>}</> : '—'} />
               {newestStatement && Number(newestStatement.pastDueAmount ?? 0) > 0 && <Row k="Past due" v={fmtMoney(newestStatement.pastDueAmount!)} tone="text-red-400" />}
               {newestStatement && (newestStatement.feesYtd != null || newestStatement.interestYtd != null) && (
@@ -360,7 +368,7 @@ export default function CreditCardPage() {
         {tab === 'payments' && <CardPayments payments={card.payments ?? []} statements={card.statements ?? []} onDelete={async id => { await deleteCardPayment(id); await load(); }} />}
 
         <div className="mt-8 flex justify-between">
-          <BackLink fallback="/personal?tab=cards" className="text-xs text-gray-500 hover:text-gray-300">← All cards</BackLink>
+          <BackLink fallback="/personal" className="text-xs text-gray-500 hover:text-gray-300">← Personal</BackLink>
           <div className="flex items-center gap-3">
             {/* The same account filed twice (a statement with no last four): fold this one into the other. */}
             {cards.filter(c => c.id !== card.id).length > 0 && (
@@ -377,7 +385,7 @@ export default function CreditCardPage() {
                 ))}
               </select>
             )}
-            <button onClick={async () => { if (confirm('Delete this card, its statements, transactions and payments? Expenses already filed to properties stay.')) { await deleteCreditCard(card.id); nav('/personal?tab=cards'); } }} className="text-xs text-red-400 hover:text-red-300">Delete card</button>
+            <button onClick={async () => { if (confirm('Delete this card, its statements, transactions and payments? Expenses already filed to properties stay.')) { await deleteCreditCard(card.id); nav('/personal'); } }} className="text-xs text-red-400 hover:text-red-300">Delete card</button>
           </div>
         </div>
       </div>

@@ -110,7 +110,7 @@ export async function intakeBill(buffer: Buffer, filename: string, userId: strin
     return { outcome: 'review', reviewItem: { filename, s3Key: pendingKey, extracted: ex, match } };
   }
 
-  // A credit card statement goes to its card (Personal → Credit cards),
+  // A credit card statement goes to its card (Personal → Pay down debt),
   // which is created if Sollux does not have it yet.
   if (ex.documentKind === 'credit_card_statement') {
     const r = await fileCardStatement(userId, ex, docBuffer, filename, { cardId: opts.forCard });

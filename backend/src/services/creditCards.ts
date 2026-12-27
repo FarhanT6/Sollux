@@ -45,6 +45,7 @@ export function cardPosition(card: any) {
   // The newest statement: paid in full, minimum met, due, or past due.
   let statementStatus: StatementStatus | null = null;
   let minimumRemaining = 0, statementRemaining = 0;
+  const minimumUnknown = !!latest && latest.minimumPayment == null && paidSinceClose <= 0;
   if (latest) {
     const newBal = Number(latest.newBalance);
     const min = n(latest.minimumPayment) ?? 0;
@@ -52,7 +53,8 @@ export function cardPosition(card: any) {
     minimumRemaining = Math.max(0, r2(min - paidSinceClose));
     if (newBal <= 0.005) statementStatus = 'NO_BALANCE';
     else if (statementRemaining <= 0.01) statementStatus = 'PAID_IN_FULL';
-    else if (minimumRemaining <= 0.01) statementStatus = 'MINIMUM_MET';
+    // A statement whose minimum is not on file is not met by nothing: only by a payment since.
+    else if (minimumRemaining <= 0.01 && !minimumUnknown) statementStatus = 'MINIMUM_MET';
     else statementStatus = latest.dueDate && new Date(latest.dueDate) < today ? 'PAST_DUE' : 'DUE';
   }
   const openStatement = statementStatus === 'DUE' || statementStatus === 'PAST_DUE' || statementStatus === 'MINIMUM_MET';
@@ -93,9 +95,24 @@ export function cardPosition(card: any) {
 
   return {
     balance, balanceSource, limit, available, utilization, apr, introActive: !!introActive, promoEndsInDays, monthlyInterest,
-    statementStatus, statementRemaining, minimumRemaining, minimumPayment, paidSinceClose: r2(paidSinceClose),
+    statementStatus, statementRemaining, minimumRemaining, minimumUnknown, minimumPayment, paidSinceClose: r2(paidSinceClose),
     latestStatementId: latest?.id ?? null, latestClosingDate: latest?.closingDate ?? null,
     nextDueDate, nextClosingDate, nextAnnualFee, rewardsBalance, rewardsValue, interestYtd, feesYtd, purchasesYtd,
+  };
+}
+
+/**
+ * How much of their limits the cards use. Only cards with a limit on file count, on both sides: a balance with no
+ * limit beside it was set against the other cards' limits, and a household with most limits missing read several times over its limits.
+ */
+export function utilizationOf(positions: { balance: number; limit: number | null }[]) {
+  const withLimit = positions.filter(p => p.limit != null && p.limit > 0);
+  const used = r2(withLimit.reduce((t, p) => t + Math.max(0, p.balance), 0));
+  const limits = r2(withLimit.reduce((t, p) => t + p.limit!, 0));
+  return {
+    used, limits, utilization: limits > 0 ? r2((used / limits) * 100) : null,
+    /** Cards owing something that no limit is on file for: left out of the figure. */
+    withoutLimit: positions.filter(p => !(p.limit != null && p.limit > 0) && p.balance > 0.005).length,
   };
 }
 
@@ -103,12 +120,11 @@ export function cardPosition(card: any) {
 export function portfolio(cards: { status: string; position: ReturnType<typeof cardPosition>; annualFee?: unknown }[]) {
   const open = cards.filter(c => c.status !== 'CLOSED');
   const debt = r2(open.reduce((t, c) => t + Math.max(0, c.position.balance), 0));
-  const limits = r2(open.reduce((t, c) => t + (c.position.limit ?? 0), 0));
+  const { limits, used, utilization, withoutLimit } = utilizationOf(open.map(c => c.position));
   const in30 = new Date(Date.now() + 30 * 86400000);
   return {
     cards: open.length,
-    debt, limits, available: r2(limits - debt),
-    utilization: limits > 0 ? r2((debt / limits) * 100) : null,
+    debt, limits, available: r2(limits - used), utilization, withoutLimit,
     monthlyInterest: r2(open.reduce((t, c) => t + c.position.monthlyInterest, 0)),
     minimumsDue30d: r2(open.filter(c => c.position.nextDueDate && c.position.nextDueDate <= in30).reduce((t, c) => t + (c.position.minimumRemaining || 0), 0)),
     pastDue: open.filter(c => c.position.statementStatus === 'PAST_DUE').length,

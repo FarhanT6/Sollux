@@ -28,6 +28,8 @@ function serialize(a: any) {
     notes: a.notes,
     watchForRentPayments: a.watchForRentPayments,
     watchForExpenses: a.watchForExpenses,
+    isPersonal: a.isPersonal,
+    memberId: a.memberId ?? null,
     plaidAccountId: a.plaidAccountId,
     balance: toNum(latest?.balance),
     available: latest?.available != null ? toNum(latest.available) : undefined,

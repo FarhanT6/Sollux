@@ -19,6 +19,7 @@ export const SECTIONS = {
     { to: '/portfolio', label: 'Properties' },
     { to: '/tenants', label: 'Tenants & rent' },
     { to: '/repairs', label: 'Repairs' },
+    { to: '/projects', label: 'Projects' },
     { to: '/legal', label: 'Legal' },
     { to: '/timeline', label: 'Timeline' },
   ],
@@ -34,9 +35,10 @@ export const SECTIONS = {
     { to: '/scan', label: 'Scan mail' },
   ],
   personal: [
-    { to: '/personal', label: 'Personal' },
+    { to: '/personal', label: 'Overview' },
+    { to: '/personal/spending', label: 'Spending' },
+    { to: '/personal/debt', label: 'Pay down debt' },
     { to: '/vault', label: 'Vault' },
-    { to: '/projects', label: 'Projects' },
   ],
 } as const;
 
@@ -63,16 +65,20 @@ export function sectionOf(pathname: string): SectionKey | null {
 
 export default function Section({ group, children }: { group: SectionKey; children: React.ReactNode }) {
   const phone = usePhone();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   // A phone reaches these from More; the strip is for the computer's menu.
   if (phone) return <>{children}</>;
+  // The tab a page is under is the longest that matches: /personal/debt is Pay down debt, not Overview as well.
+  const lit = [...SECTIONS[group]].filter(v => pathname === v.to || pathname.startsWith(`${v.to}/`)).sort((a, b) => b.to.length - a.to.length)[0]?.to;
+  // Personal keeps the person picked from tab to tab.
+  const person = group === 'personal' ? new URLSearchParams(search).get('person') : null;
   return (
     <>
       <div className="px-4 md:px-8 pt-4 flex gap-1 flex-wrap" style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
         {SECTIONS[group].map(v => {
-          const active = pathname === v.to || pathname.startsWith(`${v.to}/`);
+          const active = v.to === lit;
           return (
-            <NavLink key={v.to} to={v.to}
+            <NavLink key={v.to} to={person ? `${v.to}?person=${person}` : v.to}
               className={`text-sm px-3 py-2 -mb-px border-b-2 transition-colors ${active ? 'border-[#F5A623] text-white font-medium' : 'border-transparent text-gray-500 hover:text-gray-300'}`}>
               {v.label}
             </NavLink>

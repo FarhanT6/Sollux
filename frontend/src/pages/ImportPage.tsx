@@ -1571,7 +1571,7 @@ function BillCard({
                 const last4 = String(cc.last4 ?? ex.accountNumber ?? '').replace(/\D/g, '').slice(-4);
                 return (
                   <p className="text-xs mt-1 text-emerald-400">
-                    Credit card statement: files to {cc.cardName ?? cc.issuer ?? ex.providerName ?? 'the card'}{last4 ? ` ••${last4}` : ''} under Personal → Credit cards, adding the card if Sollux doesn't have it.{' '}
+                    Credit card statement: files to {cc.cardName ?? cc.issuer ?? ex.providerName ?? 'the card'}{last4 ? ` ••${last4}` : ''} under Personal, adding the card if Sollux doesn't have it.{' '}
                     <span className="text-gray-500">{link('bill', 'It is a bill')}</span>
                     {people.length > 0 && (
                       <span className="block mt-1 text-gray-400">

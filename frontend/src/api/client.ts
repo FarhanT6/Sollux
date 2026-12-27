@@ -1194,22 +1194,42 @@ export interface CardStatementT {
 }
 export interface CardPaymentT { id: string; date: string; amount: number | string; fromBankAccountId?: string | null; fromBankAccountName?: string | null; confirmation?: string | null; method?: string | null; notes?: string | null; statementId?: string | null; postedStatementId?: string | null }
 export interface CardTxnT { id: string; date: string; postDate?: string | null; description: string; merchant?: string | null; amount: number | string; kind: string; category?: string | null; cardholder?: string | null; reference?: string | null; isBusiness: boolean; propertyId?: string | null; expenseId?: string | null; notes?: string | null; statementId?: string | null }
-export interface CardsSummary { cards: number; debt: number; limits: number; available: number; utilization: number | null; monthlyInterest: number; minimumsDue30d: number; pastDue: number; promosEnding60d: number; annualFees: number; rewardsValue: number; interestYtd: number }
+/** Utilization is over the cards with a limit on file; `withoutLimit` cards owing something have none and are left out of it. */
+export interface CardsSummary { cards: number; debt: number; limits: number; available: number; utilization: number | null; withoutLimit: number; monthlyInterest: number; minimumsDue30d: number; pastDue: number; promosEnding60d: number; annualFees: number; rewardsValue: number; interestYtd: number }
 /** `member`: one person's cards ('me' = the owner's own, an id = that household member's); omitted = everyone's. */
 export const getCreditCards = (member?: string) =>
   api.get<{ cards: CreditCardT[]; summary: CardsSummary; paymentSourceCards: { id: string; name: string; last4?: string | null; bank?: string | null; cardNetwork?: string | null; cardExpiry?: string | null }[] }>('/credit-cards', { params: member ? { member } : {} }).then(r => r.data);
 
 // Household: people whose own money is tracked under Personal (the owner is not a row).
-export interface HouseholdMemberT { id: string; name: string; sortOrder: number; loginUserId?: string | null; linked?: { cards: number; loans: number; bills: number } }
+export interface HouseholdMemberT { id: string; name: string; sortOrder: number; loginUserId?: string | null; linked?: { cards: number; loans: number; bills: number; banks: number } }
 /** Who is looking: the owner, or a person with their own login on the account (then they are "Me" and the owner shows by name). */
-export interface HouseholdT { members: HouseholdMemberT[]; me: { cards: number; loans: number; bills: number }; ownerName: string; viewerMemberId: string | null; viewerIsOwner: boolean; logins: { id: string; fullName: string; email: string }[] }
+export interface HouseholdT { members: HouseholdMemberT[]; me: { cards: number; loans: number; bills: number; banks: number }; ownerName: string; viewerMemberId: string | null; viewerIsOwner: boolean; logins: { id: string; fullName: string; email: string }[] }
+// Personal's Overview (backend services/personalOverview.ts): what the household owes and what is due.
+/** late; next (still ahead); autopay (taken on its day); check (autopay was due to take it, nothing on file shows it did). */
+export interface PersonalDueT {
+  key: string; kind: 'card' | 'loan' | 'bill'; id: string; memberId: string | null; name: string; last4: string | null; what: string;
+  due: string | null; amount: number; statementBalance: number | null; state: 'late' | 'next' | 'autopay' | 'check'; daysLate: number; reportedFrom: string | null;
+  unsure: { lastStatement: string } | 'no-payments' | null; graceEnds: string | null; pastDue: number; fromBankAccountId: string | null;
+  month: string | null; statementId: string | null; href: string; payUrl: string | null;
+}
+export interface PersonalCardT { id: string; memberId: string | null; name: string; last4: string | null; status: string; autopay: string; balance: number; limit: number | null; utilization: number | null; apr: number | null; monthlyInterest: number; hasStatement: boolean; promoEndsInDays: number | null; statementStatus: string | null }
+export interface PersonalLoanT { id: string; memberId: string | null; lender: string; last4: string | null; loanType: string; balance: number | null; rate: number | null; monthly: number | null; href: string }
+export interface PersonalBillT { id: string; memberId: string | null; provider: string; label: string | null; last4: string | null; category: string; autopay: boolean; amount: number | null; due: string | null; href: string }
+export interface PersonalBankT { id: string; memberId: string | null; name: string; bank: string | null; last4: string | null; balance: number | null; asOf: string | null }
+export interface PersonalOverviewT {
+  today: string; through: string; due: PersonalDueT[]; cards: PersonalCardT[]; loans: PersonalLoanT[]; bills: PersonalBillT[]; banks: PersonalBankT[];
+  accounts: { id: string; name: string; last4: string | null }[]; banksNotMarked: number; homes: { id: string; name: string; address: string }[];
+}
+export const getPersonal = (today: string) => api.get<PersonalOverviewT>('/personal', { params: { today } }).then(r => r.data);
+
 export const getHousehold = () => api.get<HouseholdT>('/household').then(r => r.data);
 export const linkHouseholdLogin = (id: string, loginUserId: string | null) => api.patch<HouseholdMemberT>(`/household/${id}`, { loginUserId }).then(r => r.data);
 export const addHouseholdMember = (name: string) => api.post<HouseholdMemberT>('/household', { name }).then(r => r.data);
 export const renameHouseholdMember = (id: string, name: string) => api.patch<HouseholdMemberT>(`/household/${id}`, { name }).then(r => r.data);
 export const removeHouseholdMember = (id: string) => api.delete(`/household/${id}`);
-export const assignToMember = (kind: 'card' | 'loan' | 'expense' | 'bill', id: string, memberId: string | null) =>
-  api.post('/household/assign', { kind, id, memberId }).then(r => r.data);
+/** `personal: false` takes a bank account off Personal. */
+export const assignToMember = (kind: 'card' | 'loan' | 'expense' | 'bill' | 'bank', id: string, memberId: string | null, personal = true) =>
+  api.post('/household/assign', { kind, id, memberId, personal }).then(r => r.data);
 export const getCreditCard = (id: string) => api.get<CreditCardT>(`/credit-cards/${id}`).then(r => r.data);
 export const createCreditCard = (data: Record<string, any>) => api.post<CreditCardT>('/credit-cards', data).then(r => r.data);
 export const createCardFromBankAccount = (bankAccountId: string) => api.post<CreditCardT>(`/credit-cards/from-bank-account/${bankAccountId}`).then(r => r.data);
@@ -1247,6 +1267,9 @@ export const updateCardTransaction = (tid: string, data: Record<string, any>) =>
 export const deleteCardTransaction = (tid: string) => api.delete(`/credit-cards/transactions/${tid}`);
 export const cardTransactionToExpense = (tid: string, data: { propertyId: string; category: string }) => api.post(`/credit-cards/transactions/${tid}/expense`, data).then(r => r.data);
 export const createCardPayment = (cardId: string, data: Record<string, any>) => api.post<CardPaymentT>(`/credit-cards/${cardId}/payments`, data).then(r => r.data);
+/** Several cards' payments logged at once; one already on record is skipped. */
+export const logCardPaymentsBatch = (items: { cardId: string; amount: number; date: string; fromBankAccountId?: string | null; notes?: string | null }[]) =>
+  api.post<{ logged: { cardId: string; id: string; amount: number }[]; skipped: { cardId: string; name: string; why: string }[] }>('/credit-cards/batch-payments', { items }).then(r => r.data);
 export const deleteCardPayment = (pid: string) => api.delete(`/credit-cards/payments/${pid}`);
 
 // Compliance: citations, orders to comply, permits, inspections
@@ -2429,7 +2452,7 @@ export const payUtilityInvoice = (id: string, body: { amount: number; paidAt: st
   api.post(`/reimbursements/invoices/${id}/payment`, body).then(r => r.data);
 
 // ── Credit health (payment history, card costs, credit insights) ──
-export type CardPayStatus = 'ON_TIME' | 'LATE' | 'PAST_DUE' | 'DUE' | 'NOT_LOGGED' | 'NONE_DUE';
+export type CardPayStatus = 'ON_TIME' | 'LATE' | 'PAST_DUE' | 'DUE' | 'NOT_LOGGED' | 'UNKNOWN' | 'NONE_DUE';
 export interface CardPayRow { statementId: string; closingDate: string; dueDate: string | null; minimum: number; status: CardPayStatus; paidOn: string | null; paidByDue: number; daysLate: number | null; reported: null | '30' | '60' | '90+'; pastDueAtStatement: { date: string; days: number } | null; lateFee: number; lateFeeWaivedOn: string | null; note: string | null }
 export interface CardCostMonth { month: string; interest: number; lateFees: number; otherFees: number; refunds: number }
 export interface CardHealthT {
@@ -2443,7 +2466,7 @@ export interface CardHealthT {
 }
 export interface CardInsightT { kind: string; severity: 'ALERT' | 'WARNING' | 'INFO'; cardId: string | null; cardName: string | null; title: string; detail: string; action: string; perYear: number | null; script?: string | null }
 export interface CreditSnapshotT {
-  utilization: number | null; debt: number; limits: number; onTime12: number; late12: number; worstDaysLate12: number; reported12: number; cardsPastDue: number; cardsOver30: number; feesAndInterest12: number;
+  utilization: number | null; used: number; limits: number; withoutLimit: number; debt: number; onTime12: number; late12: number; worstDaysLate12: number; reported12: number; cardsPastDue: number; cardsOver30: number; feesAndInterest12: number;
   paymentHistory: 'GOOD' | 'FAIR' | 'POOR' | 'UNKNOWN'; utilizationBand: 'EXCELLENT' | 'GOOD' | 'HIGH' | 'VERY_HIGH' | 'UNKNOWN';
 }
 export interface CreditHealthT { snapshot: CreditSnapshotT; insights: CardInsightT[]; cards: { id: string; name: string; last4: string | null; status: string; utilization: number | null; balance: number; limit: number | null; health: CardHealthT }[] }

@@ -86,7 +86,7 @@ export default function PersonalExpensesPage({ embedded, member, newFor }: { emb
               <p className="text-xl font-semibold text-white">{money(ytdTotal)}</p>
             </div>
           </div>
-          <button onClick={() => setShowForm(v => !v)} className="btn-primary text-sm">
+          <button onClick={() => setShowForm(v => !v)} className="btn btn-primary text-sm">
             {showForm ? 'Cancel' : '+ Log personal expense'}
           </button>
         </div>
@@ -117,7 +117,7 @@ export default function PersonalExpensesPage({ embedded, member, newFor }: { emb
                 <input value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} className="input-dark w-full" />
               </div>
             </div>
-            <button type="submit" disabled={saving} className="btn-primary text-sm">{saving ? 'Saving…' : 'Log Expense'}</button>
+            <button type="submit" disabled={saving} className="btn btn-primary text-sm">{saving ? 'Saving…' : 'Log Expense'}</button>
           </form>
         )}
 

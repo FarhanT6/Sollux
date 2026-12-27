@@ -124,3 +124,18 @@ test('insights: past due with days to the 30-day mark, a promotion off pace, uti
   assert.equal(snapshot.utilization, 68.9);
   assert.equal(snapshot.paymentHistory, 'FAIR');
 });
+
+test('past due now: a payment missed before the newest statement counts; one with no newer statement on file is not known', () => {
+  // Due Oct 28 and missed; the Nov 3 statement carries it, its own date still ahead.
+  const missed = cardHealth([st('a', '2026-10-03', '2026-10-28', 100, 5000), st('b', '2026-11-03', '2026-11-28', 206, 5100, { pastDueAmount: 100 })], [], new Date('2026-11-10T00:00:00Z'));
+  assert.deepEqual(missed.history.map(r => r.status), ['DUE', 'PAST_DUE']);
+  assert.equal(missed.daysPastDue, 13);
+  // The last statement two months old, nothing logged since: neither late nor on a credit report.
+  const old = cardHealth([st('a', '2026-08-20', '2026-09-14', 40, 1284.6)], [], new Date('2026-11-10T00:00:00Z'));
+  assert.equal(old.history[0].status, 'UNKNOWN');
+  assert.deepEqual([old.daysPastDue, old.last12.late, old.last12.onTime, old.last12.reported, old.onTimeStreak], [0, 0, 0, 0, 0]);
+  // Nor is a card called past due today on the word of statements that stopped coming.
+  const stopped = cardHealth([st('a', '2026-07-03', '2026-07-28', 100, 5000), st('b', '2026-08-03', '2026-08-28', 206, 5100, { pastDueAmount: 100 })], [], new Date('2026-11-10T00:00:00Z'));
+  assert.equal(stopped.daysPastDue, 0);
+  assert.equal(stopped.history[1].status, 'PAST_DUE');
+});

@@ -114,8 +114,8 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
   // ── Banks ───────────────────────────────────────────────────────────────────────────────────────
   const operating = await db.bankAccount.create({ data: { userId, name: 'Operating Checking', bank: 'First Harbor Bank', last4: '4821', accountType: 'CHECKING', watchForRentPayments: true, watchForExpenses: true, sortOrder: 1 } });
   const reserve = await db.bankAccount.create({ data: { userId, name: 'Reserve Savings', bank: 'First Harbor Bank', last4: '9150', accountType: 'SAVINGS', sortOrder: 2 } });
-  const personalChk = await db.bankAccount.create({ data: { userId, name: 'Personal Checking', bank: 'Coastline Credit Union', last4: '6634', accountType: 'CHECKING', watchForExpenses: true, sortOrder: 3 } });
-  const momChk = await db.bankAccount.create({ data: { userId, name: "Rosa's Checking", bank: 'Coastline Credit Union', last4: '2087', accountType: 'CHECKING', ownerLabel: 'Rosa', sortOrder: 4 } });
+  const personalChk = await db.bankAccount.create({ data: { userId, name: 'Personal Checking', bank: 'Coastline Credit Union', last4: '6634', accountType: 'CHECKING', watchForExpenses: true, isPersonal: true, sortOrder: 3 } });
+  const momChk = await db.bankAccount.create({ data: { userId, name: "Rosa's Checking", bank: 'Coastline Credit Union', last4: '2087', accountType: 'CHECKING', ownerLabel: 'Rosa', isPersonal: true, memberId: mom.id, sortOrder: 4 } });
   bump('bankAccounts', 4);
   for (const [acct, base, drift] of [[operating, 38_400, 900], [reserve, 61_250, 400], [personalChk, 9_870, 250], [momChk, 3_140, 60]] as const) {
     for (let k = 12; k >= 0; k--) {
@@ -746,21 +746,24 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
   for (const c of cardSpecs) {
     const card = await db.creditCard.create({ data: { userId, name: c.name, issuer: c.issuer, network: c.network, last4: c.last4, cardholderName: c.memberId ? 'Rosa Morgan' : 'Alex Morgan', isBusiness: c.business, memberId: c.memberId ?? null, status: 'ACTIVE', creditLimit: c.limit, purchaseApr: c.apr, statementClosingDay: c.close, paymentDueDay: c.due, autopay: c.payFull ? 'STATEMENT_BALANCE' : 'NONE', autopayFromBankAccountId: c.payFull ? (c.memberId ? momChk.id : operating.id) : null, annualFee: c.business && c.issuer === 'Chase' ? 0 : null, rewardsType: 'CASHBACK' } });
     bump('creditCards');
-    let prev = 0;
+    let prev = 0, prevMin = 0, prevDue = TODAY;
     for (let k = 12; k >= 1; k--) {
       const closing = D(TODAY.getUTCFullYear(), TODAY.getUTCMonth() - k + 1, c.close);
       if (closing > TODAY) continue;
+      // The store card's last payment came $35 short of the minimum: past due on its newest statement.
+      const short = !c.payFull && prev > 0 && D(closing.getUTCFullYear(), closing.getUTCMonth() + 1, c.close) > TODAY ? 35 : 0;
       const periodStart = addDays(D(closing.getUTCFullYear(), closing.getUTCMonth() - 1, c.close), 1);
       const txs = Array.from({ length: int(4, 11) }, () => { const [merchant, category] = pick(c.merchants); return { merchant, category, amount: r2(between(c.spend[0] / 8, c.spend[1] / 5)), date: addDays(periodStart, int(0, 27)) }; });
       const purchases = r2(txs.reduce((t, x) => t + x.amount, 0));
-      const paid = prev ? (c.payFull ? prev : r2(Math.max(35, prev * 0.25))) : 0;
+      const paid = !prev ? 0 : c.payFull ? prev : short ? r2(prevMin - short) : r2(Math.max(35, prev * 0.25));
       const interest = !c.payFull && prev - paid > 0 ? r2(((prev - paid) * c.apr) / 1200) : 0;
       const newBalance = r2(prev - paid + purchases + interest);
-      const stmt = await db.cardStatement.create({ data: { cardId: card.id, closingDate: closing, periodStart, dueDate: D(closing.getUTCFullYear(), closing.getUTCMonth() + 1, c.due), previousBalance: prev, paymentsCredits: paid, purchases, interestCharged: interest || null, newBalance, minimumPayment: r2(Math.max(35, newBalance * 0.02)), creditLimit: c.limit, availableCredit: r2(c.limit - newBalance), purchaseApr: c.apr, daysInCycle: 30 } });
+      const due = D(closing.getUTCFullYear(), closing.getUTCMonth() + (c.due > c.close ? 0 : 1), c.due), minimum = r2(Math.max(35, newBalance * 0.02) + short);
+      const stmt = await db.cardStatement.create({ data: { cardId: card.id, closingDate: closing, periodStart, dueDate: due, pastDueAmount: short || null, previousBalance: prev, paymentsCredits: paid, purchases, interestCharged: interest || null, newBalance, minimumPayment: minimum, creditLimit: c.limit, availableCredit: r2(c.limit - newBalance), purchaseApr: c.apr, daysInCycle: 30 } });
       bump('cardStatements');
       for (const x of txs) { await db.cardTransaction.create({ data: { cardId: card.id, statementId: stmt.id, date: x.date, description: x.merchant.toUpperCase(), merchant: x.merchant, amount: x.amount, kind: 'PURCHASE', category: x.category, isBusiness: c.business, propertyId: c.business ? pick(rentals).id : null } }); bump('cardTransactions'); }
-      if (paid) { await db.cardPayment.create({ data: { cardId: card.id, date: addDays(periodStart, int(-6, -1)), amount: paid, fromBankAccountId: c.memberId ? momChk.id : operating.id, method: c.payFull ? 'AUTOPAY' : 'ONLINE', postedStatementId: stmt.id } }); bump('cardPayments'); }
-      prev = newBalance;
+      if (paid) { const early = int(1, 6); await db.cardPayment.create({ data: { cardId: card.id, date: c.payFull ? prevDue : addDays(prevDue, -early), amount: paid, fromBankAccountId: c.memberId ? momChk.id : operating.id, method: c.payFull ? 'AUTOPAY' : 'ONLINE', postedStatementId: stmt.id } }); bump('cardPayments'); }
+      prev = newBalance; prevMin = minimum; prevDue = due;
     }
     await db.creditCard.update({ where: { id: card.id }, data: { currentBalance: prev, balanceAsOf: TODAY } });
   }

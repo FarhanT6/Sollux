@@ -2283,6 +2283,10 @@ model BankAccount {
   // Same idea, but for outgoing purchases: hardware-store expenses and
   // utility bill payments made from this account.
   watchForExpenses     Boolean         @default(false)
+  /// The owner's or their household's own money, not the rentals': listed on Personal under whose it is.
+  isPersonal           Boolean         @default(false)
+  /// The household member it belongs to; null is the owner. Only read with isPersonal.
+  memberId             String?
   createdAt            DateTime        @default(now())
   updatedAt            DateTime        @updatedAt
 

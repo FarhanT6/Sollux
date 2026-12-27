@@ -135,23 +135,25 @@ When you fix something or build something new, add the situation it handles to
    *Where:* The accounts named; Log payment on any of them
 24. **Money leaking out in small ways** — Late fees (SDG&E Suite 100, City of Brawley), card convenience fees (City of Brawley), a bill up a third on last year (SDG&E Suite 100), the home insurance premium up, internet left on at the vacant Mesquite Cottage, two internet accounts at home, and high-rate loans (DSCR, HELOC) — each with a yearly figure and one action; Look into it researches offers.  
    *Where:* Insights → Where you can save
-25. **A parent’s and a brother’s money tracked alongside the owner’s** — Personal shows Everyone, Me, Rosa and Daniel: Rosa’s card, phone bill and expenses (she has her own family login), Daniel’s car loan; the owner’s personal bills sit with the home but stay out of the property’s costs.  
+25. **A parent’s and a brother’s money tracked alongside the owner’s** — Personal shows Everyone, Me, Rosa and Daniel: Rosa’s card, phone bill and expenses (she has her own family login), Daniel’s car loan; the owner’s and Rosa’s own checking accounts; the owner’s personal bills sit with the home but stay out of the property’s costs.  
    *Where:* Personal; Bills → Personal
-26. **A property manager’s statement mixes rent, fees and repairs** — Sunrise’s statements for Heron Cove: last month’s applied (its rent already on record is flagged, not doubled), this month’s waiting for review with a repair to record.  
+26. **A card whose newest statement is two months old** — Daniel’s Everyday Visa is past its due date but nothing newer is on file, so Personal lists it under May already be paid, not Late; with no limit entered it is left out of how much of the limits is used, and Worth doing offers to fill it in.  
+   *Where:* Personal → Overview
+27. **A property manager’s statement mixes rent, fees and repairs** — Sunrise’s statements for Heron Cove: last month’s applied (its rent already on record is flagged, not doubled), this month’s waiting for review with a repair to record.  
    *Where:* Money → Income → Manager statements
-27. **Card statements, card fees, and a card entered twice** — Business Cash Visa’s statements come from the issuer’s website (login saved, fetched after each closing date); the store card paid at the minimum shows interest and a late fee; the same Visa was added twice — Cards offers to merge.  
-   *Where:* Personal → Credit cards
-28. **The same bill on file twice (the portal’s PDF and the email)** — Waste Management at Seaview has this month’s bill twice; Bills → Duplicates finds it.  
+28. **Card statements, card fees, and a card entered twice** — Business Cash Visa’s statements come from the issuer’s website (login saved, fetched after each closing date); the store card paid at the minimum shows interest and a late fee, and its newest statement a payment missed on the one before (Late, though its own due date is ahead); the same Visa was added twice — Worth doing offers to merge.  
+   *Where:* Personal → Overview, Pay down debt
+29. **The same bill on file twice (the portal’s PDF and the email)** — Waste Management at Seaview has this month’s bill twice; Bills → Duplicates finds it.  
    *Where:* Bills → Duplicates; Seaview Fourplex → Waste Management
-29. **Did every bill come in this month?** — Statements by month lists each account’s bill and how it came (portal, email, upload, saved page); IID at Sandpiper House is expected and not here yet, with when it is due and why; Fetch now / Fetch the missing.  
+30. **Did every bill come in this month?** — Statements by month lists each account’s bill and how it came (portal, email, upload, saved page); IID at Sandpiper House is expected and not here yet, with when it is due and why; Fetch now / Fetch the missing.  
    *Where:* Settings → AI usage → Statements by month
-30. **County tax sites block automated browsers** — The connector (your own Chrome) is offline since two days ago; Seaview’s lookup read three years, Mesquite Cottage’s found a defaulted year with the amount to redeem, Heron Cove’s failed with why, and the lot has no parcel number — pick from the parcels found.  
+31. **County tax sites block automated browsers** — The connector (your own Chrome) is offline since two days ago; Seaview’s lookup read three years, Mesquite Cottage’s found a defaulted year with the amount to redeem, Heron Cove’s failed with why, and the lot has no parcel number — pick from the parcels found.  
    *Where:* Taxes; Settings → AI usage → Connector
-31. **Loans that aren’t one fixed payment** — The HELOC floats on prime (rate history kept), the storefront loan has two parts, the seller note’s balloon was extended a year, one Heron Cove payment came back (NSF) and was sent again.  
+32. **Loans that aren’t one fixed payment** — The HELOC floats on prime (rate history kept), the storefront loan has two parts, the seller note’s balloon was extended a year, one Heron Cove payment came back (NSF) and was sent again.  
    *Where:* Money → Loans
-32. **Stored figures that drifted from what the PDF says** — Check against PDFs found the newest City of Oceanside bill’s charge $12.40 short and its due date two days early — Fix re-reads that one bill.  
+33. **Stored figures that drifted from what the PDF says** — Check against PDFs found the newest City of Oceanside bill’s charge $12.40 short and its due date two days early — Fix re-reads that one bill.  
    *Where:* Bills → Check against PDFs…
-33. **Everyday situations across the portfolio** — Net-metering true-up (home SDG&E), escrowed home insurance and Seaview property tax, a premium-financed policy, a payment arrangement, a tenant falling behind with a 3-day notice and an eviction case, Section 8, a commercial NNN tenant, a pending lease, a vacant house in turnover, a property-tax default, insurance claims, code citations, repairs with messages, a project abroad, tax forms.  
+34. **Everyday situations across the portfolio** — Net-metering true-up (home SDG&E), escrowed home insurance and Seaview property tax, a premium-financed policy, a payment arrangement, a tenant falling behind with a 3-day notice and an eviction case, Section 8, a commercial NNN tenant, a pending lease, a vacant house in turnover, a property-tax default, insurance claims, code citations, repairs with messages, a project abroad, tax forms.  
    *Where:* Throughout
 
 ## What not to hand over
