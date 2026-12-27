@@ -27,6 +27,7 @@ import { billMonthsFor } from './billMonths';
 import { billCharges, isFeeLikeCharge } from './chargeAnalytics';
 import { groupCharges } from '../lib/chargeNames';
 import { IN_BILL_FEES, lateFeesOf } from '../lib/billFees';
+import { grossCharge, ownCharges } from '../lib/ownCharges';
 import { monthRentDue } from '../lib/rentDue';
 import {
   applyPicks, cleanPicks, DEFAULT_PICKS, EXPENSE_ORDER, INCOME_ORDER, SECTION_LABELS, fileSections, statementTitle,
@@ -256,11 +257,14 @@ export async function pnlRaw(userId: string, propertyId: string, from: string, t
       ? Object.entries(breakdown).map(([label, v]) => [label, Number(v)] as const).filter(([, v]) => Number.isFinite(v) && Math.abs(v) > 0.004) : [];
     // The bill's late fees: its penalties and fees less the other fees they hold (contamination, a service interrupt),
     // which are charges of their own below.
-    const lateLines = printed.filter(([label]) => FEE_TEXT.test(label));
-    c.add(lateLines.map(([label]) => label).join(', ') || FEE_LABEL, m, lateFeesOf(fees, printed, label => FEE_TEXT.test(label)), { ...on, fee: true });
-    // Lines that are not this bill's charges.
-    const own = printed.filter(([label]) => !FEE_TEXT.test(label) && !/previous balance|past due|balance forward|payment|credit|total|amount due|adjustment/i.test(label));
-    for (const [label, v] of Object.entries(billCharges(providerOf.get(s.utilityAccountId) ?? '', Object.fromEntries(own)))) c.add(label, m, v, on);
+    // Only what is in the bill's own charge can be taken off it: never more than it charged (a balance carried in).
+    const charge = operatingCharge(s), most = grossCharge(printed, charge) + 0.01, its = ownCharges(printed, charge);
+    const lateLines = its.filter(([label]) => FEE_TEXT.test(label));
+    const late = lateFeesOf(fees, printed, label => lateLines.some(([l]) => l === label));
+    if (late <= most) c.add(lateLines.map(([label]) => label).join(', ') || FEE_LABEL, m, late, { ...on, fee: true });
+    // Its own charges, less the credits, the totals and a loan's payment.
+    const own = its.filter(([label]) => !FEE_TEXT.test(label) && !/payment|credit|total|amount due|adjustment/i.test(label));
+    for (const [label, v] of Object.entries(billCharges(providerOf.get(s.utilityAccountId) ?? '', Object.fromEntries(own)))) if (v <= most) c.add(label, m, v, on);
   }
   // Fees paid on top of a bill (a card or convenience fee), on the paid basis.
   if (basis === 'paid' && accountIds.length) {
