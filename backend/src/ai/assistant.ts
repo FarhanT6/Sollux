@@ -48,6 +48,7 @@ const TOOLS: Anthropic.Tool[] = [
   { name: 'documents', description: 'Documents on file (scanned and uploaded: insurance, leases, receipts, tax, legal, HOA…), optionally for one property or category. Read one with open_file.', input_schema: { type: 'object', properties: { propertyId: { type: 'string' }, category: { type: 'string' } } } },
   { name: 'property_detail', description: 'One property in full: units, leases and tenants, loans, insurance policies, utility accounts, tax years and unpaid tax years, value and purchase.', input_schema: { type: 'object', properties: { propertyId: { type: 'string' } }, required: ['propertyId'] } },
   { name: 'todos', description: "The owner's to-do list (services/todos.ts): each property's to-dos — what, why (the email it came from, or Sollux's records), due date, priority, status (OPEN, REVIEW = waits for the owner to say whether it is done, DONE, DISMISSED), how Sollux will know it is done, and what showed it done. Optionally for one property or one status.", input_schema: { type: 'object', properties: { propertyId: { type: 'string' }, status: { type: 'string', enum: ['open', 'review', 'done', 'all'] } } } },
+  { name: 'utility_reimbursements', description: "Utilities tenants pay back: a property's utility bills month by month (a trailer park's one electric bill) against what each tenant paid back for them, whether it adds up, and who is short. Without a property, the one whose tenants pay the most back; the answer lists the others.", input_schema: { type: 'object', properties: { propertyId: { type: 'string' }, months: { type: 'number', description: '12 by default, up to 36' } } } },
   { name: 'taxes', description: 'Property tax: every tax year on file (installments, due and delinquency dates, paid, values, special assessments) and every unpaid / defaulted year, optionally for one property.', input_schema: { type: 'object', properties: { propertyId: { type: 'string' } } } },
   { name: 'insurance', description: 'Insurance across the portfolio: policies, coverage, yearly premiums, gaps, renewals, and claims.', input_schema: { type: 'object', properties: {} } },
   { name: 'operating_expenses', description: "A property's operating-expense statement on its saved setup: rent, each expense line, NOI, debt service and cash flow. period: last12 | ytd | lastYear.", input_schema: { type: 'object', properties: { propertyId: { type: 'string' }, period: { type: 'string', enum: ['last12', 'ytd', 'lastYear'] } }, required: ['propertyId'] } },
@@ -213,6 +214,21 @@ export async function runReadTool(userId: string, name: string, input: any, toda
         howSolluxKnows: t.checkWords, waitingBecause: t.reviewReason, done: t.doneAt ? { on: t.doneAt.toISOString().slice(0, 10), by: t.doneBy, note: t.doneNote } : null,
         link: `/todos?focus=${t.id}`,
       }));
+    }
+    case 'utility_reimbursements': {
+      const { utilityPayback } = await import('../services/utilityPayback');
+      const r = await utilityPayback(userId, { propertyId: input.propertyId ? String(input.propertyId) : undefined, count: Number(input.months) || 12 });
+      const p = r.property;
+      return {
+        propertiesWhereTenantsPayBack: r.properties.filter(x => x.paysBack).map(x => ({ id: x.id, name: x.name })),
+        property: p && {
+          name: p.name, billsCompared: p.accounts.filter(a => a.compared).map(a => a.label), total: p.total, link: `/reimbursements?property=${p.id}`,
+          months: p.months.filter(m => m.bills.length || m.paid > 0).map(m => ({
+            month: m.month, billed: m.billed, paidBack: m.paid, difference: m.difference, billNotInYet: m.waiting,
+            tenants: m.tenants.map(t => ({ unit: t.unit, tenant: t.tenant, share: t.asked, paid: t.paid })),
+          })),
+        },
+      };
     }
     case 'taxes': {
       const where = { property: { userId }, ...(input.propertyId ? { propertyId: String(input.propertyId) } : {}) };

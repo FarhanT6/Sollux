@@ -49,7 +49,7 @@ test('the shared dev login loads the demo, and every staged situation is where t
 
   const u = await api.db.user.findUniqueOrThrow({ where: { id: userId } });
   assert.deepEqual([u.isDemo, u.subscriptionTier, u.subscriptionStatus], [true, 'PORTFOLIO', 'active']);
-  assert.equal(await api.db.property.count({ where: { userId } }), 10);
+  assert.equal(await api.db.property.count({ where: { userId } }), 11);
   assert.equal(await api.db.aiUsage.count({ where: { userId } }), 0, 'no made-up AI spend in a hosted account');
 
   const needs = await json('GET', '/dashboard/needs-you');
@@ -74,6 +74,13 @@ test('the shared dev login loads the demo, and every staged situation is where t
   const today = new Date(); const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
   const draft = await draftInvoice(seaD.id, userId, monthStart.toISOString().slice(0, 10), today.toISOString().slice(0, 10));
   assert.ok(draft.lines.some(l => l.leftOff), 'the bill left off the last invoice');
+  // The trailer park's electric bill against what its spaces paid back: only the newest is short a whole share.
+  const payback = await json('GET', '/reimbursements/payback');
+  assert.equal(payback.property.name, 'Date Palm Trailer Park');
+  const billed = payback.property.months.filter((m: any) => m.billed != null);
+  assert.deepEqual(billed.map((m: any) => m.verdict).filter((v: string) => v !== 'even'), ['short', 'short']);
+  assert.equal(billed[0].tenants.find((t: any) => t.unit === 'Space 4').paid, 0);
+  assert.equal(billed[3].difference, -85);
   const savings = await json('GET', '/insights/savings');
   const kinds = new Set((savings.items ?? savings.savings ?? []).map((s: any) => s.kind));
   for (const k of ['LATE_FEES', 'CARD_FEES', 'RISING_BILL', 'INSURANCE_UP', 'IDLE_SERVICE', 'DUPLICATE_SERVICE', 'HIGH_RATE_LOAN']) assert.ok(kinds.has(k), `savings: ${k}`);
@@ -92,11 +99,11 @@ test('starting over replaces the demo; an account with real records is refused',
   const before = await api.db.statement.count({ where: { utilityAccount: { property: { userId } } } });
   const d = await load();
   assert.equal(d.status.state, 'done', d.status.error);
-  assert.equal(await api.db.property.count({ where: { userId } }), 10);
+  assert.equal(await api.db.property.count({ where: { userId } }), 11);
   assert.equal(await api.db.statement.count({ where: { utilityAccount: { property: { userId } } } }), before);
   // The same records, no longer marked as the demo: never cleared.
   await api.db.user.update({ where: { id: userId }, data: { isDemo: false } });
   const refused = await send('POST', '/demo/load');
   assert.equal(refused.status, 409);
-  assert.equal(await api.db.property.count({ where: { userId } }), 10);
+  assert.equal(await api.db.property.count({ where: { userId } }), 11);
 });

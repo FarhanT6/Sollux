@@ -11,8 +11,9 @@
  * an invoice for any date range: each bill in the range at the tenant's
  * share, the flat charges per calendar month, credit from an earlier
  * overpayment applied, and a total. A statement can be billed to a tenant
- * once — the line's unique statementId enforces it — so an overlapping range
- * never bills the same water bill twice.
+ * once, so an overlapping range never bills them the same water bill twice;
+ * tenants who share a bill (a trailer park's one electric meter) each have it
+ * on their own invoice.
  */
 import { Prisma } from '@prisma/client';
 import { db } from '../config/db';
@@ -123,7 +124,8 @@ export async function upsertConfig(leaseId: string, userId: string, input: { ena
   return db.utilityReimbursement.upsert({
     where: { leaseId },
     create: { leaseId, enabled: input.enabled, rulesJson: input.rules as unknown as Prisma.InputJsonValue, accountIdsJson: (input.accountIds ?? []) as Prisma.InputJsonValue, notes: input.notes ?? null },
-    update: { enabled: input.enabled, rulesJson: input.rules as unknown as Prisma.InputJsonValue, accountIdsJson: (input.accountIds ?? []) as Prisma.InputJsonValue, notes: input.notes ?? null },
+    // Rules saved without naming accounts leave the accounts picked before.
+    update: { enabled: input.enabled, rulesJson: input.rules as unknown as Prisma.InputJsonValue, ...(input.accountIds ? { accountIdsJson: input.accountIds as Prisma.InputJsonValue } : {}), ...(input.notes !== undefined ? { notes: input.notes } : {}) },
   });
 }
 
@@ -175,7 +177,7 @@ export async function draftInvoice(leaseId: string, userId: string, fromISO: str
     // Sollux (an SDG&E bill comes out days after its period ends), and the next one starts after their
     // period ended, so a bill fell between the two. Looked for back to the start of the last invoice only,
     // so one the owner strikes out is offered once more and then left alone; and not one the tenant paid
-    // back outside an invoice.
+    // back outside an invoice. Another tenant's invoice for a bill they share settles nothing here.
     const lastInvoice = await db.reimbursementInvoice.findFirst({
       where: { reimbursementId: config.id, periodStart: { lt: from } },
       orderBy: { periodStart: 'desc' }, select: { periodStart: true },
@@ -194,8 +196,8 @@ export async function draftInvoice(leaseId: string, userId: string, fromISO: str
     }) : [];
     const earlierIds = earlier.map(s => s.id);
     const [onAnInvoice, paidBack] = earlierIds.length ? await Promise.all([
-      db.reimbursementInvoiceLine.findMany({ where: { statementId: { in: earlierIds } }, select: { statementId: true } }),
-      db.reimbursementAllocation.findMany({ where: { statementId: { in: earlierIds } }, select: { statementId: true } }),
+      db.reimbursementInvoiceLine.findMany({ where: { statementId: { in: earlierIds }, invoice: { reimbursementId: config.id } }, select: { statementId: true } }),
+      db.reimbursementAllocation.findMany({ where: { statementId: { in: earlierIds }, payment: { leaseId } }, select: { statementId: true } }),
     ]) : [[], []];
     const settled = new Set([...onAnInvoice, ...paidBack].map(x => x.statementId));
     const leftOff = new Set<string>();
@@ -278,6 +280,12 @@ export async function createInvoice(leaseId: string, userId: string, fromISO: st
   const t = cleanTerms(terms);
 
   return db.$transaction(async tx => {
+    // One invoice of a lease at a time: two made at once would both hold the same bills.
+    await tx.$queryRaw`SELECT id FROM "utility_reimbursements" WHERE id = ${config.id} FOR UPDATE`;
+    const ids = draft.lines.map(l => l.statementId).filter((x): x is string => !!x);
+    if (ids.length && await tx.reimbursementInvoiceLine.count({ where: { statementId: { in: ids }, invoice: { reimbursementId: config.id } } })) {
+      throw new ReimbursementError('One of these bills is already on another invoice for this tenant. Preview it again.', 409);
+    }
     // Whom to pay and how are remembered on the lease for the next invoice.
     if (t.payableTo || t.paymentInstructions) {
       await tx.utilityReimbursement.update({ where: { id: config.id }, data: { payableTo: t.payableTo, paymentInstructions: t.paymentInstructions } });
@@ -613,6 +621,8 @@ export interface ReimbursementPaymentInput {
   allocations: { key: string; amount: number }[];
   /** Paying one invoice: what is not matched to its lines is still counted on it (an overpayment becomes credit). */
   invoiceId?: string | null;
+  /** YYYY-MM: the month whose bill it pays, when it is matched to none. */
+  forMonth?: string | null;
 }
 
 /** Log what the tenant paid back and the bills it covers. */
@@ -636,7 +646,7 @@ export async function recordReimbursementPayment(leaseId: string, userId: string
   const payment = await db.reimbursementPayment.create({
     data: {
       leaseId, amount: input.amount, paidDate: paidAt, method: input.method as any,
-      bankAccountId: input.bankAccountId ?? null, notes: input.notes ?? null,
+      bankAccountId: input.bankAccountId ?? null, notes: input.notes ?? null, forMonth: input.forMonth ?? null,
       allocations: {
         create: allocations.map(a => {
           const it = items.get(a.key)!;

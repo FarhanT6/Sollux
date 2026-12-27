@@ -18,6 +18,7 @@ export const SECTIONS = {
   rent: [
     { to: '/portfolio', label: 'Properties' },
     { to: '/tenants', label: 'Tenants & rent' },
+    { to: '/reimbursements', label: 'Utility reimbursements' },
     { to: '/repairs', label: 'Repairs' },
     { to: '/legal', label: 'Legal' },
     { to: '/timeline', label: 'Timeline' },
@@ -45,7 +46,7 @@ export type SectionKey = keyof typeof SECTIONS;
 /** Pages that belong to an area without a tab of their own: an account's page is Bills & accounts', a loan's is Money's. */
 const ALSO_IN: Partial<Record<SectionKey, string[]>> = {
   bills: ['/properties', '/payments'],
-  rent: ['/notices', '/reimbursements', '/compliance'],
+  rent: ['/notices', '/compliance'],
   money: ['/loans', '/operating-expenses', '/pnl'],
 };
 

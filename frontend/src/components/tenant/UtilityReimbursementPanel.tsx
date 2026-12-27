@@ -8,6 +8,7 @@ import {
 import { fmtDate, todayISO } from '../../lib/date';
 import { RENT_PAYMENT_METHODS, RENT_PAYMENT_METHOD_LABELS } from '../../types';
 import { useDataRefresh } from '../../lib/dataChanged';
+import { paybackLink } from '../../lib/utilityPayback';
 
 /**
  * The tenant's utility reimbursement for one lease: which utilities they
@@ -33,6 +34,7 @@ export default function UtilityReimbursementPanel({ leaseId }: { leaseId: string
   const [config, setConfig] = useState<ReimbursementConfig | null>(null);
   const [invoices, setInvoices] = useState<ReimbursementInvoiceSummary[]>([]);
   const [accounts, setAccounts] = useState<{ id: string; providerName: string; serviceLabel: string | null; category: string }[]>([]);
+  const [propertyId, setPropertyId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
   const [rules, setRules] = useState<ReimbursementRule[]>(DEFAULT_RULES);
@@ -60,6 +62,7 @@ export default function UtilityReimbursementPanel({ leaseId }: { leaseId: string
       const r = await getReimbursement(leaseId);
       setConfig(r.config);
       setInvoices(r.invoices);
+      setPropertyId(r.lease?.unit?.property?.id ?? null);
       setAccounts(r.accounts);
       if (r.config) {
         setRules(r.config.rulesJson); setEnabled(r.config.enabled);
@@ -157,6 +160,7 @@ export default function UtilityReimbursementPanel({ leaseId }: { leaseId: string
             ).join(' · ')}
             {credit > 0 && <span className="text-emerald-400"> · {money(credit)} credit on account</span>}
           </p>
+          {propertyId && <Link to={paybackLink(propertyId)} className="text-xs text-amber-300 hover:underline">Every tenant against the bills</Link>}
         </div>
         <button onClick={() => setEditing(e => !e)} className="text-xs text-amber-400 hover:text-amber-300">{editing ? 'Cancel' : 'Edit rules'}</button>
       </div>

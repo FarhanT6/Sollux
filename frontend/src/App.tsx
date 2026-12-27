@@ -48,6 +48,7 @@ const MoneyFlowPage = lazyPage(() => import('./pages/MoneyFlowPage'), { prefetch
 const TaxesPage = lazyPage(() => import('./pages/TaxesPage'));
 const InsurancePage = lazyPage(() => import('./pages/InsurancePage'));
 const PriceChangesPage = lazyPage(() => import('./pages/PriceChangesPage'));
+const UtilityReimbursementsPage = lazyPage(() => import('./pages/UtilityReimbursementsPage'));
 const BillsPage = lazyPage(() => import('./pages/BillsPage'), { prefetch: true });
 const VaultPage = lazyPage(() => import('./pages/VaultPage'));
 const PersonalPage = lazyPage(() => import('./pages/PersonalPage'), { prefetch: true });
@@ -166,6 +167,7 @@ export default function App() {
 
           {/* Tenants hub */}
           <Route path="tenants" element={<Section group="rent"><TenantsHubPage /></Section>} />
+          <Route path="reimbursements" element={<Section group="rent"><UtilityReimbursementsPage /></Section>} />
           <Route path="tenants/ledger/:leaseId" element={<RentLedgerPage />} />
           <Route path="pnl" element={<PnlStatementPage />} />
           <Route path="pnl/:propertyId" element={<PnlStatementPage />} />

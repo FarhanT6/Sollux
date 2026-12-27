@@ -2609,8 +2609,9 @@ model ReimbursementInvoice {
 }
 
 /// One line of an invoice: a share of one statement, or a flat monthly charge.
-/// A statement can be billed to a tenant once — the unique statementId is
-/// what stops a bill appearing on two invoices.
+/// A statement is billed to a tenant once (services/reimbursement.ts createInvoice);
+/// a bill several tenants share — a park's one electric meter — is on an
+/// invoice of each.
 model ReimbursementInvoiceLine {
   id           String               @id @default(cuid())
   invoiceId    String
@@ -2619,7 +2620,7 @@ model ReimbursementInvoiceLine {
   kind         String
   category     String
   label        String
-  statementId  String?              @unique
+  statementId  String?
   periodStart  DateTime?
   periodEnd    DateTime?
   baseAmount   Decimal              @db.Decimal(10, 2)
@@ -2627,6 +2628,8 @@ model ReimbursementInvoiceLine {
   amount       Decimal              @db.Decimal(10, 2)
   sortKey      DateTime
 
+  @@unique([invoiceId, statementId])
+  @@index([statementId])
   @@map("reimbursement_invoice_lines")
 }
 
@@ -2645,6 +2648,9 @@ model ReimbursementPayment {
   /// Set when the payment was made toward one invoice: what is not matched
   /// to its lines still counts on it (an overpayment becomes credit).
   invoiceId     String?
+  /// YYYY-MM: the month whose bill the owner said this pays, when it is
+  /// matched to none (services/utilityPayback.ts). Null = by the day it came in.
+  forMonth      String?
   createdAt     DateTime          @default(now())
 
   allocations ReimbursementAllocation[]

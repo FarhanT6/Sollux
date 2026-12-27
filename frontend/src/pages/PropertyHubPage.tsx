@@ -38,6 +38,7 @@ import type {
 import { PROPERTY_TYPE_LABELS, EXPENSE_CATEGORY_LABELS, DOCUMENT_CATEGORY_LABELS, CATEGORY_LABELS,
   RENT_PAYMENT_METHODS, RENT_PAYMENT_METHOD_LABELS, BANK_LINKED_METHODS } from '../types';
 import type { Document as DocType } from '../types';
+import { paybackLink } from '../lib/utilityPayback';
 import { fmtDate as fmtDateSafe, monthKey, localMonthKey, todayISO, thisMonthISO, addMonthsIso } from '../lib/date';
 import { addDaysIso } from '../lib/rentDueState';
 import LegalPage from './LegalPage';
@@ -2806,7 +2807,7 @@ function TenantsTab({ propertyId, leases, setLeases, propertyType }: {
                       };
                       return (
                       <div style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-                        <p className="px-4 pt-3 pb-1 text-xs font-medium text-gray-300">Utility reimbursements</p>
+                        <p className="px-4 pt-3 pb-1 text-xs font-medium text-gray-300">Utility reimbursements <Link to={paybackLink(propertyId)} className="font-normal text-amber-300 hover:underline ml-2">Every tenant against the bills</Link></p>
                         <div className="px-4 pb-3 space-y-1.5">
                           {withRent.map((p: any) => (
                             <div key={`rent-${p.id}`} className="text-xs flex gap-3">
