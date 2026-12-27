@@ -77,9 +77,9 @@ export interface PnlRaw {
 export interface LineSet { amount: number; per: Per }
 export interface AddedLine { id: string; section: string; label: string; amount: number; per: Per }
 export interface Adjustments {
-  /** Vacancy and credit loss, a share of the rent. */
+  /** Each: null leaves it off the statement, 0 shows it at $0. Vacancy and credit loss, a share of the rent. */
   vacancyPct: number | null;
-  /** Management, a share of the income (what a lender charges a self-managed property). */
+  /** Management, a share of the income (what a lender charges a self-managed property); 0 is said as self-managed. */
   managementPct: number | null;
   /** Replacement reserves, a year for each unit. */
   reservesPerUnit: number | null;
@@ -108,6 +108,11 @@ export interface PnlPicks {
   /** Property tax and insurance spread evenly over the months (a T-12's months; the totals stay). */
   spread: boolean;
   adjust: Adjustments;
+  /**
+   * Utilities the owner says tenants reimburse: line key → the percent of it. The line stays at its cost with what
+   * tenants reimburse taken off under it; what the records hold of tenants' money is then not counted as well.
+   */
+  repaid: Record<string, number>;
   /** The files: plain, on the Sollux letterhead, or the owner summary (both drawn by services/pnlPdfDesign.ts). */
   style: FileStyle;
   /** The files: every line, or totals by kind (rent as one line, utilities by kind, each other section as one). */
@@ -122,14 +127,14 @@ export interface PnlPicks {
 export const DEFAULT_ADJUST: Adjustments = { vacancyPct: null, managementPct: null, reservesPerUnit: null };
 export const DEFAULT_PICKS: PnlPicks = {
   off: [], charges: {}, reimbursements: 'income', noFees: false, taxLate: false, debtService: false, capital: false,
-  count: {}, countMonth: null, set: {}, added: [], spread: false, adjust: { ...DEFAULT_ADJUST },
+  count: {}, countMonth: null, set: {}, added: [], spread: false, adjust: { ...DEFAULT_ADJUST }, repaid: {},
   style: 'plain', detail: 'lines', columns: 'total',
 };
 
 export const SECTION_LABELS: Record<string, string> = {
   RENT: 'Rent', VACANCY: 'Vacancy and credit loss', REIMBURSEMENTS: 'Utilities paid back by tenants', OTHER_INCOME: 'Other income',
   UTILITIES: 'Utilities', INSURANCE: 'Insurance', PROPERTY_TAX: 'Property tax', HOA: 'HOA', MAINTENANCE: 'Repairs and maintenance',
-  MANAGEMENT: 'Management', OTHER: 'Other expenses', RESERVES: 'Replacement reserves', CAPITAL: 'Capital improvements', DEBT_SERVICE: 'Debt service',
+  MANAGEMENT: 'Property management', OTHER: 'Other expenses', RESERVES: 'Replacement reserves', CAPITAL: 'Capital improvements', DEBT_SERVICE: 'Debt service',
 };
 export const INCOME_ORDER = ['RENT', 'VACANCY', 'REIMBURSEMENTS', 'OTHER_INCOME'];
 export const EXPENSE_ORDER = ['UTILITIES', 'INSURANCE', 'PROPERTY_TAX', 'HOA', 'MAINTENANCE', 'MANAGEMENT', 'OTHER', 'RESERVES', 'CAPITAL', 'DEBT_SERVICE'];
@@ -148,9 +153,11 @@ export const KIND_LABELS: Record<string, string> = {
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const sumOf = (m: Record<string, number>) => r2(Object.values(m).reduce((t, v) => t + v, 0));
+const fmtPct = (p: number) => `${Number.isInteger(p) ? p : p.toFixed(1)}%`;
 const MONTH = /^\d{4}-\d{2}$/;
 const money = (v: unknown, max = 100_000_000) => { const n = Number(v); return Number.isFinite(n) && Math.abs(n) <= max ? r2(n) : null; };
-const pct = (v: unknown) => { const n = money(v, 100); return n != null && n > 0 ? n : null; };
+/** A figure from 0 up; nothing given is nothing, not 0. */
+const fromZero = (v: unknown, max: number) => { const n = v == null || v === '' ? null : money(v, max); return n != null && n >= 0 ? n : null; };
 
 /** A charge's key before its wordings were one kind (lib/chargeNames.ts): picks kept by it are carried over (`carriedPicks`). */
 export function chargeKey(label: string): string {
@@ -189,7 +196,10 @@ export function cleanPicks(v: unknown): PnlPicks {
     }
   }
   const adj = (o.adjust && typeof o.adjust === 'object' ? o.adjust : {}) as Partial<Adjustments>;
-  const reserves = money(adj.reservesPerUnit, 1_000_000);
+  const repaid: Record<string, number> = {};
+  if (o.repaid && typeof o.repaid === 'object') {
+    for (const [k, v] of Object.entries(o.repaid).slice(0, 200)) { const p = fromZero(v, 100); if (p && k.length < 300) repaid[k] = p; }
+  }
   return {
     off: Array.isArray(o.off) ? o.off.filter(x => typeof x === 'string').slice(0, 500) : [],
     charges,
@@ -203,7 +213,8 @@ export function cleanPicks(v: unknown): PnlPicks {
     set,
     added,
     spread: o.spread === true,
-    adjust: { vacancyPct: pct(adj.vacancyPct), managementPct: pct(adj.managementPct), reservesPerUnit: reserves != null && reserves > 0 ? reserves : null },
+    adjust: { vacancyPct: fromZero(adj.vacancyPct, 100), managementPct: fromZero(adj.managementPct, 100), reservesPerUnit: fromZero(adj.reservesPerUnit, 1_000_000) },
+    repaid,
     style: o.style === 'branded' || o.style === 'summary' ? o.style : 'plain',
     detail: o.detail === 'summary' ? 'summary' : 'lines',
     columns: o.columns === 'monthly' || o.columns === 'months' || o.columns === 'both' ? o.columns : 'total',
@@ -260,6 +271,8 @@ export interface PickedLine extends PnlLine {
   addedId?: string;
   adjust?: keyof Adjustments;
   set?: LineSet;
+  /** What tenants reimburse of it, taken off it in the section's total. */
+  repaid?: { pct: number; months: Record<string, number>; amount: number };
 }
 export interface PickedSection { key: string; label: string; kind: 'income' | 'expense'; lines: PickedLine[]; total: number; months: Record<string, number>; included: boolean; how: CountHow }
 
@@ -310,14 +323,24 @@ export function applyPicks(raw: PnlRaw, picksIn: PnlPicks) {
   const rawBy = new Map(raw.sections.map(s => [s.key, s]));
   const keys = new Set(raw.sections.map(s => s.key));
   for (const a of picks.added) keys.add(a.section);
-  if (picks.adjust.vacancyPct) keys.add('VACANCY');
-  if (picks.adjust.managementPct) keys.add('MANAGEMENT');
-  if (picks.adjust.reservesPerUnit) keys.add('RESERVES');
+  if (picks.adjust.vacancyPct != null) keys.add('VACANCY');
+  if (picks.adjust.managementPct != null) keys.add('MANAGEMENT');
+  if (picks.adjust.reservesPerUnit != null) keys.add('RESERVES');
   const order = [...INCOME_ORDER, ...EXPENSE_ORDER, ...[...keys].filter(k => !INCOME_ORDER.includes(k) && !EXPENSE_ORDER.includes(k))];
+
+  // Utilities marked as reimbursed: what the records hold of tenants' money is not counted beside them.
+  const utilityKeys = [...(rawBy.get('UTILITIES')?.lines ?? []).map(l => l.key), ...picks.added.filter(a => a.section === 'UTILITIES').map(a => `added:${a.id}`)];
+  const marked = utilityKeys.some(k => picks.repaid[k] && !picks.off.includes(k));
+  const repaidOf = (section: string, key: string, counted: Record<string, number>): Pick<PickedLine, 'repaid'> => {
+    const p = section === 'UTILITIES' ? picks.repaid[key] : undefined;
+    if (!p) return {};
+    const back = Object.fromEntries(months.map(m => [m, r2(counted[m] * p / 100)])) as Record<string, number>;
+    return { repaid: { pct: p, months: back, amount: sumOf(back) } };
+  };
 
   const sections: PickedSection[] = order.filter(k => keys.has(k)).map(key => {
     const s = rawBy.get(key) ?? { key, label: SECTION_LABELS[key] ?? key, kind: isIncome(key) ? 'income' as const : 'expense' as const, lines: [] };
-    const reimbOut = picks.reimbursements === 'exclude' || picks.reimbursements === 'neither' || picks.reimbursements === 'offset';
+    const reimbOut = marked || picks.reimbursements === 'exclude' || picks.reimbursements === 'neither' || picks.reimbursements === 'offset';
     const sectionOn = key === 'DEBT_SERVICE' ? picks.debtService : key === 'CAPITAL' ? picks.capital : key === 'REIMBURSEMENTS' ? !reimbOut : true;
     const asked: CountHow = picks.count[key] ?? raw.defaultCount?.[key] ?? 'actual';
     const how: CountHow = asked === 'covered' && !raw.covered?.[key] ? 'actual' : asked;
@@ -345,10 +368,10 @@ export function applyPicks(raw: PnlRaw, picksIn: PnlPicks) {
       if (set) { counted = set.per === 'month' ? flat(set.amount) : spreadOver(set.amount); countedBy = 'set'; }
       const escrowOut = !!l.escrowed && picks.debtService;
       const ownerOff = picks.off.includes(l.key);
-      const billedBackOut = picks.reimbursements === 'neither' && !!l.billedBack;
+      const billedBackOut = picks.reimbursements === 'neither' && !!l.billedBack && !picks.repaid[l.key];
       const leftOutBy: PickedLine['leftOutBy'] = ownerOff ? 'owner' : escrowOut ? 'escrow' : billedBackOut ? 'reimbursements'
         : !sectionOn ? (key === 'DEBT_SERVICE' ? 'debt-service' : key === 'CAPITAL' ? 'capital' : 'reimbursements') : undefined;
-      return { ...l, charges, counted, amount: sumOf(counted), actual, chargesOff, countedBy, ...(cycle && cycle > 1 && !set ? { cycle } : {}), ...(set ? { set } : {}), included: !leftOutBy, ...(leftOutBy ? { leftOutBy } : {}) };
+      return { ...l, charges, counted, amount: sumOf(counted), actual, chargesOff, countedBy, ...(cycle && cycle > 1 && !set ? { cycle } : {}), ...(set ? { set } : {}), ...repaidOf(key, l.key, counted), included: !leftOutBy, ...(leftOutBy ? { leftOutBy } : {}) };
     });
     // The owner's own lines.
     for (const a of picks.added.filter(x => x.section === key)) {
@@ -356,7 +379,7 @@ export function applyPicks(raw: PnlRaw, picksIn: PnlPicks) {
       const lk = `added:${a.id}`;
       const ownerOff = picks.off.includes(lk);
       const leftOutBy: PickedLine['leftOutBy'] = ownerOff ? 'owner' : !sectionOn ? (key === 'CAPITAL' ? 'capital' : key === 'DEBT_SERVICE' ? 'debt-service' : 'reimbursements') : undefined;
-      lines.push({ key: lk, label: a.label, months: counted, counted, amount: sumOf(counted), actual: sumOf(counted), chargesOff: 0, countedBy: 'added', addedId: a.id, set: { amount: a.amount, per: a.per }, included: !leftOutBy, ...(leftOutBy ? { leftOutBy } : {}) });
+      lines.push({ key: lk, label: a.label, months: counted, counted, amount: sumOf(counted), actual: sumOf(counted), chargesOff: 0, countedBy: 'added', addedId: a.id, set: { amount: a.amount, per: a.per }, ...repaidOf(key, lk, counted), included: !leftOutBy, ...(leftOutBy ? { leftOutBy } : {}) });
     }
     return { key, label: s.label, kind: s.kind, lines, months: zero(), total: 0, included: sectionOn, how };
   });
@@ -364,7 +387,7 @@ export function applyPicks(raw: PnlRaw, picksIn: PnlPicks) {
   const byKey = (k: string) => sections.find(s => s.key === k);
   const tally = (sec: PickedSection) => {
     const m = zero();
-    for (const l of sec.lines) if (l.included) for (const mo of months) m[mo] = r2(m[mo] + l.counted[mo]);
+    for (const l of sec.lines) if (l.included) for (const mo of months) m[mo] = r2(m[mo] + l.counted[mo] - (l.repaid?.months[mo] ?? 0));
     sec.months = m; sec.total = sumOf(m);
   };
   const adjustLine = (sec: PickedSection, adjust: keyof Adjustments, label: string, counted: Record<string, number>) => {
@@ -372,14 +395,14 @@ export function applyPicks(raw: PnlRaw, picksIn: PnlPicks) {
     const ownerOff = picks.off.includes(lk);
     sec.lines.push({ key: lk, label, months: counted, counted, amount: sumOf(counted), actual: sumOf(counted), chargesOff: 0, countedBy: 'adjust', adjust, included: !ownerOff, ...(ownerOff ? { leftOutBy: 'owner' as const } : {}) });
   };
-  const fmtPct = (p: number) => `${Number.isInteger(p) ? p : p.toFixed(1)}%`;
 
   // Vacancy: a share of the rent, before anything is worked out of the income.
   for (const sec of sections) if (sec.key !== 'VACANCY') tally(sec);
   const vac = byKey('VACANCY');
-  if (vac && picks.adjust.vacancyPct) {
+  const vacancyPct = picks.adjust.vacancyPct;
+  if (vac && vacancyPct != null) {
     const rent = byKey('RENT')?.months ?? zero();
-    adjustLine(vac, 'vacancyPct', `Vacancy and credit loss (${fmtPct(picks.adjust.vacancyPct)} of rent)`, Object.fromEntries(months.map(m => [m, -r2(rent[m] * picks.adjust.vacancyPct! / 100)])));
+    adjustLine(vac, 'vacancyPct', `Vacancy and credit loss (${fmtPct(vacancyPct)} of rent)`, Object.fromEntries(months.map(m => [m, 0 - r2(rent[m] * vacancyPct / 100)])));
     tally(vac);
   }
   const addUp = (keep: (s: PickedSection) => boolean) => {
@@ -387,17 +410,18 @@ export function applyPicks(raw: PnlRaw, picksIn: PnlPicks) {
     for (const s of sections) if (keep(s) && s.included) for (const mo of months) m[mo] = r2(m[mo] + s.months[mo]);
     return m;
   };
-  // Management: a share of the income after vacancy.
+  // Management: a share of the income after vacancy; self-managed at 0, unless the records hold management costs.
   const mgmt = byKey('MANAGEMENT');
-  if (mgmt && picks.adjust.managementPct) {
+  const managementPct = picks.adjust.managementPct;
+  if (mgmt && managementPct != null && (managementPct > 0 || !mgmt.lines.some(l => l.included && Math.abs(l.amount) > 0.004))) {
     const inc = addUp(s => s.kind === 'income');
-    adjustLine(mgmt, 'managementPct', `Management (${fmtPct(picks.adjust.managementPct)} of income)`, Object.fromEntries(months.map(m => [m, r2(inc[m] * picks.adjust.managementPct! / 100)])));
+    adjustLine(mgmt, 'managementPct', managementPct ? `Property management (${fmtPct(managementPct)} of income)` : 'Property management (self-managed)', Object.fromEntries(months.map(m => [m, r2(inc[m] * managementPct / 100)])));
     tally(mgmt);
   }
   // Reserves: a year's for each unit, by month.
   const res = byKey('RESERVES');
   const units = Math.max(1, raw.units ?? 1);
-  if (res && picks.adjust.reservesPerUnit) {
+  if (res && picks.adjust.reservesPerUnit != null) {
     adjustLine(res, 'reservesPerUnit', `Replacement reserves ($${picks.adjust.reservesPerUnit.toLocaleString('en-US')} a unit a year${units > 1 ? `, ${units} units` : ''})`, flat(picks.adjust.reservesPerUnit * units / 12));
     tally(res);
   }
@@ -405,7 +429,7 @@ export function applyPicks(raw: PnlRaw, picksIn: PnlPicks) {
   // Paid back by tenants, taken off the utilities instead of counted as income.
   let offset: Record<string, number> | null = null;
   const reimb = byKey('REIMBURSEMENTS');
-  if (picks.reimbursements === 'offset' && reimb) {
+  if (picks.reimbursements === 'offset' && reimb && !marked) {
     offset = zero();
     for (const l of reimb.lines) {
       if (picks.off.includes(l.key)) continue;
@@ -469,7 +493,8 @@ export function fileSections(s: PickedStatement & { basis?: Basis }): FileSectio
   const zero = () => Object.fromEntries(s.months.map(m => [m, 0])) as Record<string, number>;
   const out: FileSection[] = [];
   for (const sec of s.sections) {
-    const shown = sec.lines.filter(l => l.included && (Math.abs(l.amount) > 0.004 || Object.values(l.counted).some(v => Math.abs(v) > 0.004)));
+    // An adjustment at 0 is on the statement because the owner put it there ("self-managed").
+    const shown = sec.lines.filter(l => l.included && (l.countedBy === 'adjust' || Math.abs(l.amount) > 0.004 || Object.values(l.counted).some(v => Math.abs(v) > 0.004)));
     const reimbOffset = sec.key === 'REIMBURSEMENTS' && s.picks.reimbursements === 'offset';
     if (!sec.included || reimbOffset) continue;
     // Every line under its file name, or totals by kind; lines of one kind are added up.
@@ -482,6 +507,7 @@ export function fileSections(s: PickedStatement & { basis?: Basis }): FileSectio
       return { name: sec.label, merge: true };
     };
     const lines: FileLine[] = [];
+    const less = new Map<FileLine, { months: Record<string, number>; amount: number; pct: Set<number> }>();
     const groups = new Map<string, FileLine>();
     for (const l of shown) {
       const { name, merge } = nameOf(l);
@@ -489,14 +515,26 @@ export function fileSections(s: PickedStatement & { basis?: Basis }): FileSectio
       if (!g) { g = { label: name, months: zero(), amount: 0 }; lines.push(g); if (merge) groups.set(name, g); }
       for (const m of s.months) g.months[m] = r2(g.months[m] + (l.counted[m] ?? 0));
       g.amount = r2(g.amount + l.amount);
+      if (l.repaid) {
+        const back = less.get(g) ?? { months: zero(), amount: 0, pct: new Set<number>() };
+        for (const m of s.months) back.months[m] = r2(back.months[m] - l.repaid.months[m]);
+        back.amount = r2(back.amount - l.repaid.amount);
+        less.set(g, { ...back, pct: back.pct.add(l.repaid.pct) });
+      }
     }
+    // What tenants reimburse of a utility, right under it; the percent when it is not all of it.
+    const withLess = lines.flatMap(g => {
+      const back = less.get(g);
+      const [p] = back?.pct ?? [];
+      return back ? [g, { label: `Less: ${g.label.toLowerCase()} reimbursed by tenants${back.pct.size === 1 && p < 100 ? ` (${fmtPct(p)})` : ''}`, months: back.months, amount: back.amount }] : [g];
+    });
     // Months no policy on file covers are estimated: said where the policies are one line.
     const insured = sec.key === 'INSURANCE' ? groups.get(SECTION_LABELS.INSURANCE) : undefined;
     if (insured && shown.some(l => l.missing && l.countedBy === 'covered')) insured.label = 'Insurance (part estimated)';
     const offsetLine = sec.key === 'UTILITIES' && s.offset && Math.abs(s.offset.total) > 0.004
       ? [{ label: 'Less: paid back by tenants', months: Object.fromEntries(s.months.map(m => [m, -(s.offset!.months[m] ?? 0)])), amount: -s.offset.total }] : [];
     if (!lines.length && !offsetLine.length) continue;
-    out.push({ key: sec.key, label: sec.label, kind: sec.kind, lines: [...lines, ...offsetLine], months: sec.months, total: sec.total });
+    out.push({ key: sec.key, label: sec.label, kind: sec.kind, lines: [...withLess, ...offsetLine], months: sec.months, total: sec.total });
   }
   return out;
 }

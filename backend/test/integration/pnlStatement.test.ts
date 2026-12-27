@@ -186,6 +186,28 @@ test('counted from one month, a figure set by hand, a line of the owner’s own,
   }
 });
 
+test('self-managed at $0, and a utility tenants reimburse, on the page, the CSV and every PDF', { skip }, async () => {
+  const put = (body: object) => fetch(`${api.url}/api/pnl/statement/${ids.p}/picks`, { method: 'PUT', headers: json, body: JSON.stringify(body) });
+  const mine = { adjust: { vacancyPct: 0, managementPct: 0, reservesPerUnit: null }, repaid: { [`account:${ids.water}`]: 100 } };
+  await put({});
+  const before = await get(`/pnl/statement/${ids.p}?${q}&basis=billed`);
+  assert.equal((await put(mine)).status, 200);
+  const s = await get(`/pnl/statement/${ids.p}?${q}&basis=billed`);
+  assert.deepEqual([s.picks.adjust, s.picks.repaid], [mine.adjust, mine.repaid], 'kept');
+  assert.equal(line(s, `account:${ids.water}`).amount, 315);
+  assert.equal(line(s, `account:${ids.water}`).repaid.amount, 315);
+  assert.equal(s.totals.operating, before.totals.operating - 315);
+  const csv = await (await fetch(`${api.url}/api/pnl/statement/${ids.p}.csv?${q}&basis=billed`)).text();
+  assert.match(csv, /\nUtilities,Water,315\.00,0\.00,315\.00,157\.50\nUtilities,Less: water reimbursed by tenants,-315\.00,0\.00,-315\.00,-157\.50\n/);
+  assert.match(csv, /\n,Property management \(self-managed\),0\.00,0\.00,0\.00,0\.00\n/);
+  assert.match(csv, /\n,Vacancy and credit loss \(0% of rent\),0\.00,0\.00,0\.00,0\.00\n/);
+  for (const style of ['plain', 'branded', 'summary']) for (const columns of ['total', 'monthly', 'months', 'both']) {
+    await put({ ...mine, style, columns });
+    const file = await fetch(`${api.url}/api/pnl/statement/${ids.p}.pdf?${q}&basis=billed`);
+    assert.equal(file.status, 200, `${style} ${columns}`);
+  }
+});
+
 test('another owner is refused', { skip }, async () => {
   const svc = await import('../../src/services/pnlStatement');
   await assert.rejects(svc.pnlStatement(ids.other, ids.p, M1, M2, 'paid'), /not found/i);

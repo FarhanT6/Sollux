@@ -645,7 +645,10 @@ export interface PnlAddedLine { id: string; section: string; label: string; amou
 export interface PnlPicks {
   off: string[]; charges: Record<string, string[]>; reimbursements: 'income' | 'offset' | 'exclude' | 'neither'; noFees: boolean; taxLate: boolean; debtService: boolean; capital: boolean;
   count: Record<string, PnlCountHow>; countMonth: string | null; set: Record<string, { amount: number; per: PnlPer }>; added: PnlAddedLine[]; spread: boolean;
+  /** Each: null is not on the statement, 0 is shown at $0 (management: self-managed). */
   adjust: { vacancyPct: number | null; managementPct: number | null; reservesPerUnit: number | null };
+  /** Utilities the owner says tenants reimburse: line key → percent of it. */
+  repaid: Record<string, number>;
   style: 'plain' | 'branded' | 'summary'; detail: 'lines' | 'summary'; columns: 'total' | 'monthly' | 'months' | 'both';
 }
 export interface PnlChargeView {
@@ -664,6 +667,8 @@ export interface PnlLineView {
   included: boolean; leftOutBy?: 'owner' | 'debt-service' | 'capital' | 'reimbursements' | 'escrow';
   amount: number; actual: number; counted: Record<string, number>; chargesOff: number; charges?: PnlChargeView[];
   countedBy: 'actual' | 'month' | 'average' | 'spread' | 'covered' | 'set' | 'added' | 'adjust'; cycle?: number; addedId?: string; adjust?: string; set?: { amount: number; per: PnlPer };
+  /** What tenants reimburse of it, taken off the section's total. */
+  repaid?: { pct: number; months: Record<string, number>; amount: number };
   /** Counted by coverage: months no tax year or policy on file covers, estimated. */
   missing?: boolean;
 }
@@ -684,6 +689,7 @@ const pnlPicksOf = (p: Partial<PnlPicks> | null | undefined): PnlPicks => ({
   off: [], charges: {}, reimbursements: 'income', noFees: false, taxLate: false, debtService: false, capital: false,
   count: {}, countMonth: null, set: {}, added: [], spread: false, style: 'plain', detail: 'lines', columns: 'total',
   ...(p ?? {}),
+  repaid: p?.repaid ?? {},
   adjust: { vacancyPct: null, managementPct: null, reservesPerUnit: null, ...(p?.adjust ?? {}) },
 } as PnlPicks);
 export const getPnlStatement = (propertyId: string, p: { from: string; to: string; basis: PnlBasis }) =>
