@@ -164,6 +164,52 @@ test('a lender’s adjustments: vacancy of the rent, management of the income, r
   assert.equal(s.totals.operating, 2830 + 140.85 + 100);
 });
 
+test('an adjustment left blank is not on the statement; 0 is, at $0, and management at 0 is self-managed', () => {
+  assert.deepEqual(cleanPicks({ adjust: { vacancyPct: null, managementPct: '', reservesPerUnit: undefined } }).adjust, DEFAULT_PICKS.adjust, 'blank is not 0');
+  const zero = { ...DEFAULT_PICKS, adjust: { vacancyPct: 0, managementPct: 0, reservesPerUnit: null } };
+  assert.deepEqual(cleanPicks(JSON.parse(JSON.stringify(zero))).adjust, zero.adjust);
+  const s = applyPicks(raw, zero), plain = applyPicks(raw, DEFAULT_PICKS);
+  assert.deepEqual([s.totals.income, s.totals.operating, s.totals.noi], [plain.totals.income, plain.totals.operating, plain.totals.noi], 'it changes no figure');
+  for (const detail of ['lines', 'summary'] as const) {
+    const secs = fileSections({ ...applyPicks(raw, { ...zero, detail }), basis: 'billed' });
+    assert.deepEqual(secs.find(x => x.key === 'MANAGEMENT')!.lines.map(l => [l.label, l.amount]), [['Property management (self-managed)', 0]]);
+    assert.deepEqual(secs.find(x => x.key === 'VACANCY')!.lines.map(l => [l.label, l.amount]), [['Vacancy and credit loss (0% of rent)', 0]]);
+  }
+  assert.equal(fileSections({ ...plain, basis: 'billed' }).some(x => x.key === 'MANAGEMENT' || x.key === 'VACANCY'), false);
+  // Not said of a property whose records hold a manager's fee.
+  const managed: PnlRaw = { ...raw, sections: [...raw.sections, { key: 'MANAGEMENT', label: 'Property management', kind: 'expense', lines: [{ key: 'expense:fee', label: 'Management fee', months: m(90, 90) }] }] };
+  assert.deepEqual(applyPicks(managed, zero).sections.find(x => x.key === 'MANAGEMENT')!.lines.map(l => l.label), ['Management fee']);
+});
+
+test('a utility tenants reimburse: at its full cost, taken off right under it, out of the profit and never counted twice', () => {
+  const s = applyPicks(raw, { ...DEFAULT_PICKS, repaid: { 'account:water': 100, 'account:trash': 50, 'account:gone': 100 } });
+  const u = s.sections.find(x => x.key === 'UTILITIES')!;
+  assert.deepEqual(u.lines.map(l => [l.amount, l.repaid?.amount]), [[830, 415], [600, 600]]);
+  assert.equal(u.total, 415);
+  // Tenants' money on record (115) is not income as well.
+  assert.equal(s.totals.income, 2350);
+  assert.equal(s.sections.find(x => x.key === 'REIMBURSEMENTS')!.included, false);
+  assert.equal(s.totals.operating, 415 + 1200 + 200);
+  assert.equal(s.totals.noi, 2350 - 1815);
+  for (const detail of ['lines', 'summary'] as const) {
+    const secs = fileSections({ ...applyPicks(raw, { ...s.picks, detail }), basis: 'billed' });
+    assert.deepEqual(secs.find(x => x.key === 'UTILITIES')!.lines.map(l => [l.label, l.amount]), [
+      ['Trash', 830], ['Less: trash reimbursed by tenants (50%)', -415], ['Water', 600], ['Less: water reimbursed by tenants', -600],
+    ]);
+    assert.equal(secs.some(x => x.key === 'REIMBURSEMENTS'), false);
+  }
+  // However the money on record was counted before: neither taken off again, nor the bill left out with it.
+  for (const reimbursements of ['offset', 'neither', 'exclude'] as const) {
+    const o = applyPicks(raw, { ...DEFAULT_PICKS, reimbursements, repaid: { 'account:water': 100 } });
+    assert.deepEqual([o.totals.income, o.sections.find(x => x.key === 'UTILITIES')!.total, o.offset], [2350, 830, null], reimbursements);
+  }
+  // What is left out of the bill is not reimbursed; a utility left out counts the records again.
+  const part = applyPicks(raw, { ...DEFAULT_PICKS, noFees: true, repaid: { 'account:water': 100 } });
+  assert.equal(part.sections.find(x => x.key === 'UTILITIES')!.lines[1].repaid!.amount, 585);
+  assert.equal(applyPicks(raw, { ...DEFAULT_PICKS, off: ['account:water'], repaid: { 'account:water': 100 } }).totals.income, 2465);
+  assert.deepEqual(cleanPicks({ repaid: { a: 100, b: 0, c: 140, d: 'x', e: '80' } }).repaid, { a: 100, e: 80 });
+});
+
 test('the files: units, never tenants; utilities by kind, never the company or an account number; nothing left out named', () => {
   const s = applyPicks(raw, { ...DEFAULT_PICKS, off: ['rent:b'], charges: { 'account:trash': ['contamination charge'] }, noFees: true, count: { RENT: 'month' }, countMonth: '2026-01' });
   const secs = fileSections({ ...s, basis: 'paid' });

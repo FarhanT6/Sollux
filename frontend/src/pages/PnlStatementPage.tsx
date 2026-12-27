@@ -50,7 +50,7 @@ const LEFT_OUT: Record<string, string> = {
 };
 const SECTION_NAMES: Record<string, string> = {
   RENT: 'Rent', OTHER_INCOME: 'Other income', UTILITIES: 'Utilities', INSURANCE: 'Insurance', PROPERTY_TAX: 'Property tax', HOA: 'HOA',
-  MAINTENANCE: 'Repairs and maintenance', MANAGEMENT: 'Management', OTHER: 'Other expenses', CAPITAL: 'Capital improvements',
+  MAINTENANCE: 'Repairs and maintenance', MANAGEMENT: 'Property management', OTHER: 'Other expenses', CAPITAL: 'Capital improvements',
 };
 const INCOME_ADD = ['OTHER_INCOME', 'RENT'];
 const EXPENSE_ADD = ['MAINTENANCE', 'UTILITIES', 'INSURANCE', 'PROPERTY_TAX', 'HOA', 'MANAGEMENT', 'OTHER', 'CAPITAL'];
@@ -99,11 +99,11 @@ function AmountEditor({ label, amount, per, onSave, onClear, onCancel, labelEdit
   );
 }
 
-/** A percent or dollar figure that saves when it is left. */
+/** A percent or dollar figure that saves when it is left: blank for none, 0 for a line at $0. */
 function NumberPick({ value, onSave, suffix, prefix, placeholder }: { value: number | null; onSave: (v: number | null) => void; suffix?: string; prefix?: string; placeholder: string }) {
   const [v, setV] = useState(value == null ? '' : String(value));
   useEffect(() => { setV(value == null ? '' : String(value)); }, [value]);
-  const commit = () => { const n = v.trim() === '' ? null : Number(v); if (n !== value && (n == null || Number.isFinite(n))) onSave(n && n > 0 ? n : null); };
+  const commit = () => { const n = v.trim() === '' ? null : Number(v); if (n !== value && (n == null || Number.isFinite(n))) onSave(n != null && n >= 0 ? n : null); };
   return (
     <span className="inline-flex items-center gap-1">
       {prefix && <span className="text-gray-500 text-xs">{prefix}</span>}
@@ -178,6 +178,14 @@ export default function PnlStatementPage() {
     const ms = [...new Set((c.times ?? []).map(t => t.month))].sort();
     return `${c.bills} ${c.bills === 1 ? 'time' : 'times'}${ms.length && ms.length <= 3 && n > 3 ? ` · ${ms.map(monthLabel).join(', ')}` : ''}`;
   };
+  /** A utility tenants reimburse: at its cost, with what they reimburse taken off under it. Null: not marked. */
+  const setRepaid = (key: string, p: number | null) => {
+    if (!s) return;
+    const repaid = { ...s.picks.repaid };
+    if (p) repaid[key] = Math.min(100, p); else delete repaid[key];
+    void pick({ ...s.picks, repaid });
+  };
+  const setAdjust = (a: Partial<PnlPicks['adjust']>) => { if (s) void pick({ ...s.picks, adjust: { ...s.picks.adjust, ...a } }); };
   const setCount = (section: string, how: PnlCountHow) => {
     if (!s) return;
     // Kept as said, Records too: property tax and insurance count by the months they cover unless told otherwise.
@@ -208,6 +216,15 @@ export default function PnlStatementPage() {
   }, [s]);
   const sectionTotal = (key: string) => s?.sections.find(x => x.key === key)?.lines.reduce((t, l) => t + (l.leftOutBy === 'owner' ? 0 : l.amount), 0) ?? 0;
   const billedBack = s?.sections.find(x => x.key === 'UTILITIES')?.lines.filter(l => l.billedBack).map(l => l.label) ?? [];
+  // Utilities, and those marked as reimbursed by tenants (their recorded money is then not counted as well).
+  const utilities = (s?.sections.find(x => x.key === 'UTILITIES')?.lines ?? []).filter(l => l.leftOutBy !== 'owner');
+  const repaidLines = utilities.filter(l => l.repaid && l.included);
+  const managementOnRecord = !!s?.sections.find(x => x.key === 'MANAGEMENT')?.lines.some(l => l.included && l.countedBy !== 'adjust' && Math.abs(l.amount) > 0.004);
+  const recordedBack = sectionTotal('REIMBURSEMENTS');
+  const utilityName = (l: PnlLineView) => {
+    const kind = l.kind ? UTILITY_KIND[l.kind] : undefined;
+    return !kind ? l.label : utilities.filter(x => x.kind === l.kind).length > 1 ? `${kind} (${l.label})` : kind;
+  };
   const n = s?.months.length ?? 12;
   const cm = s?.countMonth ?? '';
 
@@ -252,7 +269,7 @@ export default function PnlStatementPage() {
         <td className="py-1.5 pl-2 pr-2">
           <label className="flex items-start gap-2 cursor-pointer">
             <input type="checkbox" className="mt-0.5" checked={!s.picks.off.includes(l.key)} onChange={() => toggleLine(l.key)}
-              disabled={l.leftOutBy === 'debt-service' || l.leftOutBy === 'capital' || l.leftOutBy === 'escrow' || (l.leftOutBy === 'reimbursements' && s.picks.reimbursements !== 'income' && s.picks.reimbursements !== 'offset')} />
+              disabled={l.leftOutBy === 'debt-service' || l.leftOutBy === 'capital' || l.leftOutBy === 'escrow' || (l.leftOutBy === 'reimbursements' && (repaidLines.length > 0 || (s.picks.reimbursements !== 'income' && s.picks.reimbursements !== 'offset')))} />
             <span className={off ? 'text-gray-600 line-through' : 'text-gray-200'} title={l.who ? `On the lease: ${l.who} (not on the PDF or CSV)` : undefined}>
               {l.link ? <Link to={l.link} className="hover:text-amber-400" onClick={e => e.stopPropagation()}>{l.label}</Link> : l.label}
               {sec.key === 'UTILITIES' && l.kind && UTILITY_KIND[l.kind] && <span className="text-gray-500 no-underline"> · {UTILITY_KIND[l.kind]}</span>}
@@ -273,6 +290,9 @@ export default function PnlStatementPage() {
                 {l.addedId ? 'edit' : l.countedBy === 'set' ? 'change' : 'set the figure'}
               </button>
             )}
+            {sec.key === 'UTILITIES' && l.included && !s.picks.repaid[l.key] && (
+              <button onClick={() => setRepaid(l.key, 100)} className="text-[11px] text-gray-500 hover:text-amber-400">tenants reimburse this</button>
+            )}
             {l.addedId && <button onClick={() => pick({ ...s.picks, added: s.picks.added.filter(a => a.id !== l.addedId) })} className="text-[11px] text-gray-600 hover:text-red-400 sm:opacity-0 group-hover:opacity-100 focus:opacity-100">remove</button>}
           </div>
           {editing === l.key && (
@@ -291,6 +311,15 @@ export default function PnlStatementPage() {
         </td>
         {figureCells(l.counted, l.amount, off ? 'text-gray-600' : sec.kind === 'income' ? 'text-emerald-400' : 'text-gray-200', off ? 'line-through' : '')}
       </tr>,
+      l.repaid && !off ? (
+        <tr key={`${l.key}:repaid`} className="border-b border-white/5">
+          <td className="py-1.5 pl-9 pr-2 text-gray-400">
+            Less: reimbursed by tenants{l.repaid.pct < 100 ? ` (${l.repaid.pct}%)` : ''}
+            <button onClick={() => setRepaid(l.key, null)} className="ml-3 text-[11px] text-gray-500 hover:text-red-400">remove</button>
+          </td>
+          {figureCells(Object.fromEntries(Object.entries(l.repaid.months).map(([k, v]) => [k, -v])), -l.repaid.amount, 'text-emerald-400')}
+        </tr>
+      ) : null,
       hasCharges && open[l.key] ? (
         <tr key={`${l.key}:charges`}>
           <td colSpan={span} className="pb-2 pl-9 pr-2">
@@ -345,7 +374,7 @@ export default function PnlStatementPage() {
 
   const sectionRows = (sec: PnlSectionView) => {
     if (!s || !sec.lines.length) return null;
-    const note = sec.key === 'REIMBURSEMENTS' && !sec.included ? (s.picks.reimbursements === 'offset' ? ' — taken off the utilities' : ' — left out') : !sec.included ? ' — left out' : '';
+    const note = sec.key === 'REIMBURSEMENTS' && !sec.included ? (repaidLines.length ? ' — not counted: the utilities below show what tenants reimburse' : s.picks.reimbursements === 'offset' ? ' — taken off the utilities' : ' — left out') : !sec.included ? ' — left out' : '';
     return [
       <tr key={`${sec.key}:head`}><td colSpan={span} className="pt-4 pb-1 pl-2 text-xs uppercase tracking-wide text-gray-500">{sec.label}{note}</td></tr>,
       ...sec.lines.flatMap(l => lineRow(sec, l)),
@@ -385,7 +414,7 @@ export default function PnlStatementPage() {
   );
   const countable = s ? s.sections.filter(x => COUNTABLE.includes(x.key) && x.lines.some(l => l.countedBy !== 'added' && l.countedBy !== 'adjust')) : [];
   const anyChoice = s && (s.picks.off.length > 0 || Object.values(s.picks.charges).some(c => c.length) || s.picks.noFees || s.picks.taxLate || s.picks.reimbursements !== 'income' || s.picks.debtService || s.picks.capital
-    || Object.keys(s.picks.count).length > 0 || Object.keys(s.picks.set).length > 0 || s.picks.spread || s.picks.adjust.vacancyPct || s.picks.adjust.managementPct || s.picks.adjust.reservesPerUnit);
+    || Object.keys(s.picks.count).length > 0 || Object.keys(s.picks.set).length > 0 || s.picks.spread || Object.values(s.picks.adjust).some(v => v != null) || Object.keys(s.picks.repaid).length > 0);
 
   return (
     <div className="p-4 sm:p-6 max-w-[1400px]">
@@ -447,14 +476,40 @@ export default function PnlStatementPage() {
             {/* What it counts */}
             <div className="card p-4 grid gap-3 text-sm content-start">
               <div>
-                <p className="text-xs text-gray-500 mb-1">Utilities your tenants pay back{sectionTotal('REIMBURSEMENTS') ? ` · ${fmtMoney(sectionTotal('REIMBURSEMENTS'))}` : ''}</p>
-                {!s.sections.some(x => x.key === 'REIMBURSEMENTS' && x.lines.length) && <p className="text-xs text-gray-600 mb-1">None in these months — tenants here don’t pay utilities back.</p>}
-                <div className="flex flex-wrap rounded-lg overflow-hidden border border-white/10 text-xs w-fit">
+                <p className="text-gray-200">Utilities your tenants reimburse</p>
+                {utilities.length > 0 && (
+                  <>
+                    <p className="text-xs text-gray-500 mb-2">Mark the ones they pay you back for. Each stays on the statement at its full cost with “Less: reimbursed by tenants” under it, so it doesn’t lower your profit.</p>
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      {utilities.map(l => {
+                        const on = !!s.picks.repaid[l.key];
+                        return (
+                          <button key={l.key} onClick={() => setRepaid(l.key, on ? null : 100)} aria-pressed={on}
+                            className={`px-2.5 py-1.5 rounded-lg border ${on ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : 'text-gray-400 hover:text-gray-200 border-white/10'}`}>{on ? '✓ ' : ''}{utilityName(l)}</button>
+                        );
+                      })}
+                    </div>
+                    {repaidLines.length > 0 && (
+                      <div className="grid gap-1.5 mt-2 text-xs">
+                        {repaidLines.map(l => (
+                          <label key={l.key} className="flex flex-wrap items-center gap-2"><span className="text-gray-300 w-40">{utilityName(l)}</span>
+                            <NumberPick value={l.repaid!.pct} suffix="% reimbursed" placeholder="100" onSave={v => setRepaid(l.key, v)} /><span className="text-gray-500 tabular-nums">{fmtMoney(l.repaid!.amount)} of {fmtMoney(l.amount)}</span></label>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+                <p className="text-xs text-gray-500 mt-3 mb-1">
+                  {repaidLines.length > 0
+                    ? recordedBack ? `Sollux has ${fmtMoney(recordedBack)} from tenants for utilities on record in these months. It isn’t counted as well, so nothing counts twice.` : 'Sollux has no money from tenants for utilities on record in these months, so this is your own figure; a lender may ask for proof.'
+                    : recordedBack ? `On record from tenants in these months: ${fmtMoney(recordedBack)}` : 'Nothing on record from tenants for utilities in these months.'}
+                </p>
+                {!repaidLines.length && (recordedBack || billedBack.length > 0 || s.picks.reimbursements !== 'income') && <div className="flex flex-wrap rounded-lg overflow-hidden border border-white/10 text-xs w-fit">
                   {([['income', 'Count as income'], ['offset', 'Take off the utilities'], ['exclude', 'Leave out'], ['neither', 'Leave out with their bills']] as const).map(([v, label]) => (
                     <button key={v} onClick={() => void pick({ ...s.picks, reimbursements: v })} className={seg(s.picks.reimbursements === v)}>{label}</button>
                   ))}
-                </div>
-                {s.picks.reimbursements === 'neither' && (
+                </div>}
+                {s.picks.reimbursements === 'neither' && !repaidLines.length && (
                   <p className="text-xs text-gray-500 mt-1">{billedBack.length ? `Leaves out the money tenants pay back and the bills it pays: ${billedBack.join(', ')}.` : 'No bill here is set up as one tenants pay back, so only the money is left out.'}</p>
                 )}
               </div>
@@ -495,11 +550,18 @@ export default function PnlStatementPage() {
               </label>
               <div className="border-t border-white/5 pt-3">
                 <p className="text-gray-200">A lender’s adjustments</p>
-                <p className="text-xs text-gray-500 mb-2">What lenders and buyers put on a statement they underwrite; leave blank for none.</p>
+                <p className="text-xs text-gray-500 mb-2">What lenders and buyers look for. Leave one blank to keep it off the statement; enter 0 to show it at $0.</p>
                 <div className="grid gap-2 text-xs">
-                  <label className="flex flex-wrap items-center gap-2"><span className="text-gray-300 w-40">Vacancy and credit loss</span><NumberPick value={s.picks.adjust.vacancyPct} suffix="% of rent" placeholder="e.g. 5" onSave={v => void pick({ ...s.picks, adjust: { ...s.picks.adjust, vacancyPct: v } })} /></label>
-                  <label className="flex flex-wrap items-center gap-2"><span className="text-gray-300 w-40">Management</span><NumberPick value={s.picks.adjust.managementPct} suffix="% of income" placeholder="e.g. 6" onSave={v => void pick({ ...s.picks, adjust: { ...s.picks.adjust, managementPct: v } })} /><span className="text-gray-600">self-managed: lenders often charge 5–8%</span></label>
-                  <label className="flex flex-wrap items-center gap-2"><span className="text-gray-300 w-40">Replacement reserves</span><NumberPick value={s.picks.adjust.reservesPerUnit} prefix="$" suffix={`a unit a year · ${s.units} unit${s.units === 1 ? '' : 's'}`} placeholder="e.g. 250" onSave={v => void pick({ ...s.picks, adjust: { ...s.picks.adjust, reservesPerUnit: v } })} /></label>
+                  <label className="flex flex-wrap items-center gap-2"><span className="text-gray-300 w-40">Vacancy and credit loss</span><NumberPick value={s.picks.adjust.vacancyPct} suffix="% of rent" placeholder="e.g. 5" onSave={v => setAdjust({ vacancyPct: v })} /></label>
+                  <label className="flex flex-wrap items-center gap-2"><span className="text-gray-300 w-40">Property management</span><NumberPick value={s.picks.adjust.managementPct} suffix="% of income" placeholder="e.g. 6" onSave={v => setAdjust({ managementPct: v })} /></label>
+                  <div className="flex flex-wrap items-center gap-2 sm:pl-[168px] -mt-1">
+                    <button onClick={() => setAdjust({ managementPct: s.picks.adjust.managementPct === 0 ? null : 0 })} aria-pressed={s.picks.adjust.managementPct === 0}
+                      className={`px-2.5 py-1.5 rounded-lg border ${s.picks.adjust.managementPct === 0 ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : 'text-gray-400 hover:text-gray-200 border-white/10'}`}>{s.picks.adjust.managementPct === 0 ? '✓ ' : ''}Self-managed ($0)</button>
+                    <span className="text-gray-500">{s.picks.adjust.managementPct === 0
+                      ? managementOnRecord ? 'Management costs are on record in these months, so they are shown instead.' : 'On the statement as “Property management (self-managed)”.'
+                      : 'Lenders often count 5–8% even when you manage it yourself.'}</span>
+                  </div>
+                  <label className="flex flex-wrap items-center gap-2"><span className="text-gray-300 w-40">Replacement reserves</span><NumberPick value={s.picks.adjust.reservesPerUnit} prefix="$" suffix={`a unit a year · ${s.units} unit${s.units === 1 ? '' : 's'}`} placeholder="e.g. 250" onSave={v => setAdjust({ reservesPerUnit: v })} /></label>
                 </div>
               </div>
             </div>
@@ -549,7 +611,7 @@ export default function PnlStatementPage() {
                 {s.picks.style === 'summary' && <p className="text-xs text-gray-500 mt-2">The owner summary is one page of totals with each month’s net operating income; for a column per month, use the letterhead.</p>}
               </div>
               {anyChoice && (
-                <button onClick={() => void pick({ ...s.picks, off: [], charges: {}, reimbursements: 'income', noFees: false, taxLate: false, debtService: false, capital: false, count: {}, set: {}, spread: false, adjust: { vacancyPct: null, managementPct: null, reservesPerUnit: null } })}
+                <button onClick={() => void pick({ ...s.picks, off: [], charges: {}, reimbursements: 'income', noFees: false, taxLate: false, debtService: false, capital: false, count: {}, set: {}, spread: false, adjust: { vacancyPct: null, managementPct: null, reservesPerUnit: null }, repaid: {} })}
                   className="text-xs text-gray-500 hover:text-amber-400 text-left">Count everything from the records again (keeps your own lines and the file’s look)</button>
               )}
             </div>

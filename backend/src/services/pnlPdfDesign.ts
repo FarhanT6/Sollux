@@ -513,7 +513,9 @@ function byMonth(sh: Sheet, d: DesignInput) {
   const labelW = sh.width - colW * (n + 1);
   const size = portrait ? 10.5 : 7.5, pad = portrait ? 6.75 : 4.5;
   const cents = portrait;
-  const values = (r: DesignRow) => [...d.months.map(m => (r.months ? (Math.abs(r.months[m] ?? 0) > 0.004 ? money(r.months[m], cents) : '—') : '')), r.amount != null ? money(r.amount, cents) : ''];
+  // A month with nothing is a dash; a row that is $0 throughout ("self-managed") says so.
+  const nil = (r: DesignRow) => (Math.abs(r.amount ?? 0) < 0.005 && d.months.every(m => Math.abs(r.months?.[m] ?? 0) < 0.005) ? money(0, cents) : '—');
+  const values = (r: DesignRow) => [...d.months.map(m => (r.months ? (Math.abs(r.months[m] ?? 0) > 0.004 ? money(r.months[m], cents) : nil(r)) : '')), r.amount != null ? money(r.amount, cents) : ''];
 
   const fontOf = (r: DesignRow) => (r.kind === 'line' ? sh.reg : sh.bold);
   const indentOf = (r: DesignRow) => (r.kind === 'line' ? (portrait ? 7.5 : 6) : 0);
