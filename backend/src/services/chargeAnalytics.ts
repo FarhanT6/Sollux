@@ -1,5 +1,6 @@
 import { db } from '../config/db';
 import { chargeName, groupCharges } from '../lib/chargeNames';
+import { ownCharges } from '../lib/ownCharges';
 
 /**
  * What the money actually went on, line by line, over time.
@@ -168,7 +169,9 @@ export async function getChargeAnalytics(
     const raw = s.rawDataJson as Record<string, unknown> | null;
     const breakdown = (raw?.chargeBreakdown ?? null) as Record<string, number> | null;
     let itemised = 0;
-    for (const [label, value] of Object.entries(breakdown ? billCharges(account.providerName, breakdown) : {})) {
+    // Not the balance it carried in or the payments it received, printed beside them (lib/ownCharges.ts).
+    const own = Object.fromEntries(ownCharges(Object.entries(breakdown ?? {}).map(([l, v]) => [l, num(v)] as const), num(s.amountDue)));
+    for (const [label, value] of Object.entries(billCharges(account.providerName, own))) {
       const amount = num(value);
       itemised += amount;
       printed.push({ label, amount, bill: s.id, month });

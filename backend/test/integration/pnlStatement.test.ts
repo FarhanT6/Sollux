@@ -107,6 +107,30 @@ test('a contamination charge in the bill’s penalties and fees is counted once,
   assert.equal(line(await get2({ noFees: true }), `account:${acct.id}`).amount, 200);
 });
 
+test('a balance carried in, printed beside the charges, is not a charge: leaving it out never takes it off the bill', { skip }, async () => {
+  const { db } = api;
+  const park = await db.property.create({ data: { userId: ids.user, nickname: 'Ocotillo Park', address: '1400 Elm Grove Ln', city: 'Brawley', state: 'CA', zip: '92227', type: 'RESIDENTIAL_MULTI' } as any });
+  const acct = await db.utilityAccount.create({ data: { propertyId: park.id, providerName: 'Desert Electric', providerSlug: 'gmail-fallback', category: 'ELECTRIC' } as any });
+  const own = { 'Customer Charge': 10, 'Usage (6,000 kWh @ $0.20/kWh)': 1200, 'Energy Cost Adjustment': -340, 'Public Benefits Charge': 28, 'Energy Surcharge': 2 };
+  const add = (day: string, amountDue: number, chargeBreakdown: object, penaltiesFees: number | null = null) => db.statement.create({ data: { utilityAccountId: acct.id, statementDate: at(day), dueDate: at(day), amountDue, penaltiesFees, rawDataJson: { chargeBreakdown } } as any });
+  await add(`${M1}-28`, 1400, { 'Customer Charge': 10, Usage: 1390 });
+  await add(`${M2}-28`, 900, { 'Previous Balance': 2600, 'Payments Received': -1200, 'Past Balance Due': 1400, ...own });
+  const picks = (p: object) => fetch(`${api.url}/api/pnl/statement/${park.id}/picks`, { method: 'PUT', headers: json, body: JSON.stringify(p) });
+  const elec = async () => line(await get(`/pnl/statement/${park.id}?${q}&basis=billed`), `account:${acct.id}`);
+  const l = await elec();
+  assert.deepEqual(l.charges.map((c: any) => c.label).filter((x: string) => /balance|payment/i.test(x)), []);
+  // Left out while it was still listed as a charge: the bill is whole again.
+  await picks({ charges: { [`account:${acct.id}`]: ['past balance due', 'kind:past balance due', 'kind:past balance'] } });
+  assert.deepEqual([(await elec()).counted[M1], (await elec()).counted[M2]], [1400, 900]);
+  // The account page's charge history has the charges alone.
+  const history = await get(`/analytics/charges/${acct.id}`);
+  assert.deepEqual(history.lines.map((x: any) => x.label).filter((x: string) => /balance|payment/i.test(x)), []);
+  // A "late" figure larger than all the bill charged is not in it either.
+  await db.statement.updateMany({ where: { utilityAccountId: acct.id, statementDate: at(`${M2}-28`) }, data: { penaltiesFees: 1400 } });
+  await picks({ noFees: true });
+  assert.equal((await elec()).counted[M2], 900);
+});
+
 test('the PDF and the CSV are the same statement', { skip }, async () => {
   const pdf = await fetch(`${api.url}/api/pnl/statement/${ids.p}.pdf?${q}&basis=paid`);
   assert.equal(pdf.status, 200);
