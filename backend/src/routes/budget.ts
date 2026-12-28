@@ -5,6 +5,7 @@ import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
 import { Decimal } from '@prisma/client/runtime/library';
 import { isEvictionType } from '../lib/eviction';
+import { rentReceived, sumReceived } from '../lib/rentReceived';
 
 const router = Router();
 router.use(attachDbUser);
@@ -35,11 +36,25 @@ router.get('/monthly', async (req, res, next) => {
       include: {
         leaseTenants: { include: { tenant: true }, where: { isPrimary: true } },
         unit: { include: { property: { select: { id: true, nickname: true, address: true } } } },
-        rentPayments: {
-          where: { periodDate: { gte: monthStart, lte: monthEnd } },
-        },
       },
     });
+    // The month's rent money, on any lease: logged for the month, or come in during it (for an earlier or later one).
+    const key = `${year}-${String(month).padStart(2, '0')}`;
+    const inMonth = { gte: new Date(Date.UTC(year, month - 1, 1)), lt: new Date(Date.UTC(year, month, 1)) };
+    const mine = { lease: { unit: { property: { userId } } } };
+    const [payments, charges] = await Promise.all([
+      db.rentPayment.findMany({
+        where: { ...mine, OR: [{ periodDate: inMonth }, { paidDate: inMonth }] },
+        select: { id: true, leaseId: true, amount: true, appliedToArrears: true, periodDate: true, paidDate: true, status: true, method: true, applyTo: true },
+      }),
+      db.rentCharge.groupBy({ by: ['leaseId', 'kind'], where: { ...mine, periodDate: inMonth }, _sum: { amount: true } }),
+    ]);
+    const paymentsOf = (leaseId: string) => payments.filter(p => p.leaseId === leaseId);
+    const chargesOf = (leaseId: string) => {
+      const xs = charges.filter(c => c.leaseId === leaseId);
+      const sum = (late: boolean) => xs.filter(c => (c.kind === 'LATE_FEE') === late).reduce((s, c) => s + toNum(c._sum.amount), 0);
+      return { lateFee: sum(true), other: sum(false) };
+    };
 
     // An eviction under way on a lease (services/evictions.ts): its status shows on the rent row.
     const evicting = new Map<string, string>();
@@ -49,9 +64,8 @@ router.get('/monthly', async (req, res, next) => {
     const today = homeToday();
     const rentRows = activeLeases.map(lease => {
       const expected  = monthRentDue(lease, new Date(Date.UTC(year, month - 1, 1)));
-      const collected = lease.rentPayments.reduce((s, p) => s + toNum(p.amount), 0);
-      // Money sent to the balance from earlier months did not pay this month.
-      const loggedToward = lease.rentPayments.reduce((s, p) => s + toNum(p.amount) - toNum(p.appliedToArrears), 0);
+      // What went toward this month's rent, its fees, and what was past due from before (lib/rentReceived.ts).
+      const received = rentReceived({ month: key, expected, ...chargesOf(lease.id), payments: paymentsOf(lease.id) });
       // A month already rolled into the back-rent balance owes what that
       // balance leaves on it, oldest months paid first (lib/rentDue.ts
       // backRentByMonth): $10,000 owed at $3,000 a month shows the last
@@ -60,11 +74,10 @@ router.get('/monthly', async (req, res, next) => {
       // Every tenant, back rent or none: a month that has ended owes only what the
       // balance leaves on it, so a tenant with no back rent reads paid for every
       // month back to move-in. A lease not yet rolled at all counts through last month.
-      const key = `${year}-${String(month).padStart(2, '0')}`;
       const lastEnded = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() - 1, 1));
       const fromBalance = backRentByMonth({ ...lease, arrearsCaughtUpThrough: lease.arrearsCaughtUpThrough ?? lastEnded }).get(key);
-      const remaining = fromBalance != null ? Math.min(expected, fromBalance) : Math.max(0, expected - loggedToward);
-      const towardMonth = fromBalance != null ? Math.max(0, expected - remaining) : loggedToward;
+      const remaining = fromBalance != null ? Math.min(expected, fromBalance) : Math.max(0, expected - received.rent);
+      const towardMonth = fromBalance != null ? Math.max(0, expected - remaining) : received.rent;
       const tenant    = lease.leaseTenants[0]?.tenant.fullName ?? 'Unknown';
       const tenantId  = lease.leaseTenants[0]?.tenant.id ?? null;
       return {
@@ -76,14 +89,16 @@ router.get('/monthly', async (req, res, next) => {
         property: lease.unit.property.nickname || lease.unit.property.address,
         propertyId: lease.unit.property.id,
         expected,
-        collected,
+        // Everything collected, and what of it was for what.
+        collected: received.total,
+        received,
         remaining,
         arrearsBalance: toNum(lease.arrearsBalance),
         status: towardMonth <= 0.005 ? 'unpaid' : towardMonth >= expected - 0.005 ? 'paid' : 'partial',
         // Not due before its due day, due through the grace days, late after them, back rent once the
         // month has ended (lib/rentDueState.ts).
         ...rentDueState({ month: key, dueDay: lease.rentDueDay, graceDays: lease.lateFeeGraceDays, today, owed: remaining }),
-        payments: lease.rentPayments.map(p => ({
+        payments: paymentsOf(lease.id).filter(p => p.periodDate.toISOString().slice(0, 7) === key).map(p => ({
           id: p.id,
           amount: toNum(p.amount),
           paidDate: p.paidDate,
@@ -93,7 +108,23 @@ router.get('/monthly', async (req, res, next) => {
     });
 
     const rentExpected  = rentRows.reduce((s, r) => s + r.expected,  0);
-    const rentCollected = rentRows.reduce((s, r) => s + r.collected, 0);
+    // Tenants not on the month's rent roll who paid something in it: one who left paying off what they owed.
+    const onRoll = new Set(activeLeases.map(l => l.id));
+    const offIds = [...new Set(payments.filter(p => !onRoll.has(p.leaseId)).map(p => p.leaseId))];
+    const offLeases = offIds.length ? await db.lease.findMany({
+      where: { id: { in: offIds } },
+      select: { id: true, status: true, arrearsBalance: true, leaseTenants: { where: { isPrimary: true }, select: { tenant: { select: { fullName: true } } } }, unit: { select: { unitLabel: true, property: { select: { id: true, nickname: true, address: true } } } } },
+    }) : [];
+    const offRoll = offLeases.map(l => {
+      const received = rentReceived({ month: key, expected: Infinity, ...chargesOf(l.id), payments: paymentsOf(l.id) });
+      return {
+        leaseId: l.id, tenant: l.leaseTenants[0]?.tenant.fullName ?? 'Unknown', unit: l.unit.unitLabel, property: l.unit.property.nickname || l.unit.property.address, propertyId: l.unit.property.id,
+        left: l.status !== 'PENDING', arrearsBalance: toNum(l.arrearsBalance), received,
+      };
+    }).filter(l => l.received.total > 0.005 || l.received.ahead > 0.005 || l.received.pending > 0.005);
+    const received = sumReceived([...rentRows, ...offRoll].map(r => r.received));
+    const rentCollected = received.total;
+    const rentOutstanding = Math.round(rentRows.reduce((s, r) => s + r.remaining, 0) * 100) / 100;
 
     // ── Mortgages ────────────────────────────────────────
     const loans = await db.loan.findMany({
@@ -217,7 +248,7 @@ router.get('/monthly', async (req, res, next) => {
     res.json({
       year,
       month,
-      rent: { rows: rentRows, expected: rentExpected, collected: rentCollected, outstanding: rentExpected - rentCollected },
+      rent: { rows: rentRows, expected: rentExpected, collected: rentCollected, outstanding: rentOutstanding, received, offRoll },
       mortgages: { rows: mortgageRows, total: mortgageTotal, paid: mortgagePaid, unpaid: mortgageTotal - mortgagePaid },
       utilities: { rows: utilityRows, total: utilitiesTotal, paid: utilitiesPaid, unpaid: utilitiesTotal - utilitiesPaid },
       otherIncome: { rows: otherIncomeRows, total: otherIncomeTotal },

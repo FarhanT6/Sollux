@@ -90,7 +90,7 @@ import type {
   Unit, Tenant, LeaseTenant, Lease, LeaseDeposit, RentPayment, RentNotice, RentChange, ScheduledRentIncrease, LeaseUtilityCharge, Expense, Loan, LoanComponent, LoanPayment,
   InsurancePolicy, TaxAssessment, TaxDefault, TaxCalendarInfo, TaxTimeline, Improvement, LegalMatter, PropertyPnL, MonthlyPnL,
   ComplianceItem, DevelopmentProject, ProjectTransfer,
-  BankAccount, PendingOutflow, PendingOutflowKind, PayPlan, OtherIncome, BudgetSummary, DelinquencyTenant, BudgetForecast, IndexRate,
+  BankAccount, PendingOutflow, PendingOutflowKind, PayPlan, OtherIncome, BudgetSummary, RentReceived, DelinquencyTenant, BudgetForecast, IndexRate,
   ReconciliationProfile, ReconciliationStatement, ReconciliationLineItem,
   Document, DocumentClassification, DocumentMatch, DocumentCategory,
   IncomingTransaction, IncomingTransactionStatus, OutgoingTransaction, UtilityCandidate,
@@ -1856,7 +1856,12 @@ export const deleteOtherIncome = (id: string) =>
 
 // Budget
 export const getBudgetMonthly = (year: number, month: number, includePersonal = false) =>
-  api.get<BudgetSummary>('/budget/monthly', { params: { year, month, includePersonal } }).then(r => r.data);
+  api.get<BudgetSummary>('/budget/monthly', { params: { year, month, includePersonal } }).then(r => {
+    // A server not updated yet sends only what was collected in all.
+    const whole = (total: number, expected: number): RentReceived => ({ rent: Math.min(total, expected), fees: 0, over: Math.max(0, total - expected), pastDue: 0, total, ahead: 0, pending: 0, credits: 0, early: 0 });
+    const rent = r.data.rent;
+    return { ...r.data, rent: { ...rent, rows: rent.rows.map(x => ({ ...x, received: x.received ?? whole(x.collected, x.expected) })), received: rent.received ?? whole(rent.collected, rent.expected), offRoll: rent.offRoll ?? [] } };
+  });
 export const getBudgetDelinquency = () =>
   api.get<{ tenants: DelinquencyTenant[]; totalArrears: number; totalExpectedCollection: number }>('/budget/delinquency').then(r => r.data);
 export const getBudgetForecast = (months = 6) =>
