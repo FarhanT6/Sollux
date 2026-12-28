@@ -20,7 +20,7 @@ import {
  * showed "No documents yet". The owner's personal bills kept on a property
  * are not the property's and are left out, as they are from its costs.
  */
-export async function listPropertyFiles(userId: string, propertyId: string): Promise<PropertyFile[]> {
+export async function listPropertyFiles(userId: string, propertyId: string, stored?: Set<string>): Promise<PropertyFile[]> {
   const out: PropertyFile[] = [];
   const money = (v: unknown) => (v == null ? null : `$${Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
   const join = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(' · ') || null;
@@ -56,7 +56,7 @@ export async function listPropertyFiles(userId: string, propertyId: string): Pro
       select: { id: true, title: true, category: true, createdAt: true, pageCount: true, linkedType: true, linkedId: true, notes: true, s3Key: true },
     }),
     db.taxAssessment.findMany({ where: { propertyId, documentS3Key: { not: null } },
-      select: { id: true, taxYear: true, annualTaxAmount: true, installment1Due: true, lookedUpAt: true, sourceNote: true } }),
+      select: { id: true, documentS3Key:true, taxYear: true, annualTaxAmount: true, installment1Due: true, lookedUpAt: true, sourceNote: true } }),
     db.taxDocument.findMany({ where: { userId, propertyId }, select: { id: true, taxYear: true, formType: true, issuerName: true, documents: true, createdAt: true } }),
     accountIds.length ? db.statement.findMany({
       where: { utilityAccountId: { in: accountIds }, pdfS3Key: { not: null } },
@@ -65,7 +65,7 @@ export async function listPropertyFiles(userId: string, propertyId: string): Pro
     }) : [],
     accountIds.length ? db.serviceNotice.findMany({
       where: { userId, utilityAccountId: { in: accountIds }, pdfS3Key: { not: null } },
-      select: { id: true, utilityAccountId: true, kind: true, noticeDate: true, cutoffDate: true, amountDemanded: true },
+      select: { id: true, utilityAccountId: true, pdfS3Key:true, kind: true, noticeDate: true, cutoffDate: true, amountDemanded: true },
     }) : [],
     leaseIds.length ? db.rentNotice.findMany({ where: { leaseId: { in: leaseIds } }, select: { id: true, leaseId: true, noticeDate: true, totalDue: true } }) : [],
     db.expense.findMany({ where: { userId, propertyId, isPersonal: false, documentUrl: { not: null } },
@@ -77,9 +77,21 @@ export async function listPropertyFiles(userId: string, propertyId: string): Pro
       select: { id: true, carrier: true, policyNumber: true, effectiveDate: true, documentUrl: true } }),
     db.complianceItem.findMany({ where: { userId, propertyId }, select: { id: true, title: true, documents: true, issuedDate: true, createdAt: true } }),
     db.reconciliationStatement.findMany({ where: { userId, documentS3Key: { not: null } },
-      select: { id: true, statementDate: true, lineItems: true, profile: { select: { name: true, propertyId: true } } } }),
+      select: { id: true, documentS3Key:true, statementDate: true, lineItems: true, profile: { select: { name: true, propertyId: true } } } }),
   ]);
 
+  if(stored){
+    for(const d of documents)stored.add(d.s3Key);
+    for(const d of [...taxes])if(d.documentS3Key)stored.add(d.documentS3Key);
+    for(const d of [...notices,...statements])if(d.pdfS3Key)stored.add(d.pdfS3Key);
+    for(const d of [...leases,...policies,...expenses,...improvements,...matters])if(d.documentUrl)stored.add(d.documentUrl);
+    for(const items of [...taxDocs.map(t=>t.documents),...compliance.map(t=>t.documents),...requests.map(t=>t.photoKeys)]){
+      if(Array.isArray(items))for(const obj of items){
+        const key=typeof obj==='string'?obj:(obj as {key?:string}|null)?.key;
+        if(key)stored.add(key);
+      }
+    }
+  }
   // One file once: a policy's document uploaded here stands for the policy, and the installments a policy
   // document filed (each carrying its PDF) are that one document.
   const keys = new Set<string>(documents.map(d => d.s3Key));
@@ -198,6 +210,7 @@ export async function listPropertyFiles(userId: string, propertyId: string): Pro
     const ours = s.profile?.propertyId === propertyId || lines.some(l => l.propertyId === propertyId
       || (l.type === 'RENT' && !!l.targetId && leaseIds.includes(l.targetId)) || (l.type === 'LOAN_PAYMENT' && !!l.targetId && loanIds.has(l.targetId)));
     if (!ours) continue;
+    if(s.documentS3Key)stored?.add(s.documentS3Key);
     out.push({
       ref: fileRef('manager-statement', s.id), kind: 'manager-statement', category: 'OTHER', title: `Manager's statement · ${monthName(s.statementDate)}`,
       detail: s.profile?.name ?? null, date: dayOf(s.statementDate), group: s.profile?.name ? `${s.profile.name} statements` : null, tab: null, uploaded: false,

@@ -129,6 +129,14 @@ router.get('/:id/archive-review', async (req, res, next) => {
       id: req.params.id, userId: req.dbUserId!, sourceType: { in: ['ARCHIVE', 'DRIVE_ARCHIVE'] },
     } });
     if (!doc) return res.status(404).json({error:'Archive not found'});
+    const stored=await db.originalTask.findFirst({where:{userId:req.dbUserId!,documentId:doc.id,status:{in:['verified','duplicate']}}});
+    if(stored){
+      try{
+        const report=JSON.parse((await downloadDocument(doc.s3Key+'.review.json')).toString());
+        res.set('Cache-Control','private, no-store');
+        return res.json({...report,id:doc.id,propertyId:doc.propertyId,title:doc.title,category:doc.category,notes:doc.notes});
+      }catch{ /* A PDF may be saved before OCR is available. */ }
+    }
     const bytes = await downloadDocument(doc.s3Key);
     res.set('Cache-Control', 'private, no-store');
     res.json({id:doc.id, propertyId:doc.propertyId, title:doc.title, category:doc.category,
