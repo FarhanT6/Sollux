@@ -11,7 +11,10 @@ export default function OriginalQueue(){
   const [text,setText]=useState('');
   const [note,setNote]=useState('');
   const [busy,setBusy]=useState(false);
-  const load=async()=>setItems((await api.get<Item[]>(base)).data);
+  const load=async()=>{
+    setItems((await api.get<Item[]>(base)).data);
+    setNote(old=>old.startsWith('Refresh failed')||old.startsWith('Queue unavailable')?'':old);
+  };
   useEffect(()=>{
     if(!open)return;
     void getDriveStatus().then(r=>{setAccounts(r.accounts);if(r.accounts.length===1)setToken(r.accounts[0].id)}).catch(()=>setNote('Check Drive connection.'));
@@ -44,7 +47,7 @@ export default function OriginalQueue(){
   return <details className="card p-3 mb-3 text-sm" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary className="cursor-pointer text-amber-400">Background imports · All properties</summary>
     {open&&<div className="mt-3 space-y-3">
-      <p>Copies original PDFs to Sollux, verifies stored bytes and reads scanned pages with local OCR. No paid AI or ledger entries. You can close this page.</p>
+      <p>Copies original PDFs to Sollux, verifies stored bytes and reads scanned pages with local OCR. No paid AI or ledger entries. Stored means the original is ready and queued for text review. You can close this page.</p>
       <p className="font-semibold">{items.length} tracked · {Object.entries(counts).map(([k,v])=>v+' '+k).join(' · ')} · {items.reduce((n,i)=>n+i.ocrPages,0)} OCR pages</p>
       <div className="flex gap-3 flex-wrap">
         {['pause','resume','retry'].map(a=><button key={a} className="btn text-xs" disabled={busy} onClick={()=>void submit(a)}>{a==='pause'?'Pause waiting files':a==='resume'?'Resume paused files':'Retry exceptions'}</button>)}
