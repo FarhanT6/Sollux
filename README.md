@@ -1,65 +1,54 @@
-# Sollux — Codebase
+# Sollux · Property operations and reconciliation
 
-**Property utility intelligence platform.** Connects to utility accounts, scrapes statements, surfaces AI insights, stores documents.
+Two providers billed the same property for trash collection for nearly two years. Each bill looked reasonable on its own. Comparing the services by property helped us recover **nearly $2,000**.
 
-## Stack
-- Frontend: React 18 + TypeScript + Vite + Tailwind CSS
-- Backend: Node.js + Express + TypeScript + Prisma
-- Database: PostgreSQL 15
-- Queue: BullMQ + Redis
-- Scraping: Playwright
-- AI: Anthropic Claude API
-- Storage: AWS S3
-- Auth: Clerk
-- Notifications: Twilio + SendGrid
+I built Sollux to bring utility statements, bank activity and rent balances into one place. The project grew from a family portfolio into paid trials with other property managers.
 
-## Quick Start
+**TypeScript · React · Node.js · PostgreSQL · Prisma · Redis · BullMQ · Playwright**
 
-### Prerequisites
-- Node.js 20+
-- PostgreSQL 15
-- Redis
-- (Optional) Docker for local DB/Redis
+## Two engineering decisions
 
-### 1. Install dependencies
-```bash
-cd frontend && npm install
-cd ../backend && npm install
+**Record the workflow once.** Every utility portal has its own path to a statement. A recorder captures the steps a user takes to find a bill so a background worker can repeat the process.
+
+**Leave ambiguity visible.** A deposit can cover several rent payments. The matcher works in integer cents and checks for a unique combination before assigning payments. If more than one combination fits, a manager reviews the deposit.
+
+For example, a $2,050 deposit could cover $950 plus $1,100. If another tenant owes exactly $2,050, the total alone cannot determine who paid.
+
+## Code tour
+
+| Area | Start here |
+| --- | --- |
+| Data model | [Properties, accounts, statements and rent](backend/prisma/schema.prisma) |
+| Background jobs | [Worker entry point](backend/src/workers/index.ts) |
+| API | [Statement retrieval](backend/src/routes/statements.ts) · [Rent payments](backend/src/routes/rentPayments.ts) · [Reconciliation](backend/src/routes/reconciliation.ts) |
+| Developer commands | [Frontend](frontend/package.json) · [Backend](backend/package.json) |
+
+## Local setup
+
+Use a development database, Redis instance and test accounts. Copy the sample configurations into the corresponding directories on a fresh checkout, then fill in local settings before starting the services.
+
+```sh
+(cd frontend && npm install && cp .env.example .env)
+(cd backend && npm install && cp .env.example .env)
 ```
 
-### 2. Configure environment
-```bash
-# backend
-cp backend/.env.example backend/.env
-# Fill in your keys (see .env.example)
+After configuring the database, run the following from the repository root.
 
-# frontend
-cp frontend/.env.example frontend/.env
+```sh
+(cd backend && npm run prisma:generate && npm run prisma:migrate)
+(cd backend && npm test)
 ```
 
-### 3. Set up database
-```bash
-cd backend
-npx prisma migrate dev --name init
-npx prisma generate
+Start each process in a separate terminal.
+
+```sh
+(cd backend && npm run dev)
+(cd frontend && npm run dev)
+(cd backend && npm run workers)
 ```
 
-### 4. Run development
-```bash
-# Terminal 1 — backend
-cd backend && npm run dev
-
-# Terminal 2 — frontend
-cd frontend && npm run dev
-
-# Terminal 3 — workers (optional, for scraping)
-cd backend && npm run workers
-```
-
-Frontend: http://localhost:5173  
-Backend API: http://localhost:3001
-
-## Architecture Notes for Claude Code
+<details>
+<summary>Integration notes</summary>
 
 ### Credential encryption
 All utility credentials are encrypted with AES-256-GCM before database storage.
@@ -77,3 +66,5 @@ It uses the Claude API to generate natural-language recommendations from scraped
 ### Gmail parsing
 Gmail OAuth flow is in `backend/src/parsers/gmailParser.ts`.
 After connecting, it runs every 6 hours to pull new utility emails and extract statement data.
+
+</details>
