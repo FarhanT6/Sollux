@@ -11,7 +11,7 @@ export async function storedDigest(input:Readable){
   for await(const part of input)hash.update(part);
   return hash.digest('hex');
 }
-export async function stageLarge(input:Readable,expected:number,user:string,property:string){
+export async function stageLarge(input:Readable,expected:number|null,user:string,property:string){
   const folder=await mkdtemp(join(tmpdir(),'sollux-'));
   const clean=()=>rm(folder,{recursive:true,force:true});
   try {
@@ -20,11 +20,11 @@ export async function stageLarge(input:Readable,expected:number,user:string,prop
     let size=0,header=Buffer.alloc(0);
     await pipeline(input,new Transform({transform(chunk:Buffer,_encoding,done){
       size+=chunk.length;
-      if(size>expected)return done(Error('Drive size changed'));
+      if(size>(expected??125*1024*1024))return done(Error('Drive size changed'));
       if(header.length<5)header=Buffer.concat([header,chunk.subarray(0,5-header.length)]);
       hash.update(chunk);scoped.update(chunk);done(null,chunk);
     }}),createWriteStream(path,{flags:'wx',mode:0o600}));
-    if(size!==expected||header.toString()!=='%PDF-')throw Error('Invalid original');
-    return {size,fingerprint:hash.digest('hex'),id:'arc'+scoped.digest('hex'),open:()=>createReadStream(path),clean};
+    if((expected!==null&&size!==expected)||header.toString()!=='%PDF-')throw Error('Invalid original');
+    return {path,size,fingerprint:hash.digest('hex'),id:'arc'+scoped.digest('hex'),open:()=>createReadStream(path),clean};
   }catch(e){await clean();throw e}
 }

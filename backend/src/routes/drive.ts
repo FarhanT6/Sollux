@@ -521,14 +521,8 @@ router.use('/originals',originalQueue(async(tokenId,userId,fileId)=>{
   }
   const max=125*1024*1024;
   if(!data.size||Number(data.size)>max||data.trashed||data.mimeType!=='application/pdf')throw Error('Unsupported Drive file');
-  if(Number(data.size)>24*1024*1024){
-    const result=await drive.files.get({fileId,alt:'media',supportsAllDrives:true},{responseType:'stream',timeout:150000});
-    return {name:data.name||'Original.pdf',stream:result.data as import('node:stream').Readable,size:Number(data.size)};
-  }
-  const result=await drive.files.get({fileId,alt:'media',supportsAllDrives:true},{responseType:'arraybuffer',timeout:100000});
-  const bytes=Buffer.from(result.data as ArrayBuffer);
-  if(bytes.length!==Number(data.size))throw Error('Drive size changed');
-  return {name:data.name||'Original.pdf',bytes};
+  const result=await drive.files.get({fileId,alt:'media',supportsAllDrives:true},{responseType:'stream',timeout:150000});
+  return {name:data.name||'Original.pdf',stream:result.data as import('node:stream').Readable,size:Number(data.size)};
 }));
 
 export default router;
