@@ -113,7 +113,7 @@ export function downloadDriveFiles(docs: { id: string; name: string; mimeType: s
     if (!r.ok) throw new Error(`Could not download "${d.name}" from Drive (${r.status}).`);
     const blob = await r.blob();
     const name = as && !new RegExp(`\\.${as.ext}$`, 'i').test(d.name) ? `${d.name}.${as.ext}` : d.name;
-    return new File([blob], name, { type: as ? as.mime : (blob.type || d.mimeType) });
+    return Object.assign(new File([blob], name, { type: as ? as.mime : (blob.type || d.mimeType) }), { driveSourceId: d.id });
   }));
 }
 
