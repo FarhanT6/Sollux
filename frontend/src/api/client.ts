@@ -825,6 +825,7 @@ export const analyzeScannedDocument = (fileData: string) =>
     properties: { id: string; address: string; nickname?: string }[];
   }>('/scanned-documents/analyze', { fileData }).then(r => r.data);
 export const confirmScannedDocument = (data: {
+  archiveOnly?: boolean;
   fileData: string; filename?: string; propertyId?: string | null;
   category: DocumentCategory; title: string; pageCount: number; notes?: string;
 }) => api.post<Document>('/scanned-documents', data).then(r => r.data);
