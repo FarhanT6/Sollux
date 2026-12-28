@@ -90,7 +90,7 @@ export function fileRef(kind: FileKind, id: string, n?: number): string {
 
 /** A ref back into its kind, id and page; null for anything else. */
 export function parseRef(ref: string): { kind: FileKind; id: string; n: number | null } | null {
-  const m = /^([a-z-]+):([A-Za-z0-9_-]{1,64})(?::(\d{1,3}))?$/.exec(ref ?? '');
+  const m = /^([a-z-]+):(arc[a-f0-9]{64}|[A-Za-z0-9_-]{1,64})(?::(\d{1,3}))?$/.exec(ref ?? '');
   if (!m || !KINDS.includes(m[1] as FileKind)) return null;
   return { kind: m[1] as FileKind, id: m[2], n: m[3] != null ? Number(m[3]) : null };
 }
