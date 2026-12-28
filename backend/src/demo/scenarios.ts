@@ -1461,6 +1461,24 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'Money → Taxes');
   }
 
+  // ── A month's rent money, told apart: the month's rent, past due paid with it, a tenant who left still paying ──
+  {
+    const { recordRentPayment } = await import('../services/rentPaymentService');
+    const paidOn = addDays(TODAY, -Math.min(2, TODAY.getUTCDate() - 1));
+    const here = leaseAt(P.elcentro, 'Unit 3');
+    await db.lease.update({ where: { id: here.id }, data: { arrearsBalance: { increment: 640 } } });
+    await recordRentPayment({ leaseId: here.id, periodDate: firstOf(TODAY), amount: 240, paidDate: paidOn, method: 'CHECK', applyTo: 'ARREARS', notes: 'Toward what was owed from the fall' });
+    const gone = c.leases.find(x => x.spec.p.id === P.brawley.id && x.spec.status === 'ENDED');
+    if (gone) {
+      await db.lease.update({ where: { id: gone.id }, data: { arrearsBalance: { increment: 575 } } });
+      await recordRentPayment({ leaseId: gone.id, periodDate: addMonths(firstOf(TODAY), -3), amount: 175, paidDate: paidOn, method: 'ZELLE', applyTo: 'ARREARS', notes: 'Paying off the last month after moving out' });
+    }
+    c.bump('rentPayments', 2);
+    scn('rent-breakdown', 'Rent paid for the month, and what was paid toward past due',
+      'Tenants & rent shows the month’s rent paid, what was paid toward past due from earlier months, and the two together; then what is still owed for the month, the arrears and both. El Centro’s Unit 3 paid $240 toward what they owed from before: it is not in the month’s rent, and what is still owed for the month does not go down by it. The tenant who left the Brawley house is still paying off the last month: listed at the end of the table as moved out. Pending money and rent paid ahead are named, not counted. Paid past due filters to who paid it.',
+      'Rent & tenants → Tenants & rent → This month');
+  }
+
   scn('everyday', 'Everyday situations across the portfolio',
     'Net-metering true-up (home SDG&E), escrowed home insurance and Seaview property tax, a premium-financed policy, a payment arrangement, a tenant falling behind with a 3-day notice and an eviction case, Section 8, a commercial NNN tenant, a pending lease, a vacant house in turnover, a property-tax default, insurance claims, code citations, repairs with messages, a project abroad, tax forms.',
     'Throughout');

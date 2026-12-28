@@ -10,7 +10,7 @@ import { thisMonthISO } from '../lib/date';
 import RentPaymentTable from '../components/tenant/RentPaymentTable';
 import type { RentPayment } from '../types';
 import type {
-  BudgetSummary, DelinquencyTenant,
+  BudgetSummary, DelinquencyTenant, RentReceived,
 } from '../types';
 import { fmtDate } from '../lib/date';
 import RentRemindersPanel from '../components/tenant/RentRemindersPanel';
@@ -23,6 +23,8 @@ import { LEGAL_STATUS_LABELS } from '../types';
 import { useDataRefresh } from '../lib/dataChanged';
 
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const MONTHS_LONG = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const monthOf = (period: string) => Number(period.slice(5, 7)) - 1;
 
 function fmt(n: number, opts?: { sign?: boolean }) {
   const s = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(Math.abs(n));
@@ -98,16 +100,7 @@ export default function RentPage({ embedded }: { embedded?: boolean } = {}) {
         </select>
       </div>
       {/* KPI row */}
-      <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mb-6">
-        <KpiCard label="Rent Collected" value={fmt(budget?.rent.collected ?? 0)} sub={`of ${fmt(budget?.rent.expected ?? 0)} expected`} color="green" />
-        <KpiCard label="Outstanding" value={fmt(budget?.rent.outstanding ?? 0)} sub="this month" color="amber" />
-        <KpiCard
-          label="Total Arrears"
-          value={fmt(delinquency?.totalArrears ?? 0)}
-          sub={`expect ${fmt(delinquency?.totalExpectedCollection ?? 0)} back`}
-          color="amber"
-        />
-      </div>
+      <RentFigures budget={budget} arrears={delinquency?.totalArrears ?? 0} expectBack={delinquency?.totalExpectedCollection ?? 0} />
 
       {/* Tabs */}
       <div className="flex gap-1 mb-5 border-b border-white/10">
@@ -142,18 +135,60 @@ export default function RentPage({ embedded }: { embedded?: boolean } = {}) {
   );
 }
 
+/**
+ * What came in, and what is still owed. The month's rent, what was paid toward past due from earlier months, and the two
+ * together; then what is owed of each. "Rent collected" was one figure with the past due inside it, and "Outstanding"
+ * was the month's rent less that figure — lower than what tenants owed by all they had paid toward past due.
+ */
+function RentFigures({ budget, arrears, expectBack }: { budget: BudgetSummary | null; arrears: number; expectBack: number }) {
+  if (!budget) return <div className="grid grid-cols-3 gap-2 sm:gap-4 mb-6">{[0, 1, 2].map(i => <KpiCard key={i} label=" " value="—" color="" />)}</div>;
+  const { rent } = budget, r = rent.received;
+  const period = `${budget.year}-${String(budget.month).padStart(2, '0')}`;
+  const now = thisMonthISO().slice(0, 7), month = MONTHS_LONG[budget.month - 1];
+  // The month's rent against what the rent roll asks: money for the month from a tenant no longer on it is told apart.
+  const paid = rent.rows.reduce((s, x) => s + x.received.rent, 0);
+  const others = rent.offRoll.reduce((s, x) => s + x.received.total - x.received.pastDue, 0);
+  const fees = rent.rows.reduce((s, x) => s + x.received.fees, 0), over = rent.rows.reduce((s, x) => s + x.received.over, 0);
+  const payers = [...rent.rows, ...rent.offRoll].filter(x => x.received.pastDue > 0.005).length;
+  const owing = rent.rows.filter(x => x.remaining > 0.005);
+  const notDue = owing.filter(x => x.state === 'not-due').reduce((s, x) => s + x.remaining, 0);
+  const some = (n: number, words: string) => (n > 0.5 ? words : null);
+  const tenants = (n: number) => `${n} tenant${n === 1 ? '' : 's'}`;
+  return (
+    <div className="grid grid-cols-3 gap-2 sm:gap-4 mb-6">
+      <KpiCard label={`${month} rent paid`} value={fmt(paid)} color="green"
+        sub={[`of ${fmt(rent.expected)} expected · ${pct(paid, rent.expected)}%`, some(r.early, `${fmt(r.early)} of it came in before ${MONTHS[budget.month - 1]} 1`)]} />
+      <KpiCard label="Past due paid" value={fmt(r.pastDue)} color="sky"
+        sub={[payers ? `for earlier months, from ${tenants(payers)}` : 'nothing paid toward earlier months']} />
+      <KpiCard label="Total collected" value={fmt(r.total)} color="white"
+        sub={[
+          [`${fmt(paid)} rent`, `${fmt(r.pastDue)} past due`, some(fees, `${fmt(fees)} fees`), some(over, `${fmt(over)} over the rent`), some(others, `${fmt(others)} from tenants not on the rent roll`)].filter(Boolean).join(' + '),
+          some(r.credits, `${fmt(r.credits)} of it credits, not money`),
+          some(r.ahead, `not counted: ${fmt(r.ahead)} paid ahead for later months`),
+          some(r.pending, `not counted: ${fmt(r.pending)} pending`),
+        ]} />
+      <KpiCard label={period > now ? `Due for ${month}` : `Still owed for ${month}`} value={fmt(rent.outstanding)} color="amber"
+        sub={[owing.length ? `from ${tenants(owing.length)}` : 'everyone has paid', period < now ? some(rent.outstanding, 'in the arrears now') : some(notDue, `${fmt(notDue)} of it not due yet`)]} />
+      <KpiCard label={period === now ? 'Total arrears' : 'Total arrears today'} value={fmt(arrears)} color="amber" sub={['from earlier months', `expect ${fmt(expectBack)} back`]} />
+      {/* A month that has ended is in the arrears already; one ahead is not owed yet. */}
+      {period === now && <KpiCard label="Owed in all" value={fmt(rent.outstanding + arrears)} color="white" sub={[`${month} rent + arrears`]} />}
+    </div>
+  );
+}
+
 // ─── Overview Tab ─────────────────────────────────────────
 
 function OverviewTab({ budget, onChanged }: { budget: BudgetSummary; onChanged: () => void }) {
   const { rent } = budget;
+  const paid = rent.rows.reduce((s, x) => s + x.received.rent, 0);
 
   return (
     <div className="space-y-6">
       {/* Rent collection by property */}
-      <Section title="Rent Collection" badge={`${fmt(rent.collected)} / ${fmt(rent.expected)}`}>
-        <ProgressBar value={rent.collected} total={rent.expected} color="emerald" />
+      <Section title="Rent Collection" badge={`${fmt(paid)} of ${fmt(rent.expected)} ${MONTHS_LONG[budget.month - 1]} rent`}>
+        <ProgressBar value={paid} total={rent.expected} color="emerald" />
         <div className="mt-3"><RentRemindersPanel /></div>
-        <RentCollectionTable rows={rent.rows} outstanding={rent.outstanding} expected={rent.expected} collected={rent.collected} onChanged={onChanged} period={`${budget.year}-${String(budget.month).padStart(2, '0')}`} />
+        <RentCollectionTable rows={rent.rows} offRoll={rent.offRoll} onChanged={onChanged} period={`${budget.year}-${String(budget.month).padStart(2, '0')}`} />
       </Section>
 
     </div>
@@ -188,9 +223,9 @@ function RentStateChip({ row }: { row: import('../types').BudgetRentRow }) {
 // property with each property's subtotals, a group folded with a click.
 // The choices are remembered between visits.
 
-type RentView = 'all' | 'owes' | 'late' | 'arrears' | 'paid' | 'partial' | 'unpaid';
+type RentView = 'all' | 'owes' | 'late' | 'arrears' | 'paidback' | 'paid' | 'partial' | 'unpaid';
 const RENT_VIEWS: { key: RentView; label: string }[] = [
-  { key: 'all', label: 'All' }, { key: 'owes', label: 'Owes this month' }, { key: 'late', label: 'Late' }, { key: 'arrears', label: 'Back rent' },
+  { key: 'all', label: 'All' }, { key: 'owes', label: 'Owes this month' }, { key: 'late', label: 'Late' }, { key: 'arrears', label: 'Back rent' }, { key: 'paidback', label: 'Paid past due' },
   { key: 'unpaid', label: 'Unpaid' }, { key: 'partial', label: 'Partial' }, { key: 'paid', label: 'Paid' },
 ];
 type RentSort = 'property' | 'tenant' | 'owed' | 'remaining' | 'arrears';
@@ -202,11 +237,11 @@ const loadPrefs = (): Prefs => {
 };
 const savePrefs = (p: Prefs) => { try { localStorage.setItem(PREFS, JSON.stringify(p)); } catch { /* private window */ } };
 
-function RentCollectionTable({ rows, outstanding, expected, collected, onChanged, period }: {
+function RentCollectionTable({ rows, offRoll, onChanged, period }: {
   /** The month the table is showing, YYYY-MM — what a logged payment applies to by default. */
   period: string;
   rows: import('../types').BudgetRentRow[];
-  outstanding: number; expected: number; collected: number;
+  offRoll: import('../types').OffRollRent[];
   onChanged: () => void;
 }) {
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
@@ -249,8 +284,9 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
   const owed = (r: typeof rows[number]) => r.remaining + r.arrearsBalance;
   const matchesView = (r: typeof rows[number], v: RentView) =>
     v === 'all' ? true : v === 'owes' ? r.remaining > 0.005 : v === 'late' ? r.remaining > 0.005 && (r.state === 'late' || r.state === 'back-rent')
-    : v === 'arrears' ? r.arrearsBalance > 0.005 : r.status === v;
-  const counts = useMemo(() => Object.fromEntries(RENT_VIEWS.map(v => [v.key, rows.filter(r => matchesView(r, v.key)).length])) as Record<RentView, number>, [rows]);
+    : v === 'arrears' ? r.arrearsBalance > 0.005 : v === 'paidback' ? r.received.pastDue > 0.005 : r.status === v;
+  const counts = useMemo(() => Object.fromEntries(RENT_VIEWS.map(v => [v.key, rows.filter(r => matchesView(r, v.key)).length
+    + (v.key === 'paidback' ? offRoll.filter(r => r.received.pastDue > 0.005).length : 0)])) as Record<RentView, number>, [rows, offRoll]);
 
   const sortedRows = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -268,6 +304,13 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
         : cmpProp(a, b) || a.tenant.localeCompare(b.tenant));
   }, [rows, propertyFilter, prefs.view, prefs.sort, q]);
 
+  // Tenants not on the month's rent roll who paid in it: listed at the end, so the table adds up to what was collected.
+  const offShown = useMemo(() => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    return offRoll.filter(r => (prefs.view === 'all' || (prefs.view === 'paidback' && r.received.pastDue > 0.005)) && (propertyFilter === 'all' || r.propertyId === propertyFilter)
+      && words.every(w => `${r.tenant} ${r.unit} ${r.property}`.toLowerCase().includes(w)));
+  }, [offRoll, prefs.view, propertyFilter, q]);
+
   // Grouped by property, in the order the sort puts each property's first row.
   const groups = useMemo(() => {
     if (!prefs.group) return [{ id: '', name: '', rows: sortedRows }];
@@ -280,15 +323,26 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
   }, [sortedRows, prefs.group]);
 
   const filtered = propertyFilter !== 'all' || prefs.view !== 'all' || q.trim() !== '';
-  const sum = (rs: typeof rows, k: 'expected' | 'collected' | 'remaining' | 'arrearsBalance') => rs.reduce((s, r) => s + r[k], 0);
-  const totalExpected  = filtered ? sum(sortedRows, 'expected') : expected;
-  const totalCollected = filtered ? sum(sortedRows, 'collected') : collected;
-  const totalRemaining = filtered ? sum(sortedRows, 'remaining') : outstanding;
-  const totalArrears   = sum(sortedRows, 'arrearsBalance');
+  const sum = (rs: typeof rows, k: 'expected' | 'remaining' | 'arrearsBalance') => rs.reduce((s, r) => s + r[k], 0);
+  const got = (rs: { received: RentReceived }[], k: keyof RentReceived) => rs.reduce((s, r) => s + r.received[k], 0);
+  const paying = [...sortedRows, ...offShown];
+  const mon = MONTHS[monthOf(period)];
   const folded = new Set(prefs.folded);
   const fold = (id: string) => set({ folded: folded.has(id) ? prefs.folded.filter(x => x !== id) : [...prefs.folded, id] });
   const chip = (on: boolean) => `text-xs px-2.5 py-1 rounded-full border ${on ? 'border-amber-500 text-amber-400' : 'border-white/10 text-gray-400 hover:text-gray-200'}`;
 
+  const dash = <span className="text-gray-600">—</span>;
+  /** What was paid for the month, toward past due, and in all. */
+  const paidCells = (r: RentReceived) => {
+    const more = [r.fees > 0.5 ? `${fmt(r.fees)} fees` : null, r.over > 0.5 ? `${fmt(r.over)} over the rent` : null].filter(Boolean).join(', ');
+    return (
+      <>
+        <td className="py-2 text-right text-emerald-500" title={r.early > 0.5 ? `${fmt(r.early)} of it came in before ${mon} 1` : undefined}>{r.rent > 0.005 ? fmt(r.rent) : dash}</td>
+        <td className="py-2 text-right text-sky-400">{r.pastDue > 0.005 ? fmt(r.pastDue) : dash}</td>
+        <td className="py-2 text-right text-white">{r.total > 0.005 ? fmt(r.total) : dash}{more && <span className="block text-[10px] leading-3 text-gray-500">incl. {more}</span>}</td>
+      </>
+    );
+  };
   const rowEl = (row: typeof rows[number]) => (
     <Fragment key={row.leaseId}>
       <tr className="border-b border-white/5 hover:bg-white/2">
@@ -304,7 +358,7 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
         </td>
         <td className="py-2 text-gray-400">{prefs.group ? row.unit : `${row.unit} · ${row.property}`}</td>
         <td className="py-2 text-right text-gray-300">{fmt(row.expected)}</td>
-        <td className="py-2 text-right text-emerald-500">{fmt(row.collected)}</td>
+        {paidCells(row.received)}
         <td className={`py-2 text-right ${row.state === 'not-due' ? 'text-gray-400' : 'text-amber-500'}`} title={row.state === 'not-due' && row.dueOn ? `Due ${fmtDay(row.dueOn)}` : undefined}>{row.remaining > 0 ? fmt(row.remaining) : '—'}</td>
         <td className="py-2 text-right">
           <button onClick={() => setArrearsFor(row)} title="Set or correct back rent"
@@ -312,14 +366,14 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
             {row.arrearsBalance > 0 ? fmt(row.arrearsBalance) : '—'}
           </button>
         </td>
-        <td className="py-2 pl-3"><RentStateChip row={row} /></td>
+        <td className="py-2 pl-3"><RentStateChip row={row} />{row.received.pending > 0.5 && <span className="block text-[10px] text-gray-500 mt-0.5">{fmt(row.received.pending)} pending</span>}</td>
         <td className="py-2 text-right">
-          {row.status !== 'paid' && <button onClick={() => setLogRent(row)} className="text-xs text-amber-400 hover:text-amber-300">Log payment</button>}
+          {row.status !== 'paid' && <button onClick={() => setLogRent(row)} className="text-xs text-amber-400 hover:text-amber-300 whitespace-nowrap pl-2">Log payment</button>}
         </td>
       </tr>
       {openLease === row.leaseId && (
         <tr className="border-b border-white/5">
-          <td colSpan={8} className="py-3 px-3" style={{ background: 'rgba(255,255,255,0.03)' }}>
+          <td colSpan={10} className="py-3 px-3" style={{ background: 'rgba(255,255,255,0.03)' }}>
             <PaymentHistory row={row} payments={history[row.leaseId]} onLog={m => { setLogMonth(m ?? null); setLogRent(row); }} onEviction={() => setEvictionFor(row)}
               onEdited={() => {
                 getRentPayments({ leaseId: row.leaseId }).then(p => setHistory(h => ({ ...h, [row.leaseId]: p }))).catch(() => {});
@@ -354,7 +408,7 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
             {folded.size ? 'Expand all' : 'Collapse all'}
           </button>
         )}
-        <span className="text-xs text-gray-500 ml-auto">{sortedRows.length} of {rows.length} tenants</span>
+        <span className="text-xs text-gray-500 ml-auto">{sortedRows.length} of {rows.length} tenants{offShown.length > 0 ? ` · ${offShown.length} not on the rent roll` : ''}</span>
       </div>
       <div className="flex gap-1 mb-3 flex-wrap">
         {RENT_VIEWS.map(v => (
@@ -369,13 +423,21 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
-            <tr className="text-gray-500 text-xs uppercase tracking-wider border-b border-white/5">
+            <tr className="text-gray-500 text-xs uppercase tracking-wider">
+              <th colSpan={3} />
+              <th colSpan={3} className="font-medium pb-1 pl-3"><span className="block text-center border-b border-white/10 pb-1">Paid</span></th>
+              <th colSpan={2} className="font-medium pb-1 pl-3"><span className="block text-center border-b border-white/10 pb-1">Still owed</span></th>
+              <th colSpan={2} />
+            </tr>
+            <tr className="text-gray-500 text-xs uppercase tracking-wider border-b border-white/5 whitespace-nowrap">
               <th className="text-left pb-2">Tenant</th>
               <th className="text-left pb-2">{prefs.group ? 'Unit' : 'Unit / Property'}</th>
-              <th className="text-right pb-2">Expected</th>
-              <th className="text-right pb-2">Collected</th>
-              <th className="text-right pb-2">Remaining</th>
-              <th className="text-right pb-2">Arrears</th>
+              <th className="text-right pb-2 pl-3">Expected</th>
+              <th className="text-right pb-2 pl-3" title={`Paid toward ${MONTHS_LONG[monthOf(period)]}’s rent`}>{mon} rent</th>
+              <th className="text-right pb-2 pl-3" title={`Paid during ${MONTHS_LONG[monthOf(period)]} toward rent owed from earlier months`}>Past due</th>
+              <th className="text-right pb-2 pl-3">Total</th>
+              <th className="text-right pb-2 pl-3" title={`Left of ${MONTHS_LONG[monthOf(period)]}’s rent`}>{mon} rent</th>
+              <th className="text-right pb-2 pl-3" title="Still owed from earlier months">Arrears</th>
               <th className="text-left pb-2 pl-3">Status</th>
               <th className="text-right pb-2"></th>
             </tr>
@@ -389,7 +451,9 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
                     <span className="text-xs text-gray-500 font-normal"> · {g.rows.length} tenant{g.rows.length === 1 ? '' : 's'}{(() => { const n = g.rows.filter(r => r.remaining > 0.005).length; return n ? ` · ${n} owe` : ' · all paid'; })()}</span>
                   </td>
                   <td className="py-2 text-right text-gray-400">{fmt(sum(g.rows, 'expected'))}</td>
-                  <td className="py-2 text-right text-emerald-600">{fmt(sum(g.rows, 'collected'))}</td>
+                  <td className="py-2 text-right text-emerald-600">{fmt(got(g.rows, 'rent'))}</td>
+                  <td className="py-2 text-right text-sky-500">{got(g.rows, 'pastDue') > 0.005 ? fmt(got(g.rows, 'pastDue')) : dash}</td>
+                  <td className="py-2 text-right text-gray-300">{fmt(got(g.rows, 'total'))}</td>
                   <td className="py-2 text-right text-amber-600">{sum(g.rows, 'remaining') > 0 ? fmt(sum(g.rows, 'remaining')) : '—'}</td>
                   <td className="py-2 text-right text-red-600">{sum(g.rows, 'arrearsBalance') > 0 ? fmt(sum(g.rows, 'arrearsBalance')) : '—'}</td>
                   <td colSpan={2} />
@@ -397,14 +461,35 @@ function RentCollectionTable({ rows, outstanding, expected, collected, onChanged
                 {!folded.has(g.id) && g.rows.map(rowEl)}
               </Fragment>
             ) : <Fragment key="flat">{g.rows.map(rowEl)}</Fragment>)}
+            {offShown.length > 0 && (
+              <>
+                <tr className="border-b border-white/10" style={{ background: 'rgba(255,255,255,0.025)' }}>
+                  <td colSpan={10} className="py-2 pl-4 text-gray-200 font-medium">Not on this month’s rent roll<span className="text-xs text-gray-500 font-normal"> · paid something in {MONTHS_LONG[monthOf(period)]}</span></td>
+                </tr>
+                {offShown.map(r => (
+                  <tr key={r.leaseId} className="border-b border-white/5">
+                    <td className="py-2 pl-4 text-gray-300">{r.tenant}</td>
+                    <td className="py-2 text-gray-400">{r.unit} · {r.property}</td>
+                    <td className="py-2 text-right">{dash}</td>
+                    {paidCells(r.received)}
+                    <td className="py-2 text-right">{dash}</td>
+                    <td className={`py-2 text-right ${r.arrearsBalance > 0 ? 'text-red-500' : 'text-gray-600'}`}>{r.arrearsBalance > 0 ? fmt(r.arrearsBalance) : '—'}</td>
+                    <td className="py-2 pl-3"><span className="text-xs px-2 py-0.5 rounded-full bg-white/5 text-gray-400 whitespace-nowrap">{r.left ? 'moved out' : 'not started'}</span></td>
+                    <td />
+                  </tr>
+                ))}
+              </>
+            )}
           </tbody>
           <tfoot>
             <tr className="text-sm font-semibold text-white border-t border-white/10">
               <td colSpan={2} className="pt-2">{filtered ? 'Filtered total' : 'Total'}</td>
-              <td className="pt-2 text-right">{fmt(totalExpected)}</td>
-              <td className="pt-2 text-right text-emerald-500">{fmt(totalCollected)}</td>
-              <td className="pt-2 text-right text-amber-500">{totalRemaining > 0 ? fmt(totalRemaining) : '—'}</td>
-              <td className="pt-2 text-right text-red-500">{fmt(totalArrears)}</td>
+              <td className="pt-2 text-right">{fmt(sum(sortedRows, 'expected'))}</td>
+              <td className="pt-2 text-right text-emerald-500">{fmt(got(paying, 'rent'))}</td>
+              <td className="pt-2 text-right text-sky-400">{fmt(got(paying, 'pastDue'))}</td>
+              <td className="pt-2 text-right">{fmt(got(paying, 'total'))}</td>
+              <td className="pt-2 text-right text-amber-500">{sum(sortedRows, 'remaining') > 0 ? fmt(sum(sortedRows, 'remaining')) : '—'}</td>
+              <td className="pt-2 text-right text-red-500">{fmt(sum(sortedRows, 'arrearsBalance') + offShown.reduce((s, r) => s + r.arrearsBalance, 0))}</td>
               <td />
               <td />
             </tr>
@@ -581,15 +666,15 @@ function DelinquencyTab({ data, onChanged }: {
 
 // ─── Reusable bits ────────────────────────────────────────
 
-function KpiCard({ label, value, sub, color }: { label: string; value: string; sub?: string; color: string }) {
+function KpiCard({ label, value, sub, color }: { label: string; value: string; sub?: (string | null)[]; color: string }) {
   const colors: Record<string, string> = {
-    blue: 'text-blue-500', green: 'text-emerald-500', red: 'text-red-600', amber: 'text-amber-500',
+    blue: 'text-blue-500', green: 'text-emerald-500', sky: 'text-sky-400', red: 'text-red-600', amber: 'text-amber-500',
   };
   return (
-    <div className="rounded-xl border border-white/10 bg-white/3 p-4">
-      <p className="text-xs text-gray-500 uppercase tracking-wider mb-1">{label}</p>
-      <p className={`text-2xl font-bold ${colors[color] ?? 'text-white'}`}>{value}</p>
-      {sub && <p className="text-xs text-gray-600 mt-1">{sub}</p>}
+    <div className="rounded-xl border border-white/10 bg-white/3 p-2.5 sm:p-4 min-w-0">
+      <p className="text-[10px] sm:text-xs text-gray-500 uppercase tracking-wider mb-1">{label}</p>
+      <p className={`text-base sm:text-2xl font-bold tabular-nums ${colors[color] ?? 'text-white'}`}>{value}</p>
+      {(sub ?? []).filter(Boolean).map((line, i) => <p key={i} className="text-[11px] sm:text-xs text-gray-500 mt-1">{line}</p>)}
     </div>
   );
 }
@@ -597,9 +682,9 @@ function KpiCard({ label, value, sub, color }: { label: string; value: string; s
 function Section({ title, badge, children }: { title: string; badge?: string; children: React.ReactNode }) {
   return (
     <div className="rounded-xl border border-white/10 bg-white/3 p-5">
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex items-center justify-between gap-3 mb-4">
         <h2 className="text-base font-semibold text-white">{title}</h2>
-        {badge && <span className="text-sm text-gray-400">{badge}</span>}
+        {badge && <span className="text-sm text-gray-400 text-right">{badge}</span>}
       </div>
       {children}
     </div>

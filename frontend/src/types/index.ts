@@ -1405,6 +1405,28 @@ export interface OtherIncome {
   createdAt: string;
 }
 
+/** What rent money was for (backend lib/rentReceived.ts): rent + fees + over + pastDue = total. */
+export interface RentReceived {
+  /** Toward the month's own rent. */
+  rent: number;
+  /** Late fees and other charges on the month. */
+  fees: number;
+  /** Paid over the month's rent and charges. */
+  over: number;
+  /** Came in during the month for rent owed from before it. */
+  pastDue: number;
+  total: number;
+  /** Paid for a later month, and not received yet: neither is in the total. */
+  ahead: number;
+  pending: number;
+  /** Of the total, credits given in place of money. */
+  credits: number;
+  /** Of the month's own money, what came in before the month began. */
+  early: number;
+}
+/** A tenant not on the month's rent roll who paid something in it (one who left, or whose lease has not started). */
+export interface OffRollRent { leaseId: string; tenant: string; unit: string; property: string; propertyId: string; left: boolean; arrearsBalance: number; received: RentReceived }
+
 export interface BudgetRentRow {
   leaseId: string;
   /** The status of an eviction under way on the lease (a legal matter's status), or null. */
@@ -1415,7 +1437,9 @@ export interface BudgetRentRow {
   property: string;
   propertyId: string;
   expected: number;
+  /** Everything collected (received.total). */
   collected: number;
+  received: RentReceived;
   remaining: number;
   arrearsBalance: number;
   status: 'paid' | 'partial' | 'unpaid';
@@ -1476,7 +1500,10 @@ export interface BudgetSummary {
     rows: BudgetRentRow[];
     expected: number;
     collected: number;
+    /** What the tenants still owe of the month's rent. */
     outstanding: number;
+    received: RentReceived;
+    offRoll: OffRollRent[];
   };
   mortgages: {
     rows: BudgetMortgageRow[];
