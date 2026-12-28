@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import api from '../../api/client';
 import { getArchiveReview, getPropertyFiles, openPropertyFile, confirmScannedDocument, deleteDocument, fileDocument, type PropertyFile, type DocumentFiling } from '../../api/client';
 import { DOCUMENT_CATEGORY_LABELS, type DocumentCategory } from '../../types';
 import { fmtDate } from '../../lib/date';
@@ -57,6 +58,7 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
 
   async function view(f: PropertyFile) {
     setNote(null);
+    setNote(null);
     if (f.kind === 'rent-notice') { navigate(`/notices/${f.ref.split(':')[1]}`); return; }
     try {
       await openFetched(async () => {
@@ -110,6 +112,18 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
     }
   }
 
+  async function downloadOriginal(f:PropertyFile) {
+    setNote(null);
+    try {
+      const {data}=await api.get<Blob>('/scanned-documents/'+encodeURIComponent(f.ref.split(':')[1])+'/original',{params:{propertyId},responseType:'blob'});
+      if(await data.slice(0,5).text()!=='%PDF-') throw Error('Invalid PDF');
+      const link=document.createElement('a');
+      link.href=URL.createObjectURL(data);
+      link.download=/\.pdf$/i.test(f.title)?f.title:f.title+'.pdf';
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+    } catch {setNote('Could not verify or download the stored PDF. Please retry.')}
+  }
   async function exportReview(f:PropertyFile) {
     try {
       const report = await getArchiveReview(f.ref.split(':')[1]);
@@ -210,23 +224,28 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
   );
   // A file on its own: a card.
   const row = (f: PropertyFile) => (
-    <div key={f.ref} className="card p-3 flex items-center justify-between gap-3">
+    <div key={f.ref} className="card p-3 flex flex-wrap items-center justify-between gap-3">
       <div className="min-w-0">
         <div className="flex items-center gap-2 mb-0.5 flex-wrap">
           <p className="text-sm font-semibold text-white">{f.title}</p>
           <span className="pill pill-gray">{KIND[f.kind]}</span>
         </div>
         <p className="text-xs text-gray-500">
-          {[f.date ? fmtDate(f.date) : null, f.detail].filter(Boolean).join(' · ')}
+          {[f.date ? fmtDate(f.date) : null, f.detail?.replace(/ · https:\/\/drive\.google\.com\/open\?id=[\w-]+$/,"")].filter(Boolean).join(' · ')}
           {f.tab && onGoTab && <> · <button onClick={() => onGoTab(f.tab!)} className="text-amber-400/80 hover:text-amber-300">{f.tab} tab</button></>}
         </p>
       </div>
       <div className="flex gap-3 flex-shrink-0">
-        <button onClick={() => void view(f)} className="text-xs text-amber-400 hover:text-amber-300">View</button>
+        <button onClick={() => void view(f)} className="text-xs text-amber-400 hover:text-amber-300">{f.ref.startsWith('document:arc')?'View PDF':'View'}</button>
         {f.kind === 'document' && f.ref.split(':')[1]?.startsWith('arc') && (
-          <button onClick={() => void exportReview(f)} className="text-xs text-amber-400">Export review</button>
+          <>
+            <button onClick={() => void downloadOriginal(f)} className="text-xs text-amber-400">Download PDF</button>
+            <details className="text-xs text-gray-400"><summary className="cursor-pointer">Details</summary>
+              <button onClick={() => void exportReview(f)}>Extraction report (JSON)</button>
+            </details>
+          </>
         )}
-        {!archiveOnly && f.readable && f.kind === 'document' && (
+        {!archiveOnly && !f.ref.startsWith('document:arc') && f.readable && f.kind === 'document' && (
           <button onClick={() => void read(f.ref.split(':')[1], true)} disabled={!!reading} className="text-xs text-gray-400 hover:text-white disabled:opacity-50"
             title="Read it: an insurance policy's document goes on its account (term, premium, limits); a bill stays here">
             {reading === f.ref.split(':')[1] ? 'Reading…' : 'Read it'}
@@ -246,7 +265,7 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
             onChange={e => { setArchiveOnly(e.target.checked); setResult(''); setNote(null); setFiled(null); }} />
           Archive and extract PDFs (no AI)
         </label>
-        {archiveOnly && <span className="text-xs text-gray-400">Saves originals and reads embedded text. Identical archives are skipped. Export review for page details. Scans may need OCR. No balances change. Drive folders include up to 150 PDFs per folder. Choose one category per batch.</span>}
+        {archiveOnly && <span className="text-xs text-gray-400">Saves originals and reads embedded text. Identical archives are skipped. View or download the stored PDF. Scans may need OCR. No balances change. Drive folders include up to 150 PDFs per folder. Choose one category per batch.</span>}
         <select disabled={uploading} value={uploadAs} onChange={e => setUploadAs(e.target.value as DocumentCategory)} className="input-dark text-xs">
           {UPLOAD_AS.map(c => <option key={c} value={c}>{DOCUMENT_CATEGORY_LABELS[c]}</option>)}
         </select>

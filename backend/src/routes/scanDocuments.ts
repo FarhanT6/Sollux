@@ -147,6 +147,20 @@ router.post('/:id/file', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// Return only an owned PDF whose bytes match the immutable archive identifier.
+router.get('/:id/original', async (req,res,next)=>{
+  try {
+    const userId=req.dbUserId!;
+    const propertyId=String(req.query.propertyId || '');
+    const doc=await db.document.findFirst({where:{id:req.params.id,userId,propertyId,property:{userId},sourceType:{in:['ARCHIVE','DRIVE_ARCHIVE']}}});
+    if(!doc)return res.status(404).json({error:'Archive not found'});
+    const bytes=await downloadDocument(doc.s3Key);
+    if(bytes.subarray(0,5).toString()!=='%PDF-' || archiveId(userId,propertyId,bytes)!==doc.id)
+      return res.status(409).json({error:'Stored PDF failed integrity check'});
+    res.set({'Cache-Control':'private, no-store','Content-Type':'application/pdf','Content-Disposition':'attachment; filename="original.pdf"'}).send(bytes);
+  } catch(e){next(e)}
+});
+
 // GET /:id/url — signed URL to view the PDF
 router.get('/:id/url', async (req, res, next) => {
   try {
