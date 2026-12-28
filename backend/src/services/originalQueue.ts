@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { fork } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -17,16 +18,28 @@ const plan=z.array(z.tuple([key,z.enum(categories),z.array(key).min(1).max(500)]
 const digest=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex');
 type Source=(token:string,user:string,id:string)=>Promise<{name:string,bytes:Buffer}>;
 type Report=ReturnType<typeof reviewPages>&{ocr:number[]};
+// Keep the web process responsive on small containers. A held OCR task
+// always retains a verified, downloadable original.
+function room(){
+  try {
+    const max=Number(readFileSync('/sys/fs/cgroup/memory.max','utf8'));
+    const used=Number(readFileSync('/sys/fs/cgroup/memory.current','utf8'));
+    if(Number.isFinite(max))return (max-used)/1048576;
+  }catch{}
+  return typeof process.availableMemory==='function'?process.availableMemory()/1048576:Infinity;
+}
 export function inspectPdf(bytes:Buffer):Promise<Report>{
   return new Promise((resolve,reject)=>{
+    if(room()<170)return reject(Error('Low memory'));
     const child=fork(join(__dirname,'localOcr.js'),[],{
-      stdio:['pipe','ignore','ignore','ipc'],env:{PATH:process.env.PATH,OMP_THREAD_LIMIT:'1'},
-      execArgv:['--max-old-space-size=256']
+      stdio:['pipe','ignore','ignore','ipc'],env:{PATH:process.env.PATH,OMP_THREAD_LIMIT:'1',MALLOC_ARENA_MAX:'2',RAYON_NUM_THREADS:'1',UV_THREADPOOL_SIZE:'1'},
+      execArgv:['--expose-gc','--max-old-space-size=128']
     });
+    const guard=setInterval(()=>{if(room()<74)child.kill('SIGKILL')},100);
     const timer=setTimeout(()=>child.kill('SIGKILL'),360000);
     child.on('error',reject);
     child.on('message',(r:Report)=>resolve(r));
-    child.on('exit',()=>{clearTimeout(timer);reject(Error('OCR failed'))});
+    child.on('close',()=>{clearInterval(guard);clearTimeout(timer);reject(Error('OCR failed'))});
     child.stdin!.on('error',()=>{});child.stdin!.end(bytes);
   });
 }
@@ -80,8 +93,8 @@ async function run(t:OriginalTask,source:Source){
   const copy=await downloadDocument(path);
   if(!copy.equals(bytes))return pause('Stored copy differs from Drive');
   cache.set(userId+'|'+path,digest(copy));
-  let count=0;
-  try{count=(await PDFDocument.load(copy,{updateMetadata:false})).getPageCount()}catch{}
+  let count=existing?.pageCount||0;
+  if(!existing)try{count=(await PDFDocument.load(copy,{updateMetadata:false})).getPageCount()}catch{}
   const previous=existing?.notes?.split('open?id=')[1];
   const data={id,userId,propertyId,category:t.category as DocumentCategory,title:name,
     s3Key:path,s3Url:path,pageCount:count||1,sourceType:'ARCHIVE',
@@ -90,11 +103,25 @@ async function run(t:OriginalTask,source:Source){
   const documentId=id;
   const status=existing && previous!==t.source?'duplicate':'verified';
   if(!count)return {status,documentId,reason:'Original saved. Page count unavailable, inspect manually.'};
+  if(status==='duplicate')return {status,documentId,reason:'Identical stored bytes'};
+  return {status:'stored',documentId,reason:null};
+}
+
+async function extractStored(t:OriginalTask){
+  const {userId,propertyId,documentId}=t;
+  if(!documentId)return pause('Missing archive ID');
+  const id=documentId;
+  const doc=await db.document.findFirst({where:{id,userId,propertyId}});
+  if(!doc)return pause('Original removed');
+  const path=doc.s3Key;
+  const copy=await downloadDocument(path);
+  if(archiveId(userId,propertyId,copy)!==id)return pause('Check stored copy');
+  const status='verified';
   try{
     const report=await inspectPdf(copy);
     await uploadDocument(path+'.review.json',Buffer.from(JSON.stringify(report)),'application/json');
     const reason=report.issues.length?report.issues.length+' review flags':null;
-    if(!existing)await db.document.updateMany({where:{id,userId,propertyId},data:{
+    if(!doc.notes?.includes("Archive •"))await db.document.updateMany({where:{id,userId,propertyId},data:{
       notes:'Archive · Original verified · '+report.lines.length+' lines · '+report.ocr.length+' OCR pages'+(reason?' · '+reason:'')+' · https://drive.google.com/open?id='+t.source
     }});
     return {status,documentId,reason,ocrPages:report.ocr.length};
@@ -135,7 +162,12 @@ export function originalQueue(source:Source){
     try{
       const userId=req.dbUserId!;
       const action=z.enum(['pause','resume','retry']).parse(req.body.action);
-      const where=action==='retry'?{OR:[{status:'review'},{reason:'Original saved. OCR needs retry'}]}:{status:action==='pause'?'queued':'paused'};
+      const where=action==='retry'?{OR:[{status:'review'},{reason:'Original saved. OCR needs retry'}]}:{status:action==='pause'?{in:['queued','stored']}:'paused'};
+      if(action==='resume') {
+        const stored=await db.originalTask.updateMany({where:{userId,status:'paused',documentId:{not:null}},data:{status:'stored'}});
+        const queued=await db.originalTask.updateMany({where:{userId,status:'paused',documentId:null},data:{status:'queued'}});
+        res.json({count:stored.count+queued.count});return;
+      }
       res.json(await db.originalTask.updateMany({where:{userId,...where},data:{
         status:action==='pause'?'paused':'queued',attempts:0,available:new Date(),reason:null
       }}));
@@ -149,18 +181,23 @@ export function originalQueue(source:Source){
     try{
       const now=new Date();
       const task=await db.originalTask.findFirst({where:{status:{in:['working','queued']},available:{lte:now}},
-        orderBy:[{priority:'asc'},{propertyId:'asc'},{createdAt:'asc'},{id:'asc'}]});
+        orderBy:[{priority:'asc'},{propertyId:'asc'},{createdAt:'asc'},{id:'asc'}]}) ?? await db.originalTask.findFirst({
+          where:{status:{in:['stored','extracting']},available:{lte:now}},
+          orderBy:[{priority:'asc'},{createdAt:'asc'},{id:'asc'}]});
       if(!task)return;
+      const extracting=task.status==='stored'||task.status==='extracting';
       const claim=randomUUID();
       const got=await db.originalTask.updateMany({where:{id:task.id,status:task.status,claim:task.claim,available:{lte:now}},
-        data:{claim,status:'working',available:new Date(Date.now()+900000),attempts:{increment:1}}});
+        data:{claim,status:extracting?'extracting':'working',available:new Date(Date.now()+900000),attempts:{increment:1}}});
       if(!got.count)return;
       const where={id:task.id,claim};
       try{
-        const result=await run({...task,claim},source);
-        await db.originalTask.updateMany({where,data:{...result,claim:null}});
+        const result=extracting
+          ? task.attempts>=4?{status:'verified',reason:'Original saved. OCR needs retry'}:await extractStored(task)
+          : await run({...task,claim},source);
+        await db.originalTask.updateMany({where,data:{...result,claim:null,available:new Date(),attempts:0}});
       }catch{
-        await db.originalTask.updateMany({where,data:{claim:null,status:task.attempts>=2?'review':'queued',
+        await db.originalTask.updateMany({where,data:{claim:null,status:task.attempts>=2?'review':extracting?'stored':'queued',
           available:new Date(Date.now()+60000),reason:'Check Drive access, file size or storage'}});
       }
       delay=600;

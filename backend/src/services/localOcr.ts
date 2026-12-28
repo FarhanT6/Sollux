@@ -22,14 +22,14 @@ async function extract() {
       }catch{}
       if(text.replace(/\s/g,'').length<90){
         const bounds=page.getViewport({scale:1});
-        const viewport=page.getViewport({scale: Math.min(2.4,1900/Math.max(bounds.width,bounds.height))});
+        const viewport=page.getViewport({scale: Math.min(1.65,1250/Math.max(bounds.width,bounds.height))});
         const canvas=createCanvas(Math.ceil(viewport.width),Math.ceil(viewport.height));
         await page.render({canvasContext:canvas.getContext('2d'),viewport}).promise;
         worker ??= await createWorker('eng', OEM.LSTM_ONLY, {
           langPath:join(dirname(require.resolve('@tesseract.js-data/eng')),'4.0.0_best_int'),
           cacheMethod:'none',gzip:true
         });
-        const result=await worker.recognize(canvas.toBuffer('image/png'));
+        const png=canvas.toBuffer('image/png'); canvas.width=1;canvas.height=1;page.cleanup();global.gc?.(); const result=await worker.recognize(png);
         ocr.push(n);
         if(result.data.confidence<75)weak.push(n);
         if(result.data.text.trim().length>text.trim().length)text=result.data.text;
