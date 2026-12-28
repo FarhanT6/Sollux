@@ -9,14 +9,15 @@ import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
 import { listPropertyFiles } from './propertyFiles';
 import { archiveId, reviewPages } from './archiveReview';
-import { downloadDocument, uploadDocument } from './s3Service';
+import { storedDigest, stageLarge } from './streamOriginal';
+import { downloadDocument, uploadDocument, streamStored, putOriginal } from './s3Service';
 import { PDFDocument } from 'pdf-lib';
 
 const categories=['TAX','INSURANCE','LEASE','LEGAL','CONTRACT','MAINTENANCE','HOA','EXPENSE_RECEIPT','CORRESPONDENCE','OTHER'] as const;
 const key=z.string().regex(/^[\w-]{6,160}$/);
 const plan=z.array(z.tuple([key,z.enum(categories),z.array(key).min(1).max(500)])).min(1).max(400);
 const digest=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex');
-type Source=(token:string,user:string,id:string)=>Promise<{name:string,bytes:Buffer}>;
+type Source=(token:string,user:string,id:string)=>Promise<{name:string,bytes:Buffer}|{name:string,stream:import("node:stream").Readable,size:number}>;
 type Report=ReturnType<typeof reviewPages>&{ocr:number[]};
 // Keep the web process responsive on small containers. A held OCR task
 // always retains a verified, downloadable original.
@@ -47,10 +48,10 @@ const pause=(reason:string)=>({status:'review',reason});
 const cache=new Map<string,string>();
 // Existing keys include legacy tax, statement, lease and policy attachments.
 // A missing comparison must not silently produce a second upload.
-async function duplicate(t:OriginalTask,bytes:Buffer){
+async function duplicate(t:OriginalTask,fingerprint:string){
   const keys=new Set<string>();
   await listPropertyFiles(t.userId,t.propertyId,keys);
-  const fingerprint=digest(bytes);
+
   let incomplete=false;
   for(const k of keys){
     if(/^https?:/i.test(k)){incomplete=true;continue}
@@ -58,8 +59,7 @@ async function duplicate(t:OriginalTask,bytes:Buffer){
     let hash=cache.get(index);
     if(!hash){
       try{
-        const original=await downloadDocument(k);
-        hash=digest(original);
+        hash=await storedDigest(await streamStored(k));
         if(cache.size>25000)cache.clear();
         cache.set(index,hash);
       }catch{incomplete=true;continue}
@@ -73,14 +73,41 @@ async function run(t:OriginalTask,source:Source){
   const {userId,propertyId}=t;
   const owner=await db.property.findFirst({where:{userId,id:propertyId},select:{id:true}});
   if(!owner)return pause('Check property');
-  const {bytes,name}=await source(t.tokenId,userId,t.source);
+  const file=await source(t.tokenId,userId,t.source);
+  const {name}=file;
+  if('stream' in file){
+    const staged=await stageLarge(file.stream,file.size,userId,propertyId);
+    try{
+      const {id,fingerprint}=staged;
+      const existing=await db.document.findFirst({where:{id,userId,propertyId}});
+      if(!existing){
+        const changed=await db.document.findFirst({where:{userId,propertyId,notes:{endsWith:'open?id='+t.source}}});
+        if(changed)return pause('Source changed since prior archive');
+        const match=await duplicate(t,fingerprint);
+        if(match==='same')return {status:'duplicate',reason:'Identical stored bytes'};
+        if(match==='unknown')return pause('Could not check every older attachment');
+      }
+      const path=existing?.s3Key||userId+'/documents/'+propertyId+'/archive/'+id+'.pdf';
+      if(!existing){
+        if(!await db.originalTask.findFirst({where:{id:t.id,claim:t.claim,status:'working'}}))return pause('Claim expired');
+        await putOriginal(path,staged.open(),staged.size,Buffer.from(fingerprint,'hex').toString('base64'));
+      }
+      if(await storedDigest(await streamStored(path))!==fingerprint)return pause('Stored copy differs from Drive');
+      cache.set(userId+'|'+path,fingerprint);
+      if(!existing)await db.document.create({data:{id,userId,propertyId,category:t.category as DocumentCategory,
+        title:name,s3Key:path,s3Url:path,sourceType:'ARCHIVE',notes:'Archive · Original verified · https://drive.google.com/open?id='+t.source}});
+      if(existing&&!existing.notes?.endsWith('open?id='+t.source))return {status:'duplicate',documentId:id,reason:'Identical stored bytes'};
+      return {status:'stored',documentId:id,reason:null};
+    }finally{await staged.clean()}
+  }
+  const {bytes}=file;
   if(bytes.subarray(0,5).toString()!=='%PDF-')return pause('Requires PDF');
   const id=archiveId(userId,propertyId,bytes);
   const existing=await db.document.findFirst({where:{id,userId,propertyId}});
   const changed=await db.document.findFirst({where:{userId,propertyId,notes:{endsWith:'open?id='+t.source},NOT:{id}}});
   if(changed)return pause('Source changed since prior archive');
   if(!existing){
-    const match=await duplicate(t,bytes);
+    const match=await duplicate(t,digest(bytes));
     if(match==='same')return {status:'duplicate',reason:'Identical stored bytes'};
     if(match==='unknown')return pause('Could not check every older attachment');
   }
@@ -114,6 +141,7 @@ async function extractStored(t:OriginalTask){
   const doc=await db.document.findFirst({where:{id,userId,propertyId}});
   if(!doc)return pause('Original removed');
   const path=doc.s3Key;
+  if(room()<170)return {status:'verified',documentId,reason:'Original saved. OCR needs retry'};
   const copy=await downloadDocument(path);
   if(archiveId(userId,propertyId,copy)!==id)return pause('Check stored copy');
   const status='verified';
@@ -121,7 +149,7 @@ async function extractStored(t:OriginalTask){
     const report=await inspectPdf(copy);
     await uploadDocument(path+'.review.json',Buffer.from(JSON.stringify(report)),'application/json');
     const reason=report.issues.length?report.issues.length+' review flags':null;
-    if(!doc.notes?.includes("Archive •"))await db.document.updateMany({where:{id,userId,propertyId},data:{
+    if(!doc.notes?.includes("Archive •"))await db.document.updateMany({where:{id,userId,propertyId},data:{pageCount:report.pageCount,
       notes:'Archive · Original verified · '+report.lines.length+' lines · '+report.ocr.length+' OCR pages'+(reason?' · '+reason:'')+' · https://drive.google.com/open?id='+t.source
     }});
     return {status,documentId,reason,ocrPages:report.ocr.length};
