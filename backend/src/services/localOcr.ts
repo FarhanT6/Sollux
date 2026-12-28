@@ -7,7 +7,8 @@ import { reviewPages } from './archiveReview';
 
 async function extract() {
   const pdfjs = await (Function('return import("pdfjs-dist/legacy/build/pdf.mjs")')() as Promise<any>);
-  const pdf = await pdfjs.getDocument({data:new Uint8Array(readFileSync(0)), isEvalSupported:false,
+  const file=readFileSync(0);
+  const pdf = await pdfjs.getDocument({data:new Uint8Array(file.buffer,file.byteOffset,file.byteLength), isEvalSupported:false,
     useSystemFonts:true, maxImageSize:24000000, stopAtErrors:false, disableFontFace:true}).promise;
   let worker: Awaited<ReturnType<typeof createWorker>> | undefined;
   const pages:string[]=[], ocr:number[]=[], weak:number[]=[];
