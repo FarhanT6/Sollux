@@ -42,6 +42,8 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [uploadAs, setUploadAs] = useState<DocumentCategory>('INSURANCE');
+  const [archiveOnly, setArchiveOnly] = useState(false);
+  const [result, setResult] = useState('');
   const [uploading, setUploading] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   // What reading an upload did: put on an account's policy, no account for it, or a bill left here.
@@ -68,6 +70,39 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
     if (!f.uploaded || !confirm(`Delete ${f.title}?`)) return;
     await deleteDocument(f.ref.split(':')[1]);
     setFiles(prev => (prev ?? []).filter(x => x.ref !== f.ref));
+  }
+  // No filing calls in archive mode, even when the category is Insurance.
+  async function importFiles(batch: File[]) {
+    if (!batch.length) return;
+    if (!archiveOnly) return upload(batch[0]);
+    setUploading(true); setNote(null); setFiled(null); setResult('');
+    let saved = 0;
+    const skipped: string[] = [];
+    try {
+      const latest = await getPropertyFiles(propertyId);
+      const names = new Set(latest.files.map(f => f.title.trim().toLowerCase()));
+      for (const file of batch) {
+        const key = file.name.trim().toLowerCase();
+        if (names.has(key)) { skipped.push(file.name); continue; }
+        if (await file.slice(0, 5).text() !== '%PDF-') throw new Error('Only PDF files can be archived here.');
+        const fileData = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(reader.error);
+          reader.onload = () => resolve(String(reader.result).split(',')[1]);
+          reader.readAsDataURL(file);
+        });
+        await confirmScannedDocument({ fileData, filename: file.name, propertyId,
+          category: uploadAs, title: file.name, pageCount: 1, archiveOnly: true, notes: 'Original PDF archived without automatic filing.' });
+        names.add(key); saved++;
+      }
+    } catch (e) {
+      setNote(describeApiError(e, 'Archive stopped. Check the saved files before retrying.'));
+    } finally {
+      setResult('Archived ' + saved + ' of ' + batch.length + ' PDFs.' +
+        (skipped.length ? ' Check matching titles skipped: ' + skipped.join(', ') : ''));
+      await load();
+      setUploading(false);
+    }
   }
   async function upload(file: File) {
     setUploading(true); setNote(null);
@@ -172,7 +207,7 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
       </div>
       <div className="flex gap-3 flex-shrink-0">
         <button onClick={() => void view(f)} className="text-xs text-amber-400 hover:text-amber-300">View</button>
-        {f.readable && f.kind === 'document' && (
+        {!archiveOnly && f.readable && f.kind === 'document' && (
           <button onClick={() => void read(f.ref.split(':')[1], true)} disabled={!!reading} className="text-xs text-gray-400 hover:text-white disabled:opacity-50"
             title="Read it: an insurance policy's document goes on its account (term, premium, limits); a bill stays here">
             {reading === f.ref.split(':')[1] ? 'Reading…' : 'Read it'}
@@ -187,15 +222,21 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
     <div>
       <div className="card p-3 mb-4 flex items-center gap-2 flex-wrap">
         <span className="text-xs text-gray-400">Add a document:</span>
-        <select value={uploadAs} onChange={e => setUploadAs(e.target.value as DocumentCategory)} className="input-dark text-xs">
+        <label className="flex items-center gap-2 text-xs">
+          <input type="checkbox" checked={archiveOnly} disabled={uploading || !!reading}
+            onChange={e => { setArchiveOnly(e.target.checked); setResult(''); setNote(null); setFiled(null); }} />
+          Archive PDFs only (no AI)
+        </label>
+        {archiveOnly && <span className="text-xs text-gray-400">Saves originals only. Matching titles are skipped. No accounts or balances change.</span>}
+        <select disabled={uploading} value={uploadAs} onChange={e => setUploadAs(e.target.value as DocumentCategory)} className="input-dark text-xs">
           {UPLOAD_AS.map(c => <option key={c} value={c}>{DOCUMENT_CATEGORY_LABELS[c]}</option>)}
         </select>
         <label className="btn btn-primary text-xs cursor-pointer">
           {uploading ? 'Uploading…' : '+ Import file'}
-          <input type="file" accept="application/pdf,image/*" className="hidden" disabled={uploading}
-            onChange={e => { const f = e.target.files?.[0]; if (f) void upload(f); e.target.value = ''; }} />
+          <input type="file" multiple={archiveOnly} accept={archiveOnly ? "application/pdf" : "application/pdf,image/*"} className="hidden" disabled={uploading}
+            onChange={e => { void importFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
         </label>
-        <DriveButton disabled={uploading} onFiles={fs => void upload(fs[0])} className="btn text-xs disabled:opacity-50" />
+        <DriveButton key={propertyId + String(archiveOnly) + uploadAs} multiple={archiveOnly} disabled={uploading} onFiles={fs => void importFiles(fs)} className="btn text-xs disabled:opacity-50" />
         <span className="text-xs text-gray-600">or scan from the <Link to="/scan" className="text-amber-400 hover:text-amber-300">Scan</Link> page</span>
       </div>
       <div className="flex items-center gap-2 mb-4 flex-wrap">
@@ -205,6 +246,7 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
         </select>
         <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search: SDG&E, 2024, lease…" className="input-dark text-xs flex-1 min-w-[10rem]" />
       </div>
+      {result && <p role="status" className="text-xs mb-3">{result}</p>}
       {note && <p className="text-xs text-red-400 mb-3">{note}</p>}
       {reading && !filed && <p className="text-xs text-gray-400 mb-3">Reading the document…</p>}
       {filed && (
