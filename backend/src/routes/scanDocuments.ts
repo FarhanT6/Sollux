@@ -1,9 +1,10 @@
+import { archiveId, reviewPdf } from '../services/archiveReview';
 import { PDFDocument } from 'pdf-lib';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
-import { uploadDocument, getSignedDocumentUrl } from '../services/s3Service';
+import { downloadDocument, uploadDocument, getSignedDocumentUrl } from '../services/s3Service';
 import { classifyDocument } from '../services/documentClassifyService';
 import { fileUploadedDocument } from '../services/documentFiling';
 
@@ -58,6 +59,7 @@ const ConfirmSchema = z.object({
   category:   z.enum(['UTILITY', 'INSURANCE', 'TAX', 'LEGAL', 'HOA', 'EXPENSE_RECEIPT', 'LEASE', 'APPLICATION', 'IDENTITY', 'SCREENING', 'MAINTENANCE', 'OTHER']),
   title:      z.string().min(1),
   archiveOnly: z.boolean().optional(),
+  driveSourceId: z.string().regex(/^[\w-]{10,200}$/).optional(),
   pageCount:  z.number().int().min(1).default(1),
   notes:      z.string().optional().nullable(),
 });
@@ -74,21 +76,37 @@ router.post('/', async (req, res, next) => {
 
     const buffer = Buffer.from(data.fileData, 'base64');
     let pages = data.pageCount;
+    let id: string | undefined;
+    let notes = data.notes || null;
     if (data.archiveOnly) {
       if (!data.propertyId || buffer.subarray(0, 5).toString() !== '%PDF-')
         return res.status(400).json({ error: 'Choose a property and a PDF.' });
+      id = archiveId(req.dbUserId!, data.propertyId, buffer);
+      const prior = await db.document.findFirst({ where: { id, userId: req.dbUserId!, propertyId: data.propertyId } });
+      if (prior) return res.json({ ...prior, duplicate: true });
       try {
         pages = (await PDFDocument.load(buffer, { updateMetadata: false })).getPageCount();
         if (pages < 1) throw Error('Empty PDF');
       } catch {
         return res.status(400).json({ error: 'Could not count pages. Check for a damaged or password-protected PDF.' });
       }
+      const report = await reviewPdf(buffer, pages);
+      const inv = report.invoices[0];
+      const flags = report.issues.length;
+      notes = [
+        'Archive • ' + report.lines.length + ' lines',
+        inv && ('Space ' + inv.unit + ' • ' + inv.period),
+        inv && inv.chargesCents.total != null && ('Printed total $' + (inv.chargesCents.total / 100).toFixed(2)),
+        flags && (flags + ' review flag(s) • ' + report.issues[0]),
+        data.driveSourceId && ('https://drive.google.com/open?id=' + data.driveSourceId)
+      ].filter(Boolean).join(' · ');
     }
-    const key = `${req.dbUserId}/documents/${data.propertyId || 'unfiled'}/${Date.now()}_${sanitizeFilename(data.filename || 'scan.pdf')}`;
+    const key = id ? req.dbUserId + '/documents/' + data.propertyId + '/archive/' + id + '.pdf' : `${req.dbUserId}/documents/${data.propertyId || 'unfiled'}/${Date.now()}_${sanitizeFilename(data.filename || 'scan.pdf')}`;
     const s3Url = await uploadDocument(key, buffer);
 
     const document = await db.document.create({
       data: {
+        id,
         userId:     req.dbUserId!,
         propertyId: data.propertyId || null,
         category:   data.category as any,
@@ -97,10 +115,24 @@ router.post('/', async (req, res, next) => {
         s3Url,
         pageCount:  pages,
         sourceType: data.archiveOnly ? 'ARCHIVE' : 'SCAN',
-        notes:      data.notes || null,
+        notes,
       },
     });
     res.status(201).json(document);
+  } catch (err) { next(err); }
+});
+
+// Rebuild a private evidence report from the saved original. Never call paid filing.
+router.get('/:id/archive-review', async (req, res, next) => {
+  try {
+    const doc = await db.document.findFirst({ where: {
+      id: req.params.id, userId: req.dbUserId!, sourceType: { in: ['ARCHIVE', 'DRIVE_ARCHIVE'] },
+    } });
+    if (!doc) return res.status(404).json({error:'Archive not found'});
+    const bytes = await downloadDocument(doc.s3Key);
+    res.set('Cache-Control', 'private, no-store');
+    res.json({id:doc.id, propertyId:doc.propertyId, title:doc.title, category:doc.category,
+      notes:doc.notes, ...(await reviewPdf(bytes, doc.pageCount))});
   } catch (err) { next(err); }
 });
 
