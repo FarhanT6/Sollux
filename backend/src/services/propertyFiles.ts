@@ -257,7 +257,7 @@ export async function openPropertyFile(userId: string, propertyId: string, ref: 
       const leaseIds = (await db.lease.findMany({ where: { unit: { propertyId } }, select: { id: true } })).map(l => l.id);
       const d = await db.document.findFirst({ where: { id, userId, OR: [{ propertyId }, { linkedType: 'Lease', linkedId: { in: leaseIds } },
         { linkedType: 'LegalMatter', linkedId: { in: (await db.legalMatter.findMany({ where: { userId, propertyId }, select: { id: true } })).map(m => m.id) } }] }, select: { s3Key: true } });
-      return sign(d?.s3Key, true);
+      return sign(d?.s3Key, !/^arc[a-f0-9]{64}$/.test(id));
     }
     case 'tax-bill':
       return sign((await db.taxAssessment.findFirst({ where: { id, propertyId }, select: { documentS3Key: true } }))?.documentS3Key);

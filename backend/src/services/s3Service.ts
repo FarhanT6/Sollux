@@ -105,3 +105,12 @@ export function buildStatementKey(
   const month = String(statementDate.getMonth() + 1).padStart(2, '0');
   return `${userId}/${propertyId}/${utilityAccountId}/${year}-${month}/${filename}`;
 }
+
+export async function streamStored(key:string){
+  const response=await s3.send(new GetObjectCommand({Bucket:BUCKET,Key:key}));
+  return response.Body as Readable;
+}
+export async function putOriginal(key:string,stream:Readable,size:number,checksum:string){
+  await s3.send(new PutObjectCommand({Bucket:BUCKET,Key:key,Body:stream,ContentLength:size,
+    ContentType:'application/pdf',ChecksumSHA256:checksum,ServerSideEncryption:'AES256'}));
+}
