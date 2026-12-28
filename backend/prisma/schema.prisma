@@ -3580,3 +3580,24 @@ model WalletMovement {
   @@index([sourceRef])
   @@map("wallet_movements")
 }
+
+model OriginalTask {
+  id String @id
+  userId String
+  propertyId String
+  tokenId String
+  source String
+  category String
+  priority Int
+  status String @default("queued")
+  attempts Int @default(0)
+  available DateTime @default(now())
+  claim String?
+  documentId String?
+  reason String?
+  ocrPages Int @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([status, available])
+  @@index([userId, propertyId])
+}

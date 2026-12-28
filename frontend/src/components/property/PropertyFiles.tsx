@@ -1,3 +1,4 @@
+import OriginalQueue from './OriginalQueue';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import api from '../../api/client';
@@ -258,6 +259,7 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
 
   return (
     <div>
+      <OriginalQueue />
       <div className="card p-3 mb-4 flex items-center gap-2 flex-wrap">
         <span className="text-xs text-gray-400">Add a document:</span>
         <label className="flex items-center gap-2 text-xs">

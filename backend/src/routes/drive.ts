@@ -1,3 +1,4 @@
+import { originalQueue } from '../services/originalQueue';
 import { Router } from 'express';
 import { findExistingBill } from '../services/billMatch';
 import { google, drive_v3 } from 'googleapis';
@@ -507,5 +508,17 @@ router.get('/jobs/:id/review-data', attachDbUser, async (req, res, next) => {
     res.end();
   } catch (err) { next(err); }
 });
+
+router.use('/originals',originalQueue(async(tokenId,userId,fileId)=>{
+  const auth=await getOAuth2ClientForToken(tokenId,userId);
+  const drive=google.drive({version:'v3',auth});
+  const {data}=await drive.files.get({fileId,fields:'name,size,mimeType,trashed,version',supportsAllDrives:true},{timeout:30000});
+  const max=65*1024*1024;
+  if(!data.size||Number(data.size)>max||data.trashed||data.mimeType!=='application/pdf')throw Error('Unsupported Drive file');
+  const result=await drive.files.get({fileId,alt:'media',supportsAllDrives:true},{responseType:'arraybuffer',timeout:100000});
+  const bytes=Buffer.from(result.data as ArrayBuffer);
+  if(bytes.length!==Number(data.size))throw Error('Drive size changed');
+  return {name:data.name||'Original.pdf',bytes};
+}));
 
 export default router;
