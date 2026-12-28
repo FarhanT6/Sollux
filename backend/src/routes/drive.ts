@@ -513,6 +513,12 @@ router.use('/originals',originalQueue(async(tokenId,userId,fileId)=>{
   const auth=await getOAuth2ClientForToken(tokenId,userId);
   const drive=google.drive({version:'v3',auth});
   const {data}=await drive.files.get({fileId,fields:'name,size,mimeType,trashed,version',supportsAllDrives:true},{timeout:30000});
+  if(!data.trashed && data.mimeType==='application/vnd.google-apps.document'){
+    const result=await drive.files.export({fileId,mimeType:'application/pdf'},{responseType:'arraybuffer',timeout:90000});
+    const bytes=Buffer.from(result.data as ArrayBuffer);
+    if(bytes.length>10*1024*1024 || bytes.subarray(0,5).toString()!=='%PDF-')throw Error('Invalid export');
+    return {name:(data.name||'Document')+' (Google Docs export).pdf',bytes};
+  }
   const max=125*1024*1024;
   if(!data.size||Number(data.size)>max||data.trashed||data.mimeType!=='application/pdf')throw Error('Unsupported Drive file');
   if(Number(data.size)>24*1024*1024){
