@@ -1,3 +1,4 @@
+import { PDFDocument } from 'pdf-lib';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../config/db';
@@ -56,6 +57,7 @@ const ConfirmSchema = z.object({
   propertyId: z.string().optional().nullable(),
   category:   z.enum(['UTILITY', 'INSURANCE', 'TAX', 'LEGAL', 'HOA', 'EXPENSE_RECEIPT', 'LEASE', 'APPLICATION', 'IDENTITY', 'SCREENING', 'MAINTENANCE', 'OTHER']),
   title:      z.string().min(1),
+  archiveOnly: z.boolean().optional(),
   pageCount:  z.number().int().min(1).default(1),
   notes:      z.string().optional().nullable(),
 });
@@ -71,6 +73,17 @@ router.post('/', async (req, res, next) => {
     }
 
     const buffer = Buffer.from(data.fileData, 'base64');
+    let pages = data.pageCount;
+    if (data.archiveOnly) {
+      if (!data.propertyId || buffer.subarray(0, 5).toString() !== '%PDF-')
+        return res.status(400).json({ error: 'Choose a property and a PDF.' });
+      try {
+        pages = (await PDFDocument.load(buffer, { updateMetadata: false })).getPageCount();
+        if (pages < 1) throw Error('Empty PDF');
+      } catch {
+        return res.status(400).json({ error: 'Could not count pages. Check for a damaged or password-protected PDF.' });
+      }
+    }
     const key = `${req.dbUserId}/documents/${data.propertyId || 'unfiled'}/${Date.now()}_${sanitizeFilename(data.filename || 'scan.pdf')}`;
     const s3Url = await uploadDocument(key, buffer);
 
@@ -82,8 +95,8 @@ router.post('/', async (req, res, next) => {
         title:      data.title,
         s3Key:      key,
         s3Url,
-        pageCount:  data.pageCount,
-        sourceType: 'SCAN',
+        pageCount:  pages,
+        sourceType: data.archiveOnly ? 'ARCHIVE' : 'SCAN',
         notes:      data.notes || null,
       },
     });
