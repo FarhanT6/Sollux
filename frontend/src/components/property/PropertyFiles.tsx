@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { getPropertyFiles, openPropertyFile, confirmScannedDocument, deleteDocument, fileDocument, type PropertyFile, type DocumentFiling } from '../../api/client';
+import { getArchiveReview, getPropertyFiles, openPropertyFile, confirmScannedDocument, deleteDocument, fileDocument, type PropertyFile, type DocumentFiling } from '../../api/client';
 import { DOCUMENT_CATEGORY_LABELS, type DocumentCategory } from '../../types';
 import { fmtDate } from '../../lib/date';
 import { openFetched } from '../../lib/native';
@@ -42,6 +42,8 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [uploadAs, setUploadAs] = useState<DocumentCategory>('INSURANCE');
+  const [archiveOnly, setArchiveOnly] = useState(false);
+  const [result, setResult] = useState('');
   const [uploading, setUploading] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   // What reading an upload did: put on an account's policy, no account for it, or a bill left here.
@@ -68,6 +70,55 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
     if (!f.uploaded || !confirm(`Delete ${f.title}?`)) return;
     await deleteDocument(f.ref.split(':')[1]);
     setFiles(prev => (prev ?? []).filter(x => x.ref !== f.ref));
+  }
+  // No filing calls in archive mode, even when the category is Insurance.
+  async function importFiles(batch: File[]) {
+    if (!batch.length) return;
+    if (!archiveOnly) return upload(batch[0]);
+    setUploading(true); setNote(null); setFiled(null); setResult('');
+    let saved = 0, duplicates = 0;
+    const failedNames: string[] = [];
+    try {
+      for (const [i,file] of batch.entries()) {
+        setResult('Archiving ' + (i+1) + ' of ' + batch.length);
+        try {
+          if (file.size > 35*1024*1024 || await file.slice(0, 5).text() !== '%PDF-') {
+            failedNames.push(file.name + ' (requires PDF up to 35 MB)'); continue;
+          }
+          const fileData = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onerror = () => reject(reader.error);
+            reader.onload = () => resolve(String(reader.result).split(',')[1]);
+            reader.readAsDataURL(file);
+          });
+          const doc = await confirmScannedDocument({fileData, filename:file.name, propertyId,
+            driveSourceId:(file as File & {driveSourceId?:string}).driveSourceId,
+            category:uploadAs, title:file.name, pageCount:1, archiveOnly:true});
+          if (doc.sourceType !== 'ARCHIVE') {
+            setNote('Server archive mode unavailable. Check the last upload before retrying.'); break;
+          }
+          if (doc.duplicate) duplicates++; else saved++;
+        } catch (e) {
+          failedNames.push(file.name + ' (' + describeApiError(e,'check file') + ')');
+        }
+      }
+    } finally {
+      setResult(saved + ' saved · ' + duplicates + ' identical archives skipped · ' + (batch.length-saved-duplicates) + ' unconfirmed');
+      if (failedNames.length) setNote(failedNames.join(' • '));
+      await load();
+      setUploading(false);
+    }
+  }
+
+  async function exportReview(f:PropertyFile) {
+    try {
+      const report = await getArchiveReview(f.ref.split(':')[1]);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
+      link.download = f.title + '.' + report.id.slice(-8) + '.review.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href),30000);
+    } catch (e) { setNote(describeApiError(e,'Review unavailable.')); }
   }
   async function upload(file: File) {
     setUploading(true); setNote(null);
@@ -172,7 +223,10 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
       </div>
       <div className="flex gap-3 flex-shrink-0">
         <button onClick={() => void view(f)} className="text-xs text-amber-400 hover:text-amber-300">View</button>
-        {f.readable && f.kind === 'document' && (
+        {f.kind === 'document' && f.ref.split(':')[1]?.startsWith('arc') && (
+          <button onClick={() => void exportReview(f)} className="text-xs text-amber-400">Export review</button>
+        )}
+        {!archiveOnly && f.readable && f.kind === 'document' && (
           <button onClick={() => void read(f.ref.split(':')[1], true)} disabled={!!reading} className="text-xs text-gray-400 hover:text-white disabled:opacity-50"
             title="Read it: an insurance policy's document goes on its account (term, premium, limits); a bill stays here">
             {reading === f.ref.split(':')[1] ? 'Reading…' : 'Read it'}
@@ -187,15 +241,21 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
     <div>
       <div className="card p-3 mb-4 flex items-center gap-2 flex-wrap">
         <span className="text-xs text-gray-400">Add a document:</span>
-        <select value={uploadAs} onChange={e => setUploadAs(e.target.value as DocumentCategory)} className="input-dark text-xs">
+        <label className="flex items-center gap-2 text-xs">
+          <input type="checkbox" checked={archiveOnly} disabled={uploading || !!reading}
+            onChange={e => { setArchiveOnly(e.target.checked); setResult(''); setNote(null); setFiled(null); }} />
+          Archive and extract PDFs (no AI)
+        </label>
+        {archiveOnly && <span className="text-xs text-gray-400">Saves originals and reads embedded text. Identical archives are skipped. Export review for page details. Scans may need OCR. No balances change. Drive folders include up to 150 PDFs per folder. Choose one category per batch.</span>}
+        <select disabled={uploading} value={uploadAs} onChange={e => setUploadAs(e.target.value as DocumentCategory)} className="input-dark text-xs">
           {UPLOAD_AS.map(c => <option key={c} value={c}>{DOCUMENT_CATEGORY_LABELS[c]}</option>)}
         </select>
         <label className="btn btn-primary text-xs cursor-pointer">
           {uploading ? 'Uploading…' : '+ Import file'}
-          <input type="file" accept="application/pdf,image/*" className="hidden" disabled={uploading}
-            onChange={e => { const f = e.target.files?.[0]; if (f) void upload(f); e.target.value = ''; }} />
+          <input type="file" multiple={archiveOnly} accept={archiveOnly ? "application/pdf" : "application/pdf,image/*"} className="hidden" disabled={uploading}
+            onChange={e => { void importFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
         </label>
-        <DriveButton disabled={uploading} onFiles={fs => void upload(fs[0])} className="btn text-xs disabled:opacity-50" />
+        <DriveButton key={propertyId + String(archiveOnly) + uploadAs} folders={archiveOnly} multiple={archiveOnly} disabled={uploading} onFiles={fs => void importFiles(fs)} className="btn text-xs disabled:opacity-50" />
         <span className="text-xs text-gray-600">or scan from the <Link to="/scan" className="text-amber-400 hover:text-amber-300">Scan</Link> page</span>
       </div>
       <div className="flex items-center gap-2 mb-4 flex-wrap">
@@ -205,6 +265,7 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
         </select>
         <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search: SDG&E, 2024, lease…" className="input-dark text-xs flex-1 min-w-[10rem]" />
       </div>
+      {result && <p role="status" className="text-xs mb-3">{result}</p>}
       {note && <p className="text-xs text-red-400 mb-3">{note}</p>}
       {reading && !filed && <p className="text-xs text-gray-400 mb-3">Reading the document…</p>}
       {filed && (

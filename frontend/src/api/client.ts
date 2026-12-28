@@ -825,9 +825,13 @@ export const analyzeScannedDocument = (fileData: string) =>
     properties: { id: string; address: string; nickname?: string }[];
   }>('/scanned-documents/analyze', { fileData }).then(r => r.data);
 export const confirmScannedDocument = (data: {
+  archiveOnly?: boolean;
+  driveSourceId?: string;
   fileData: string; filename?: string; propertyId?: string | null;
   category: DocumentCategory; title: string; pageCount: number; notes?: string;
-}) => api.post<Document>('/scanned-documents', data).then(r => r.data);
+}) => api.post<Document & {duplicate?:boolean}>('/scanned-documents', data).then(r => r.data);
+export const getArchiveReview = (id:string) =>
+  api.get('/scanned-documents/' + encodeURIComponent(id) + '/archive-review').then(r => r.data);
 export const getDocumentUrl = (id: string) =>
   api.get<{ url: string }>(`/scanned-documents/${id}/url`).then(r => r.data.url);
 
