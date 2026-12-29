@@ -6,6 +6,7 @@ export interface MonthCard {
   memberId: string | null;
   status: string;
   statements: { dueDate: string; minimumPayment: Money | null; closingDate: string; fromEmail: boolean }[];
+  receipts?: {amount:number;day:string;state:string}[];
   notice?: {date:string;due:string;amount:number}|null;
   payments: { proof?:string; corroborated?:boolean; repeat?:boolean; date: string; pending?: boolean; amount: Money }[];
 }

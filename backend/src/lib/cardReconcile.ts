@@ -43,3 +43,39 @@ export function pairReceipts<T extends PaymentProof & {cardId:string;fromBankAcc
   });
   return matches.map(m=>({receipt:m.receipt,payment:m.payment??pool.shift()!}));
 }
+
+export type Receipt = { suffix:string; amount:number; day:string; issuer:string };
+export function readReceipt(auth:string, subject:string, body:string):Receipt|null {
+  if(!/^mx\.google\.com;/i.test(auth.trim()) || !/\bdmarc=pass\b/i.test(auth) ||
+    !/\bdkim=pass\b/i.test(auth) || /return|fail|cancel|revers|scheduled|^fwd:/i.test(subject)) return null;
+  const domain=auth.match(/\bheader\.from=([a-z0-9.-]+)/i)?.[1]?.toLowerCase();
+  const text=body.replace(/&(?:nbsp|shy|#\d+);/gi,' ').replace(/\s+/g,' ');
+  if(/scheduled posting|payment (?:failed|returned|reversed|canceled)/i.test(text))return null;
+  const rules:[string,RegExp][] = [
+    ['wellsfargo.com',/payment posted to your credit card account\s+[X*-]*(\d{4}):?\s*Payment amount:\s*\$\s*([\d,.]+)\s*Date posted:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i],
+    ['servicing.synchrony.com',/Account ending in:\s*(\d{4})\b.{0,420}?Payment Amount:\s*\$\s*([\d,.]+)\s*Processed Date:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i],
+    ['notification.capitalone.com',/Card\s*[.•]*(\d{4})\b.{0,340}?Payment amount:\s*\$\s*([\d,.]+)\s*Posted date:\s*([a-z]+ \d{1,2}, \d{4})/i],
+  ];
+  for(const [issuer,pattern] of rules){
+    if(domain!==issuer)continue;
+    const hit=pattern.exec(text);
+    if(!hit)continue;
+    const amount=Number(hit[2].replace(/,/g,''));
+    const date=new Date(hit[3]+' UTC');
+    if(Number.isFinite(date.getTime()) && Number.isFinite(amount) && amount>0)
+      return {suffix:hit[1],amount,day:date.toISOString().slice(0,10),issuer};
+  }
+  return null;
+}
+
+// One-to-one in both directions. Never infer that a scheduled payment settled.
+export function compareReceipts(rows:PaymentProof[], receipts:Receipt[]){
+  const matches=receipts.map(r=>rows.filter(p=>!p.pending && Number(p.amount)===r.amount &&
+    Math.abs(+p.date-Date.parse(r.day))<=3*86400000));
+  return receipts.map((r,i)=>{
+    const [p]=matches[i];
+    const state=!p?'Not in this month':matches[i].length!==1 || matches.filter(m=>m.includes(p)).length!==1
+      ?'Review overlaps':'Matched';
+    return {amount:r.amount,day:r.day,state};
+  });
+}

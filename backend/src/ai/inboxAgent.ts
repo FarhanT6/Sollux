@@ -1,3 +1,4 @@
+import { readReceipt } from '../lib/cardReconcile';
 /**
  * The inbox agent. Every night (and on "Sync now") it reads each Gmail
  * mailbox the owner connected — bills go to more than one address — and
@@ -276,7 +277,7 @@ export async function runInboxAgent(userId: string, opts: { tokenId?: string } =
         await readPaymentHistory(userId, token, gmail, sum).catch(err => sum.errors.push(`${token.email}: payment history: ${err instanceof Error ? err.message : String(err)}`));
         const since = token.backfillFrom
           ?? (token.lastScanAt ? new Date(token.lastScanAt.getTime() - 24 * 3600 * 1000) : new Date(Date.now() - FIRST_RUN_DAYS * 24 * 3600 * 1000));
-        const q = `after:${Math.floor(since.getTime() / 1000)} -category:promotions -category:social (has:attachment OR subject:(bill OR statement OR invoice OR due OR notice OR premium OR renewal OR tax OR cancellation OR disconnection) OR subject:(zelle OR venmo OR "cash app" OR "apple cash" OR "sent you" OR "paid you" OR "received money" OR "got money" OR "been paid" OR "you sent" OR "you paid") OR from:(venmo.com OR cash.app OR square.com) OR (from:(paypal.com OR apple.com) subject:(transfer OR withdraw OR withdrawn OR "cash out" OR "apple cash" OR added OR "add money" OR "add cash")) OR subject:(${LENDER_PAID_SUBJECTS}))`;
+        const q = `after:${Math.floor(since.getTime() / 1000)} -category:promotions -category:social (has:attachment OR (subject:payment from:(notify.wellsfargo.com OR servicing.synchrony.com OR notification.capitalone.com)) OR subject:(bill OR statement OR invoice OR due OR notice OR premium OR renewal OR tax OR cancellation OR disconnection) OR subject:(zelle OR venmo OR "cash app" OR "apple cash" OR "sent you" OR "paid you" OR "received money" OR "got money" OR "been paid" OR "you sent" OR "you paid") OR from:(venmo.com OR cash.app OR square.com) OR (from:(paypal.com OR apple.com) subject:(transfer OR withdraw OR withdrawn OR "cash out" OR "apple cash" OR added OR "add money" OR "add cash")) OR subject:(${LENDER_PAID_SUBJECTS}))`;
 
         const ids: string[] = [];
         let pageToken: string | undefined;
@@ -339,6 +340,22 @@ export async function runInboxAgent(userId: string, opts: { tokenId?: string } =
             }
             return out.join('\n');
           };
+
+          // Supplemental, read-only evidence. No card writes, no stored email body.
+          if (/payment/i.test(subject) && /@(notify\.wellsfargo\.com|servicing\.synchrony\.com|notification\.capitalone\.com)\b/i.test(from)) {
+            try {
+              const html = await textOf('text/html');
+              const receipt = readReceipt(header(msg,'Authentication-Results'),subject,html ? htmlToText(html) : await textOf('text/plain'));
+              if(receipt) {
+                const matched = await db.creditCard.findMany({where:{userId,last4:receipt.suffix},select:{id:true},take:2});
+                if(matched.length===1){
+                  const key='issuer-receipt:'+userId+':'+receipt.day.slice(0,7)+':'+(rfcMessageId||messageId);
+                  const value=JSON.stringify({...receipt,cardId:matched[0].id});
+                  await db.appSetting.upsert({where:{key},create:{key,value},update:{value}});
+                }
+              }
+            } catch { sum.errors.push('A card receipt could not be compared.'); }
+          }
 
           // "JORDAN SAMPLE sent you $1,850.00": a tenant's payment, before the
           // receipt rule below (a bank's "Zelle payment received" is not a bill
