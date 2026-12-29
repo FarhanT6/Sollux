@@ -9,7 +9,7 @@ import type { BankAccount } from '../types';
 export function bankAccountLabel(b: Pick<BankAccount, 'name' | 'last4' | 'bank' | 'accountType'> & { ownerLabel?: string | null; cardNetwork?: string | null; cardExpiry?: string | null }): string {
   const isCard = b.accountType === 'CREDIT_CARD' || b.accountType === 'DEBIT_CARD';
   const parts = [b.name];
-  const id = [isCard ? (b.cardNetwork || (b.accountType === 'CREDIT_CARD' ? 'Credit' : 'Debit')) : null, b.last4 ? `••${b.last4}` : null].filter(Boolean).join(' ');
+  const id = [isCard ? (b.cardNetwork || (b.accountType === 'CREDIT_CARD' ? 'Credit' : 'Debit')) : null, b.last4 && !b.name.includes(b.last4) ? `••${b.last4}` : null].filter(Boolean).join(' ');
   if (id) parts.push(id);
   if (b.ownerLabel) parts.push(b.ownerLabel);
   return parts.join(' · ');

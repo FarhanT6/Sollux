@@ -1707,6 +1707,23 @@ export const getPriceChanges = (propertyId?: string) =>
 // Utility payments
 export const getPayments = (params: { utilityAccountId?: string; propertyId?: string }) =>
   api.get<Payment[]>('/payments', { params }).then(r => r.data);
+/** One bill payment as it left the account: the parts split over several bills are one. */
+export interface PaidFromPayment {
+  id: string; ids: string[]; date: string; at: string; amount: number; fee: number; status: string; accountId: string | null; /** Sollux found the account among the bank's own lines. */ byBank: boolean;
+  company: string; group: string; category: string; personal: boolean; utilityAccountId: string; propertyId: string; property: string;
+  bills: number; bill: { statementDate: string | null; billingPeriodEnd: string | null; dueDate: string | null } | null; method: string | null; confirmation: string | null; notes: string | null;
+  /** Where this bill account is usually paid from, when this payment's account is not known. */ usual: string | null;
+}
+export interface PaidFromAccount {
+  id: string; ids: string[]; name: string; last4: string | null; bank: string | null; accountType: BankAccount['accountType']; ownerLabel: string | null; cardNetwork: string | null; isActive: boolean; connected: boolean;
+  last: { date: string; at: string; company: string; amount: number } | null;
+}
+export interface PaidFromT { from: string; to: string; payments: PaidFromPayment[]; accounts: PaidFromAccount[]; canLook: boolean }
+/** The bills paid between two days, with the account or card each came from. */
+export const getPaidFrom = (from: string, to: string) => api.get<PaidFromT>('/payments/paid-from', { params: { from, to } }).then(r => r.data);
+export const setPaidFrom = (items: { ids: string[]; accountId: string | null }[]) => api.post<{ set: number }>('/payments/paid-from', { items }).then(r => r.data);
+/** Look among the bank's lines since a day for the payments with no account. */
+export const findPaidFrom = (from: string) => api.post<{ found: number; notes: string[] }>('/payments/paid-from/find', { from }, { timeout: 120_000 }).then(r => r.data);
 export const updatePayment = (id: string, data: any) =>
   api.patch<Payment>(`/payments/${id}`, data).then(r => r.data);
 export const deletePayment = (id: string) =>

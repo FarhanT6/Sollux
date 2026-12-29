@@ -25,6 +25,7 @@ const TABLE: [RegExp, PhoneRoute | ((m: RegExpMatchArray) => PhoneRoute)][] = [
   [/^\/properties\/[^/]+$/, { title: 'Property', back: '/properties', backLabel: 'Bills' }],
 
   // Under Payments / Finances.
+  [/^\/payments\/made$/, { title: 'Bills paid', back: '/payments', backLabel: 'Payments' }],
   [/^\/payments\/priorities$/, { title: 'Pay First', back: '/payments', backLabel: 'Payments' }],
   [/^\/loans\/[^/]+$/, { title: 'Loan', back: '/finances?tab=loans', backLabel: 'Loans' }],
 

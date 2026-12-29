@@ -13,6 +13,8 @@ import { applyPaymentToPlan, unapplyPaymentFromPlan, applyPaymentToLoan, unapply
 import { dropStatementTwins } from '../services/statementPaymentTwins';
 import { rememberAutopayRemoved } from '../services/autopay';
 import { pendingForBillPayment, dropBillPaymentPending } from '../services/pendingMoney';
+import { BY_OWNER, fillPaidFrom, fillPaidFromQuietly, paidFrom, setPaidFrom } from '../services/paidFrom';
+import { refreshBankLines } from '../services/bankLines';
 
 const router = Router();
 router.use(attachDbUser);
@@ -84,6 +86,36 @@ router.get('/', async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+// ── Paid from: which bank account or card the bills were paid from (services/paidFrom.ts) ──
+const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+router.get('/paid-from', async (req, res, next) => {
+  try {
+    const q = z.object({ from: Day, to: Day }).safeParse(req.query);
+    if (!q.success || q.data.to < q.data.from) return res.status(400).json({ error: 'Give the first and last day.' });
+    res.json(await paidFrom(req.dbUserId!, q.data.from, q.data.to));
+  } catch (err) { next(err); }
+});
+
+// The account some payments came from, one or several at once. Nothing else about them changes.
+router.post('/paid-from', async (req, res, next) => {
+  try {
+    const { items } = z.object({ items: z.array(z.object({ ids: z.array(z.string()).min(1).max(500), accountId: z.string().nullable() })).min(1).max(500) }).parse(req.body);
+    const set = await setPaidFrom(req.dbUserId!, items);
+    if (set == null) return res.status(404).json({ error: 'Bank account not found' });
+    if (!set) return res.status(404).json({ error: 'Payment not found' });
+    res.json({ set });
+  } catch (err) { next(err); }
+});
+
+// Look for the accounts at the bank now: its lines since the first day, then every payment with none.
+router.post('/paid-from/find', async (req, res, next) => {
+  try {
+    const { from } = z.object({ from: Day }).parse(req.body);
+    const feed = await refreshBankLines(req.dbUserId!, new Date(Date.parse(from) - 7 * 86_400_000).toISOString().slice(0, 10), { force: true });
+    res.json({ found: await fillPaidFrom(req.dbUserId!), notes: feed.filter(f => !f.ok).map(f => `${f.bank}: ${f.message}`) });
+  } catch (err) { next(err); }
 });
 
 /** The fees a request adds: its list by kind, else its single late fee. */
@@ -256,6 +288,8 @@ router.post('/', async (req, res, next) => {
     await dropStatementTwins(payment.utilityAccountId).catch(() => {});
     // A term's insurance premium it paid becomes a bill a month of the term.
     if (fields.statementId) await spreadPaidTerms({ utilityAccountId: fields.utilityAccountId }).catch(() => 0);
+    // Logged without its account: the bank may show it already.
+    if (!fields.bankAccountId) void fillPaidFromQuietly(req.dbUserId!);
     res.status(201).json({ ...payment, planApplied: planApplied > 0 ? planApplied : null, loanApplied: loanApplied > 0 ? loanApplied : null });
   } catch (err) {
     next(err);
@@ -306,6 +340,8 @@ router.patch('/:id', async (req, res, next) => {
         lateFeeAdded: newFees.length ? feesTotal(newFees) : null,
         feesAddedJson: newFees.length ? (newFees as any) : Prisma.DbNull,
         ...(fields.paymentDate ? { paymentDate: new Date(fields.paymentDate) } : {}),
+        // The account set or cleared here is the owner's word: never found at the bank over it.
+        ...(data.bankAccountId !== undefined && (data.bankAccountId || null) !== existing.bankAccountId ? { accountBy: BY_OWNER, bankLineId: null } : {}),
       },
       include: { bankAccount: { select: { id: true, name: true, bank: true, last4: true, accountType: true, ownerLabel: true, cardNetwork: true } } },
     });

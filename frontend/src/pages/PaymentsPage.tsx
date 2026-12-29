@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import PaidFrom from '../components/payments/PaidFrom';
 import { getPayments } from '../api/client';
 import type { Payment } from '../types/index';
 import { PageHeader, Pill, EmptyState, Skeleton, LoadFailed } from '../components/ui';
@@ -59,7 +60,24 @@ function groupPayments(payments: Payment[]): PropertyGroup[] {
   return result;
 }
 
-export default function PaymentsPage({ embedded }: { embedded?: boolean } = {}) {
+/** The payments made: by the account or card they came from, or by the property and company they paid. */
+export default function PaymentsPage() {
+  const [params, setParams] = useSearchParams();
+  const by = params.get('by') === 'property' ? 'property' : 'account';
+  const go = (v: string) => { const n = new URLSearchParams(params); if (v === 'property') n.set('by', v); else n.delete('by'); setParams(n, { replace: true }); };
+  return (
+    <>
+      <div className="flex gap-4 mb-4 text-sm">
+        {[['account', 'By account or card'], ['property', 'By property']].map(([k, l]) => (
+          <button key={k} onClick={() => go(k)} aria-pressed={by === k} className={by === k ? 'text-white font-medium' : 'text-gray-500 hover:text-gray-300'}>{l}</button>
+        ))}
+      </div>
+      {by === 'account' ? <PaidFrom /> : <PaymentsByProperty embedded />}
+    </>
+  );
+}
+
+function PaymentsByProperty({ embedded }: { embedded?: boolean } = {}) {
   const [payments, setPayments] = useState<Payment[]>([]);
   const [loading, setLoading] = useState(true);
 

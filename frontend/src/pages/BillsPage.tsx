@@ -458,7 +458,7 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
  */
 const VIEWS = [
   { key: 'sheet', label: 'By month', subtitle: 'Every account and loan, month by month — what is paid, what is due, what is late', render: () => <BillsSheet /> },
-  { key: 'payments', label: 'Payments', subtitle: 'Payments made against utility accounts, grouped by provider', render: () => <PaymentsPage embedded /> },
+  { key: 'payments', label: 'Payments', subtitle: 'What was paid, and which bank account or card it came from', render: () => <PaymentsPage /> },
   { key: 'fees', label: 'Fees', subtitle: 'Late fees and any other bill line, across every property', render: () => <FeesSummaryPage embedded /> },
   // Archive taken off for now: DocumentsPage is kept to bring it back; statements and PDFs stay on each account.
 ];

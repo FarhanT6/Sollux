@@ -1352,6 +1352,19 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
       'Money → Where it went → Start from money that came in: $60,000 · Check from the land sale');
   }
 
+  // Three bills paid lately whose payments were logged without saying from where; the bank's lines for the first two
+  // are added with the cards below, the third is left for the owner to set.
+  const noAccount = await (async () => {
+    const op = await db.bankAccount.findFirst({ where: { userId, name: 'Operating Checking' }, select: { id: true } });
+    const lately = op ? await db.payment.findMany({
+      where: { utilityAccount: { property: { userId }, isPersonal: false }, bankAccountId: op.id, splitGroupId: null, status: 'PAID', NOT: { paymentMethod: 'AUTOPAY' }, paymentDate: { gte: addDays(TODAY, -40), lte: addDays(TODAY, -2) } },
+      orderBy: { paymentDate: 'desc' }, include: { utilityAccount: { select: { providerName: true } } },
+    }) : [];
+    const three = lately.filter((p, i) => lately.findIndex(x => x.utilityAccount.providerName === p.utilityAccount.providerName) === i).slice(0, 3);
+    await db.payment.updateMany({ where: { id: { in: three.map(p => p.id) } }, data: { bankAccountId: null } });
+    return three;
+  })();
+
   // ── The bank check: every line of the operating account, squared against its balance, and what left with no record ──
   // Lines built from the demo's own records (rent into the account, bills and loans paid from it, the land-sale check,
   // the demolition, the TapTap transfer), plus what Sollux has no record of: card payments, Zelle to someone, a check,
@@ -1469,6 +1482,13 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
           await db.bankLine.create({ data: { userId, bankAccountId: acct.id, plaidTransactionId: `demo-${userId}-cl-${++k}`, date, amount, name, category, detailedCategory } });
           posted = r2(posted + amount);
         }
+        // A utility bill paid with this card, logged without its account: found here.
+        const byCard = noAccount[0];
+        if (byCard) {
+          const amount = r2(Number(byCard.amount) + Number(byCard.feeAmount ?? 0));
+          await db.bankLine.create({ data: { userId, bankAccountId: acct.id, plaidTransactionId: `demo-${userId}-cl-${++k}`, date: byCard.paymentDate, amount, name: `${byCard.utilityAccount.providerName.toUpperCase()} BILL PAY`, category: 'RENT_AND_UTILITIES' } });
+          if (byCard.paymentDate > visa.statements[0].closingDate) posted = r2(posted + amount);
+        }
         await db.bankLine.create({ data: { userId, bankAccountId: acct.id, plaidTransactionId: `demo-${userId}-cl-${++k}`, date: TODAY, amount: 27.6, name: 'SOFTWARE SUBSCRIPTION', category: 'GENERAL_SERVICES', pending: true } });
         const owed = r2(Number(visa.statements[0].newBalance) + posted), limit = Number(visa.creditLimit);
         await db.bankBalance.create({ data: { bankAccountId: acct.id, asOfDate: TODAY, balance: owed, available: r2(limit - owed - 27.6), creditLimit: limit, source: 'plaid', syncedAt: new Date() } });
@@ -1483,8 +1503,13 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
         await db.creditCard.update({ where: { id: rosa.id }, data: { currentBalance: r2(Number(rosa.statements[0].newBalance) + 71.3), balanceAsOf: after(rosa, 4), balanceSetAt: after(rosa, 5) } });
         await db.cardTransaction.create({ data: { cardId: rosa.id, date: TODAY, description: 'Pharmacy', amount: 18.4, kind: 'PURCHASE', category: 'Medical' } });
       }
+      const byChecking = noAccount[1];
+      if (byChecking) await db.bankLine.create({ data: { userId, bankAccountId: operating.id, plaidTransactionId: `demo-${userId}-pfrom`, date: addDays(byChecking.paymentDate, 1), amount: r2(Number(byChecking.amount) + Number(byChecking.feeAmount ?? 0)), name: `${byChecking.utilityAccount.providerName.toUpperCase()} WEB PMT PPD ID: 9000000001`, category: 'RENT_AND_UTILITIES' } });
       const { syncCards } = await import('../services/cardFeed');
       await syncCards(userId);
+      scn('paid-from', 'Which account or card paid each bill',
+        `Bills → Payments lists each bank account and card a bill was paid from, the last used first with its latest payment; choose one to see what it paid lately, in a week, a month, a year or between two dates, by company. Three payments were logged without an account: ${noAccount.map(p => p.utilityAccount.providerName).join(', ')}. The first was found on Business Cash Visa’s own transactions and the second on Operating Checking’s (“found at the bank”); the last is under No account set, with the account that bill is usually paid from one tap away, or set several at once.`,
+        'Bills → Payments');
       scn('card-now', 'A credit card between statements',
         'A card’s balance follows its use after the statement closes: Since the statement on each card adds what was charged, credited and paid, and the next statement takes those lines over. Business Cash Visa is connected to its bank: its own balance, its purchases and a refund, one still pending. The Home Improvement Card is kept by hand: a purchase and a refund typed in, and a $60.00 payment Sollux saw leave Operating Checking. Rosa’s Rewards Mastercard has its balance set from the app, with a purchase since on top. Every payment, transaction and statement figure has Edit.',
         'Personal → Credit cards → open a card');

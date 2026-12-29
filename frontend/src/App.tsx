@@ -22,6 +22,7 @@ const LandingPage = lazyPage(() => import('./pages/LandingPage'));
 const MoreScreen = lazyPage(() => import('./pages/phone/MoreScreen'), { prefetch: true });
 const UtilitiesScreen = lazyPage(() => import('./pages/phone/UtilitiesScreen'), { prefetch: true });
 const FinancesScreen = lazyPage(() => import('./pages/phone/FinancesScreen'), { prefetch: true });
+const PaidFromScreen = lazyPage(() => import('./pages/phone/PaidFromScreen'));
 const PaymentsScreen = lazyPage(() => import('./pages/phone/PaymentsScreen'), { prefetch: true });
 const UtilityDetailPage = lazyPage(() => import('./pages/UtilityDetailPage'), { prefetch: true });
 const InsightsPage = lazyPage(() => import('./pages/InsightsPage'), { prefetch: true });
@@ -60,6 +61,12 @@ const PortalHomePage = lazyPage(() => import('./pages/portal/PortalHomePage'));
 const PortalRepairsPage = lazyPage(() => import('./pages/portal/PortalRepairsPage'));
 const PortalRepairPage = lazyPage(() => import('./pages/portal/PortalRepairsPage').then(m => ({ default: m.PortalRepairPage })));
 const PortalPaymentsPage = lazyPage(() => import('./pages/portal/PortalPaymentsPage'));
+
+/** The bills paid by account, on a computer: a tab of Bills, opened on the account and days in the link. */
+function PaidDesktop() {
+  const { search } = useLocation();
+  return <Navigate to={`/bills?view=payments${search ? `&${search.slice(1)}` : ''}`} replace />;
+}
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isSignedIn, isLoaded } = useAuth();
@@ -182,6 +189,7 @@ export default function App() {
           {/* Standalone pages */}
           {/* On a computer, payments live on Bills (the pay planner and pay-first are off for now). */}
           <Route path="payments" element={<Responsive phone={<PaymentsScreen />} desktop={<Navigate to="/bills?view=payments" replace />} />} />
+          <Route path="payments/made" element={<Responsive phone={<PaidFromScreen />} desktop={<PaidDesktop />} />} />
           <Route path="payments/priorities" element={<Responsive phone={<PaymentPrioritiesPage />} desktop={<Navigate to="/bills" replace />} />} />
           {/* ClickUp operations went unused and had no way in; the address goes home. */}
           <Route path="operations" element={<Navigate to="/dashboard" replace />} />

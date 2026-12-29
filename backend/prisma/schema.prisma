@@ -511,6 +511,11 @@ model Payment {
   // Which of the owner's accounts the bill was paid from.
   bankAccountId      String?
   bankAccount        BankAccount?   @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+  /// How the account is known, when it was not given as the payment was logged: BANK, Sollux found the payment among
+  /// that account's own lines (`bankLineId`: the bank line, or cardtxn:<id> on a card's statement); OWNER, set or
+  /// cleared by the owner later, never filled in again (services/paidFrom.ts).
+  accountBy          String?
+  bankLineId         String?
   notes              String?
   createdAt          DateTime       @default(now())
 
