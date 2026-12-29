@@ -60,7 +60,7 @@ export default function Reconciliation({cards,title,refresh,month,today}:{
       <p className="text-xs text-gray-400">Use verified issuer records only for {month}. Never enter full card numbers. Receipt pairs require two matching posted bank rows. Payments already recorded are protected.</p>
       <button className="btn btn-secondary text-xs" disabled={busy}>Preview match</button>
       {preview && <p role="status">{saved?'Checked · ':''}{preview}</p>}
-      {!saved && /^(Allocate |Save |Add )/.test(preview) && <button type="button" className="btn btn-primary" disabled={busy} onClick={()=>void run(true)}>Apply verified evidence</button>}
+      {!saved && /^(Allocate |Save |Add |Move )/.test(preview) && <button type="button" className="btn btn-primary" disabled={busy} onClick={()=>void run(true)}>Apply verified evidence</button>}
     </form>
   </details>;
 }

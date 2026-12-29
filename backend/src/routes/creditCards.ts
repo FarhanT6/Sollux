@@ -247,7 +247,7 @@ router.post('/reconcile', async (req,res,next)=>{
     const bankDate=new Date(params.bankDate??params.date);
     const ids=targets.map(t=>t.id);
     const result=await db.$transaction(async tx=>{
-      const cards=await tx.creditCard.findMany({where:{userId,id:{in:ids}},select:{id:true,memberId:true,name:true,last4:true}});
+      const cards=await tx.creditCard.findMany({where:{userId,id:{in:ids}},select:{id:true,memberId:true,name:true,last4:true,issuer:true}});
       if(cards.length!==ids.length || new Set(cards.map(c=>c.memberId)).size!==1) return 'Review account selection and ownership.';
       const cardId=ids[0];
       const ref=targets[0].ref;
@@ -265,6 +265,36 @@ router.post('/reconcile', async (req,res,next)=>{
           return 'Save remaining amount separately from original minimum.';
         }
         if(params.balance==null)return 'Statement balance required.';
+        // A truncated suffix is not evidence by itself. Only move an exact,
+        // unedited email with an independently supplied full-card summary.
+        const target=cards[0];
+        const suffix=target.last4?.length===4 ? target.last4.slice(1) : null;
+        if(suffix){
+          const candidates=await tx.creditCard.findMany({
+            where:{userId,memberId:target.memberId,last4:{endsWith:suffix}},
+            select:{id:true,last4:true,name:true,issuer:true},
+          });
+          const other=candidates.find(c=>c.last4===suffix);
+          if(other){
+            const dup=await tx.cardStatement.findFirst({where:{cardId:other.id,dueDate}});
+            if(dup){
+              const words=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]/g,'');
+              const brand=words(other.name.replace(/[•·]+\s*\d+$/,''));
+              const valid=candidates.length===2 && brand.length>=6 && words(target.name).includes(brand)
+                && dup.fromEmail && !dup.ownerEdited && +dup.closingDate===+date
+                && dup.minimumPayment!=null && Number(dup.minimumPayment)===amount && Number(dup.newBalance)===params.balance;
+              if(!valid || await tx.cardPayment.count({where:{OR:[{statementId:dup.id},{postedStatementId:dup.id}]}})
+                || await tx.cardTransaction.count({where:{statementId:dup.id}})) return 'Check abbreviated card record before proceeding.';
+              if(apply){
+                await tx.cardStatement.update({where:{id:dup.id},data:{cardId}});
+                await tx.appSetting.upsert({where:{key:'card-alias:'+userId+':'+other.id},
+                  create:{key:'card-alias:'+userId+':'+other.id,value:cardId},update:{value:cardId}});
+                await tx.appSetting.create({data:{key:'card-proof:'+dup.id,value:JSON.stringify({ref,previous:other.id,cardId})}});
+              }
+              return 'Move matching email from '+other.name+' to '+target.name+'. Keep both accounts and use the verified suffix mapping on later imports.';
+            }
+          }
+        }
         if(apply) await tx.appSetting.create({data:{key:"card-evidence:"+userId+":"+cardId+":"+params.due,value:JSON.stringify({ref,date:params.date,amount,balance:params.balance})}});
         if(apply) await tx.cardStatement.create({data:{cardId,closingDate:date,dueDate,fromEmail:true,
           minimumPayment:amount,newBalance:params.balance}});
