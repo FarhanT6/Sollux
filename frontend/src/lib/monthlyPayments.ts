@@ -6,7 +6,8 @@ export interface MonthCard {
   memberId: string | null;
   status: string;
   statements: { dueDate: string; minimumPayment: Money | null; closingDate: string; fromEmail: boolean }[];
-  payments: { date: string; pending?: boolean; amount: Money }[];
+  notice?: {date:string;due:string;amount:number}|null;
+  payments: { proof?:string; corroborated?:boolean; repeat?:boolean; date: string; pending?: boolean; amount: Money }[];
 }
 
 export function shiftMonth(month: string, delta: number) {
