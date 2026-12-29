@@ -202,12 +202,12 @@ function LoansTab({ member, whose }: { member?: string; whose?: (memberId?: stri
   useDataRefresh(() => { void getLoans({ isPersonal: true, member }).then(l => setLoans(l as any)).catch(() => {}); });
   if (loans == null) return <p className="text-sm text-gray-500">Loading…</p>;
   if (!loans.length) return <EmptyState title="No personal loans" body="Auto loans, student loans and personal loans marked Personal on the Loans tab appear here." />;
-  const total = loans.reduce((t, l: any) => t + Number(l.currentBalance ?? 0), 0);
-  const monthly = loans.reduce((t, l: any) => t + Number(l.monthlyPayment ?? 0), 0);
+  const total = loans.filter(l=>l.isActive).reduce((t, l: any) => t + Number(l.currentBalance ?? 0), 0);
+  const monthly = loans.filter(l=>l.isActive).reduce((t, l: any) => t + Number(l.monthlyPayment ?? 0), 0);
   if (phone) return (
     <Section header={`${fmtMoney(total)} owed · ${fmtMoney(monthly)} a month`}>
       {loans.map((l: any) => (
-        <Row key={l.id} to={`/loans/${l.id}`} title={l.lender}
+        <Row key={l.id} to={`/loans/${l.id}`} title={l.lender+(l.isActive?'':' · Closed')}
           subtitle={[String(l.loanType).replace('_', ' ').toLowerCase(), l.interestRate != null ? `${Number(l.interestRate)}%` : null, l.monthlyPayment != null ? `${fmtMoney(l.monthlyPayment)}/mo` : null].filter(Boolean).join(' · ')}
           value={<span className="strong">{l.currentBalance != null ? fmtMoney(l.currentBalance) : '—'}</span>} />
       ))}
@@ -216,14 +216,14 @@ function LoansTab({ member, whose }: { member?: string; whose?: (memberId?: stri
   return (
     <div>
       <div className="grid grid-cols-2 gap-3 mb-4 max-w-md">
-        <div className="stat-card"><p className="text-xs text-gray-500">Owed</p><p className="text-lg font-semibold text-white">{fmtMoney(total)}</p></div>
-        <div className="stat-card"><p className="text-xs text-gray-500">Monthly payments</p><p className="text-lg font-semibold text-white">{fmtMoney(monthly)}</p></div>
+        <div className="stat-card"><p className="text-xs text-gray-500">Owed on active loans</p><p className="text-lg font-semibold text-white">{fmtMoney(total)}</p></div>
+        <div className="stat-card"><p className="text-xs text-gray-500">Active monthly payments</p><p className="text-lg font-semibold text-white">{fmtMoney(monthly)}</p></div>
       </div>
       <div className="card overflow-x-auto">
         <table className="table-base">
           <thead><tr><th className="pl-4">Lender</th><th>Type</th><th className="text-right">Balance</th><th className="text-right">Rate</th><th className="text-right">Monthly</th><th className="pr-4"></th></tr></thead>
           <tbody>{loans.map((l: any) => (
-            <tr key={l.id}><td className="pl-4 text-white">{l.lender}{whose?.(l.memberId) && <span className="ml-2 text-xs px-1.5 py-0.5 rounded bg-white/5 text-gray-400">{whose(l.memberId)}</span>}</td><td className="text-gray-400">{String(l.loanType).replace('_', ' ').toLowerCase()}</td>
+            <tr key={l.id}><td className="pl-4 text-white">{l.lender}{!l.isActive && " · Closed"}{whose?.(l.memberId) && <span className="ml-2 text-xs px-1.5 py-0.5 rounded bg-white/5 text-gray-400">{whose(l.memberId)}</span>}</td><td className="text-gray-400">{String(l.loanType).replace('_', ' ').toLowerCase()}</td>
               <td className="text-right">{l.currentBalance != null ? fmtMoney(l.currentBalance) : '—'}</td><td className="text-right text-gray-400">{l.interestRate != null ? `${Number(l.interestRate)}%` : '—'}</td>
               <td className="text-right">{l.monthlyPayment != null ? fmtMoney(l.monthlyPayment) : '—'}</td><td className="pr-4 text-right"><Link to={`/loans/${l.id}`} className="text-xs text-gray-500 hover:text-gray-300">Open</Link></td></tr>
           ))}</tbody>
@@ -249,7 +249,7 @@ function OverviewTab({ cards, summary, go, member, people, ownerLabel, pick, rel
   const [loans, setLoans] = useState<any[]>([]);
   const [spent, setSpent] = useState<{ month: number; last: number } | null>(null);
   useEffect(() => {
-    void getLoans({ isPersonal: true, member }).then(l => setLoans(l as any));
+    void getLoans({ isPersonal: true, member }).then(l => setLoans(l.filter(x=>x.isActive)));
     void getExpenses({ isPersonal: true, member } as any).then((ex: any[]) => {
       const now = new Date(); const ym = (d: Date) => `${d.getFullYear()}-${d.getMonth()}`;
       const last = new Date(now.getFullYear(), now.getMonth() - 1, 1);
