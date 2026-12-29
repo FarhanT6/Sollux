@@ -1,5 +1,5 @@
 import MonthlyPayments from '../components/cards/MonthlyPayments';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { getCreditCards, getCreditHealth, type CreditHealthT, createCardFromBankAccount, getLoans, getExpenses, getHousehold, assignToMember, type CreditCardT, type CardsSummary, type HouseholdT } from '../api/client';
 import PeopleDialog from '../components/household/PeopleDialog';
@@ -387,26 +387,45 @@ export default function PersonalPage() {
   const [hh, setHh] = useState<HouseholdT | null>(null);
   const people = hh?.members ?? [];
   const [managing, setManaging] = useState(false);
-  const loadPeople = () => { forgetHousehold(); return getHousehold().then(setHh).catch(() => setHh(null)); };
+  const [peopleError, setPeopleError] = useState(false);
+  const loadPeople = () => {
+    forgetHousehold();
+    return getHousehold().then(h => { setHh(h); setPeopleError(false); })
+      .catch(() => setPeopleError(true));
+  };
   // "Me" is whoever is signed in; the owner shows by name to a person with their own login.
   const label = (memberId: string | null) => whoLabel(hh, memberId);
   const ownerLabel = label(null);
   useEffect(() => { void loadPeople(); }, []);
   useDataRefresh(() => { void loadPeople(); });
   const rawPerson = params.get('person') ?? 'all';
-  const person = people.length && (rawPerson === 'me' || people.some(p => p.id === rawPerson)) ? rawPerson : 'all';
+  // Never widen a saved filter to Everyone during a slow or failed load.
+  const person = rawPerson || 'all';
+  const missingPerson = !!hh && person !== 'all' && person !== 'me' && !people.some(p=>p.id===person);
   const member = person === 'all' ? undefined : person;
   const whose = (memberId?: string | null) => (person !== 'all' || !people.length ? null : label(memberId ?? null));
   // New records made while one person is shown are theirs.
   const newFor = person === 'all' ? undefined : person === 'me' ? null : person;
-  const [data, setData] = useState<Awaited<ReturnType<typeof getCreditCards>> | null>(null);
-  const reload = async () => setData(await getCreditCards(member));
-  useEffect(() => { setData(null); void reload(); }, [member]);
+  const [loaded, setLoaded] = useState<{scope:string; data:Awaited<ReturnType<typeof getCreditCards>>} | null>(null);
+  const data = loaded?.scope===person ? loaded.data : null;
+  const request = useRef(0);
+  const [cardError,setCardError] = useState(false);
+  const reload = async () => {
+    const id = ++request.current;
+    try {
+      const next = await getCreditCards(member);
+      if (request.current===id) { setLoaded({scope:person,data:next}); setCardError(false); }
+    } catch { if (request.current===id) setCardError(true); }
+  };
+  useEffect(() => { setCardError(false); void reload(); }, [member]);
   useDataRefresh(() => { void reload().catch(() => {}); });
   const go = (t: TabKey) => setParams(p => { p.set('tab', t); return p; }, { replace: true });
   const pick = (p: string) => setParams(cur => { if (p === 'all') cur.delete('person'); else cur.set('person', p); return cur; }, { replace: true });
   const bar = (
     <div className="flex items-center gap-1 flex-wrap">
+      {peopleError && <button className="text-xs text-amber-500" onClick={()=>void loadPeople()}>Household unavailable · Retry</button>}
+      {!hh && !peopleError && <span className="text-xs">Loading household…</span>}
+      {(!hh || missingPerson) && member && <button className="text-xs underline" onClick={()=>pick('all')}>Show everyone</button>}
       {people.length > 0 && [
         { id: 'all', name: 'Everyone' },
         // The signed-in person first, as Me.
@@ -421,10 +440,13 @@ export default function PersonalPage() {
   );
   const dialog = managing && <PeopleDialog onClose={() => setManaging(false)} onChanged={() => { void loadPeople(); void reload(); }} />;
   // Personal bills moved to the Bills page's Personal section.
-  const content = (tab as string) === 'bills' ? <Navigate to="/bills" replace />
+  const content = missingPerson ? <p>That household member is unavailable. Select another person.</p>
+    : member && !hh ? <p>Waiting for household details…</p>
+    : (tab as string) === 'bills' ? <Navigate to="/bills" replace />
     : tab === 'payments' ? <MonthlyPayments positions={data?.cards ?? []} key={person} member={member} whose={whose} />
     : tab === 'expenses' ? <PersonalExpensesPage embedded member={member} newFor={newFor} />
     : tab === 'loans' ? <LoansTab member={member} whose={whose} />
+    : data == null && cardError ? <button onClick={()=>void reload()}>Cards unavailable · Retry</button>
     : data == null ? <p className="text-sm text-gray-500">Loading…</p>
     : tab === 'cards' ? <CardsTab cards={data.cards} summary={data.summary} sources={data.paymentSourceCards} reload={reload} whose={whose} newFor={newFor} member={member} />
     : <OverviewTab cards={data.cards} summary={data.summary} go={go} member={member} people={people.map(p => ({ id: p.id, name: label(p.id) }))} ownerLabel={ownerLabel} pick={pick} reload={() => void reload()} />;
