@@ -5,7 +5,7 @@ import { SetupNudge } from '../components/SetupChecklist';
 import { markLoad } from '../lib/loadTiming';
 import { monthRentDue } from '../lib/rentDue';
 import { rentByDueDate, ordinalDay, pctOf } from '../lib/rentCollected';
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { CategoryGlyph } from '../ios';
 import { Link } from 'react-router-dom';
 import { useUser } from '@clerk/clerk-react';
@@ -45,8 +45,21 @@ export default function DashboardPage() {
   const [loadingActivity, setLoadingActivity] = useState(true);
   const [loadingInsights, setLoadingInsights] = useState(true);
   const [loadingRent, setLoadingRent] = useState(true);
-  const loadAll = useCallback(() => {
-    getDashboardSummary().then(s => { setSummary(s); setSummaryFailed(false); markLoad('shown'); }).catch(() => setSummaryFailed(true)).finally(() => setLoading(false));
+  const revision = useRef(0);
+  const loadAll = useCallback(async () => {
+    const id = ++revision.current;
+    try {
+      const next = await getDashboardSummary();
+      if (revision.current !== id) return;
+      setSummary(next);
+      setSummaryFailed(false);
+      markLoad('shown');
+    } catch {
+      if (revision.current !== id) return;
+      setSummaryFailed(true);
+    }
+    setLoading(false);
+    // Keep secondary cards out of the opening summary's connection queue.
     getRecentActivity().then(setActivity).catch(() => {}).finally(() => setLoadingActivity(false));
     getInsights({ unread: true, limit: 4 }).then(i => setInsights(i.slice(0, 4))).catch(() => {}).finally(() => setLoadingInsights(false));
     // This month's rent only: the whole payment history was most of what the page downloaded.
@@ -60,7 +73,7 @@ export default function DashboardPage() {
       setManualAccounts((ba as any[]).filter((ac: any) => !ac.plaidAccountId && !plaidIds.has(ac.id)));
     });
   }, []);
-  useEffect(() => { loadAll(); }, [loadAll]);
+  useEffect(() => { void loadAll(); return () => { revision.current++; }; }, [loadAll]);
   // A payment logged, a bill marked paid, in another part of the app or another tab: the Overview follows.
   useDataRefresh(loadAll);
 
@@ -90,14 +103,14 @@ export default function DashboardPage() {
         {/* Shut-off and cancellation notices come before everything else. */}
         <UrgentNotices className="mb-5" />
         {/* Everything waiting on the owner, in one list. */}
-        <NeedsYou className="mb-3" />
+        {!loading && <NeedsYou className="mb-3" />}
         {/* The first few to-dos across the properties (Home → To do has them all). */}
-        <TodoPreview className="mb-3" />
-        <SetupNudge className="mb-6" />
+        {!loading && <TodoPreview className="mb-3" />}
+        {!loading && <SetupNudge className="mb-6" />}
         {/* Stats */}
         <p className="section-label mb-2">Portfolio summary</p>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-10">
-          {loading ? Array(4).fill(0).map((_, i) => <Skeleton key={i} className="h-20" />) : (
+          {summaryFailed && !summary ? null : loading ? Array(4).fill(0).map((_, i) => <Skeleton key={i} className="h-20" />) : (
             <>
               <StatCard
                 label="Total due this month"
