@@ -194,6 +194,32 @@ router.get('/health', async (req, res, next) => {
   try { res.json(await creditHealth(req.dbUserId!, memberFilter(req.query.member))); } catch (err) { next(err); }
 });
 
+// A calendar month, independent of the latest cycle and the overview's history caps.
+// CardPayment already reconciles logged payments with statement lines.
+router.get('/monthly-payments', async (req, res, next) => {
+  try {
+    const month = z.string().regex(/^[1-9]\d{3}-(0[1-9]|1[0-2])$/).parse(req.query.month);
+    const start = new Date(month + '-01T00:00:00Z');
+    const end = new Date(start);
+    end.setUTCMonth(end.getUTCMonth() + 1);
+    const range = { gte: start, lt: end };
+    const cards = await db.creditCard.findMany({
+      where: { userId: req.dbUserId!, ...memberFilter(req.query.member) },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      select: {
+        id: true, name: true, last4: true, memberId: true, status: true,
+        openedDate: true, closedDate: true,
+        statements: { where: { dueDate: range }, orderBy: { dueDate: 'asc' },
+          select: { dueDate: true, minimumPayment: true, closingDate: true, fromEmail: true } },
+        payments: { where: { date: range }, orderBy: { date: 'asc' },
+          select: { date: true, amount: true } },
+      },
+    });
+    res.json(cards.filter(c => c.statements.length || c.payments.length ||
+      ((!c.openedDate || c.openedDate < end) && (!c.closedDate || c.closedDate >= start))));
+  } catch (err) { next(err); }
+});
+
 // GET /:id/health — one card's payment history and costs.
 router.get('/:id/health', async (req, res, next) => {
   try {

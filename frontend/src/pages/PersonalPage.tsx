@@ -1,3 +1,4 @@
+import MonthlyPayments from '../components/cards/MonthlyPayments';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { getCreditCards, getCreditHealth, type CreditHealthT, createCardFromBankAccount, getLoans, getExpenses, getHousehold, assignToMember, type CreditCardT, type CardsSummary, type HouseholdT } from '../api/client';
@@ -24,6 +25,7 @@ import { useDataRefresh } from '../lib/dataChanged';
 const TABS = [
   { key: 'overview', label: 'Overview' },
   { key: 'cards', label: 'Credit cards' },
+  { key: 'payments', label: 'Payments' },
   { key: 'expenses', label: 'Expenses' },
   { key: 'loans', label: 'Loans' },
 ] as const;
@@ -420,6 +422,7 @@ export default function PersonalPage() {
   const dialog = managing && <PeopleDialog onClose={() => setManaging(false)} onChanged={() => { void loadPeople(); void reload(); }} />;
   // Personal bills moved to the Bills page's Personal section.
   const content = (tab as string) === 'bills' ? <Navigate to="/bills" replace />
+    : tab === 'payments' ? <MonthlyPayments key={person} member={member} whose={whose} />
     : tab === 'expenses' ? <PersonalExpensesPage embedded member={member} newFor={newFor} />
     : tab === 'loans' ? <LoansTab member={member} whose={whose} />
     : data == null ? <p className="text-sm text-gray-500">Loading…</p>
@@ -428,10 +431,10 @@ export default function PersonalPage() {
   if (phone) return (
     <Screen title="Personal" back onRefresh={reload}>
       <Link to={`/import?personal=${newFor ?? 'me'}`} className="btn btn-primary text-xs" style={{ display: 'inline-block', marginBottom: 12 }}>Add a bill or statement</Link>
-      <Segmented<TabKey> label="Section" value={tab} onChange={t => setParams({ tab: t }, { replace: true })}
+      <Segmented<TabKey> label="Section" value={tab} onChange={go}
         options={TABS.map(t => ({ value: t.key, label: t.key === 'cards' ? 'Cards' : t.label }))} />
       <div style={{ margin: '0 0 14px' }}>{bar}</div>
-      {tab === 'expenses' ? <div className="ios-embedded">{content}</div> : content}
+      {(tab === 'expenses' || tab === 'payments') ? <div className="ios-embedded">{content}</div> : content}
       {dialog}
     </Screen>
   );
