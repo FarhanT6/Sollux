@@ -39,7 +39,11 @@ export function calendar(plan:Plan, labels:Map<string,string>, month:string, tod
   const promos:string[] = [];
   for (const c of cards) {
     const name = labels.get(c.id)!;
-    const statements = cycles(c.statements).sort((a,b)=>a.closingDate.localeCompare(b.closingDate));
+    const statements = cycles(c.statements).map(s=>{
+      if (!s.fromEmail || !s.dueDate) return s;
+      const first = c.statements.filter(t=>t.dueDate===s.dueDate).map(t=>t.closingDate).sort()[0];
+      return {...s,closingDate:first};
+    }).sort((a,b)=>a.closingDate.localeCompare(b.closingDate));
     const last = statements.filter(s=>!s.fromEmail && day(s.closingDate)<=today).pop();
     if (c.introAprEndDate && day(c.introAprEndDate)>=today)
       promos.push(day(c.introAprEndDate)+' · '+name+' · '+(c.introApr ?? '—')+'% intro APR ends');
@@ -49,12 +53,14 @@ export function calendar(plan:Plan, labels:Map<string,string>, month:string, tod
       if (!s.dueDate || !months.includes(s.dueDate.slice(0,7))) return;
       const date = day(s.dueDate);
       const next = statements[i+1];
-      const opening = s.fromEmail ? c.statements.filter(t=>t.dueDate===s.dueDate).map(t=>t.closingDate).sort()[0] : s.closingDate;
+      const opening = s.closingDate;
       const through = date < today ? date : today;
       const amount = sum(c.payments.filter(p=>{
         const d = day(p.date);
         if (p.pending || d>through || p.postedStatementId===s.id) return false;
-        if (p.statementId) return p.statementId===s.id || c.statements.some(t=>t.id===p.statementId && t.dueDate===s.dueDate);
+        // Imports can retain links to an older or a later statement.
+        // Partition by close dates so the same payment never covers two cycles.
+        if (d===day(opening) && i===0 && p.statementId===s.id) return true;
         return d>day(opening) && (!next || d<=day(next.closingDate));
       }).map(p=>cents(p.amount)));
       const due = s.minimumPayment==null ? null : cents(s.minimumPayment);
@@ -101,7 +107,11 @@ export function calendar(plan:Plan, labels:Map<string,string>, month:string, tod
     const until = new Date(Date.parse(today)+days*86400000).toISOString().slice(0,10);
     return sum(rows.filter(r=>!r.date.includes('?') && r.date>=today && r.date<until).map(r=>r.left??0));
   });
-  return {selected,cash,promos:promos.sort(),missing,otherPaid,now:stats(month),previous:stats(prior),
+  const horizon = new Date(Date.parse(today)+30*86400000).toISOString().slice(0,10);
+  const upcoming = rows.filter(r=>!r.date.includes('?') && r.date>=today && r.date<horizon && r.left);
+  const scheduled = cards.flatMap(c=>c.payments.filter(p=>p.date.startsWith(month) && (p.pending || day(p.date)>today))
+    .map(p=>({date:day(p.date),name:labels.get(c.id),amount:cents(p.amount),pending:p.pending})));
+  return {selected,cash,upcoming,scheduled,promos:promos.sort(),missing,otherPaid,now:stats(month),previous:stats(prior),
     due:sum(selected.map(r=>r.due??0)), left:sum(selected.map(r=>r.left??0)),
     cardLeft:sum(selected.filter(r=>r.kind==='Card').map(r=>r.left??0))};
 }

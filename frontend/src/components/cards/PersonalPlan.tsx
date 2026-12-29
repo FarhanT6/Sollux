@@ -42,9 +42,10 @@ export default function PersonalPlan({month,today,member,labels,revision,positio
   }));
   const budget = debt.reduce((n,c)=>n+Math.min(c.balance,c.minimum),0)+amount(extra);
   const cashTotal = plan.cash.filter(c=>cash.includes(c.id)).reduce((n,c)=>n+cents(c.balances[0]?.balance??0),0);
-  const cardDebt = cards.reduce((n,c)=>n+cents(c.position.balance),0);
+  const cardDebt = cards.reduce((n,c)=>n+Math.max(0,cents(c.position.balance)),0);
+  const credits = cards.reduce((n,c)=>n+Math.max(0,-cents(c.position.balance)),0);
   const loanDebt = plan.loans.reduce((n,l)=>n+cents(l.currentBalance),0);
-  const worth = cashTotal + cents(amount(assets[0])) + cents(amount(assets[1])) - cents(amount(assets[2])) - loanDebt - cardDebt;
+  const worth = cashTotal + credits + cents(amount(assets[0])) + cents(amount(assets[1])) - cents(amount(assets[2])) - loanDebt - cardDebt;
   const metrics = [['minimum','Minimums'],['paid','Net payments'],['purchases','Purchases'],['interest','Interest']] as const;
   const incomplete = missing + result.missing.length + result.selected.filter(r=>r.kind!=='Card' && r.due==null).length;
   return <>
@@ -62,6 +63,14 @@ export default function PersonalPlan({month,today,member,labels,revision,positio
       {current && <div className="grid grid-cols-3 gap-2 border-y border-gray-500/20 py-3">
         {result.cash.map((v,i)=><div key={i}><p className={small}>Next {[7,14,30][i]} days</p><strong>{money(v)}</strong></div>)}
       </div>}
+      {current && <details><summary className={heading}>Next 30 days · due dates</summary>
+        {result.upcoming.map((r,i)=><p className="mt-2 text-xs" key={i}>{r.date} · {r.name} · {money(r.left)}</p>)}
+        {!result.upcoming.length && <p>No recorded amounts left in this window.</p>}
+      </details>}
+      {result.scheduled.length>0 && <details><summary className={heading}>Pending or future card entries · {result.scheduled.length}</summary>
+        {result.scheduled.map((p,i)=><p key={i}>{p.date} · {p.name} · {money(p.amount)} · {p.pending?'Pending':'Future date'}</p>)}
+        <p className={small}>Excluded from payments and coverage. Check with the bank before making another payment.</p>
+      </details>}
       <p className={small}>Estimates from recorded activity. Card payments count from statement close through the earlier of today or the due date. Late payments may have since settled a gap. Email dates can differ from closing dates. {current && 'Forecasts start today and exclude past dates, unknown dates and unissued bills.'} {combined && 'Includes active personal loans and bills for this household filter. Linked bills replace their loan installment. Loan and bill balances reflect recorded payments to date.'}</p>
       {!result.selected.length && <p>No due dates on file.</p>}
       {result.selected.map((r,i)=><div className="flex justify-between gap-3 border-t border-gray-500/20 pt-2" key={i}>
@@ -115,7 +124,7 @@ export default function PersonalPlan({month,today,member,labels,revision,positio
         <div className="grid gap-2 sm:grid-cols-3">{fields.map((f,i)=><label key={f}>{f} ($)
           <input className="input-dark w-full mt-1" type="number" min="0" value={assets[i]} placeholder="0" onChange={e=>setAssets(assets.map((v,j)=>i===j?e.target.value:v))}/>
         </label>)}</div>
-        <p>Cash {money(cashTotal)} · Cards {money(cardDebt)} · Loans {money(loanDebt)}</p>
+        <p>Cash {money(cashTotal)} · Card credits {money(credits)} · Cards {money(cardDebt)} · Loans {money(loanDebt)}</p>
         <p className="font-semibold text-lg">Estimated net worth {money(worth)}</p>
         <p className={small}>Only entered or recorded balances are included. Missing or outdated balances can change this estimate.</p>
       </details>

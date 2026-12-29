@@ -71,3 +71,13 @@ test('one payment cannot cover successive cycles or a missed prior deadline',()=
   assert.equal(r.cardLeft,10000);
   assert.equal(r.cash[2],0);
 });
+
+test('stale statement links do not hide payments within a cycle',()=>{
+  const c={id:'x',statements:[cycle,{...cycle,id:'later',closingDate:'2026-12-29',dueDate:'2027-01-22'}],
+    payments:[{...payment(100,'2026-12-07'),statementId:'later',postedStatementId:'later'},payment(25,'2026-12-31')]};
+  const r=calendar({...plan,cards:[c]},labels,'2026-12',today,false);
+  assert.equal(r.cardLeft,0);
+  assert.equal(r.scheduled.length,1);
+  assert.equal(r.upcoming.length,1);
+  assert.equal(r.cash[2],10000);
+});
