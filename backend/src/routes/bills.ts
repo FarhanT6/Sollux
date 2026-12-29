@@ -21,12 +21,13 @@ const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 // GET /api/bills — accounts by property, each with its statements (newest first) and payments.
 router.get('/', async (req, res, next) => {
   try {
+    const propertyId = typeof req.query.propertyId === 'string' ? req.query.propertyId : undefined;
     const props = await db.property.findMany({
-      where: { userId: req.dbUserId!, status: { not: 'SOLD' } },
+      where: { userId: req.dbUserId!, ...(propertyId ? { id: propertyId } : {}), status: { not: 'SOLD' } },
       select: {
         id: true, nickname: true, address: true, city: true, state: true,
         utilityAccounts: {
-          where: { isActive: true },
+          where: { isActive: true, ...(propertyId ? { isPersonal: false } : {}) },
           select: {
             id: true, providerName: true, providerSlug: true, category: true, accountNumber: true, loginUrl: true, isPersonal: true, memberId: true,
             notes: true, serviceLabel: true, billingCadence: true, unit: { select: { unitLabel: true } },
@@ -38,20 +39,18 @@ router.get('/', async (req, res, next) => {
       orderBy: { createdAt: 'asc' },
     });
     const accountIds = props.flatMap(p => p.utilityAccounts.map(a => a.id));
-    const [statements, payments] = await Promise.all([
-      db.statement.findMany({
-        where: { utilityAccountId: { in: accountIds } },
-        select: {
-          id: true, utilityAccountId: true, statementDate: true, dueDate: true, amountDue: true, amountPaid: true,
-          pastDueCarried: true, balance: true, trueUpDeferred: true, paymentPlanAmount: true, paidOverride: true,
-          isScheduled: true, isDownPayment: true, pdfS3Key: true, rawDataJson: true,
-        },
-        orderBy: { statementDate: 'desc' },
-      }).then(rows => rows.map(({ rawDataJson, ...s }) => ({
-        ...s,
-        // A bill page saved from the provider's website: its balance is that bill's alone (lib/paidState.ts).
-        pageSaved: !!(rawDataJson as Record<string, unknown> | null)?.pageSaved,
-      }))),
+    const [statements, payments, { of: monthOf }] = await Promise.all([
+      // Project one flag in Postgres. The original JSON may contain entire
+      // provider responses. Retain carry-forward and payment history.
+      db.$queryRaw<Array<Pick<import('@prisma/client').Statement,
+        'id'|'utilityAccountId'|'statementDate'|'dueDate'|'amountDue'|'amountPaid'|
+        'pastDueCarried'|'balance'|'trueUpDeferred'|'paymentPlanAmount'|'paidOverride'|
+        'isScheduled'|'isDownPayment'|'pdfS3Key'> & {pageSaved:boolean}>>`
+        SELECT id, "utilityAccountId", "statementDate", "dueDate", "amountDue", "amountPaid",
+          "pastDueCarried", balance, "trueUpDeferred", "paymentPlanAmount", "paidOverride",
+          "isScheduled", "isDownPayment", "pdfS3Key",
+          COALESCE(("rawDataJson"->'pageSaved') NOT IN ('null'::jsonb, 'false'::jsonb, '0'::jsonb, '""'::jsonb), false) AS "pageSaved"
+        FROM statements WHERE "utilityAccountId" = ANY(${accountIds}::text[]) ORDER BY "statementDate" DESC`,
       db.payment.findMany({
         where: { utilityAccountId: { in: accountIds } },
         select: {
@@ -60,9 +59,8 @@ router.get('/', async (req, res, next) => {
         },
         orderBy: { paymentDate: 'desc' },
       }),
+      billMonthsFor(accountIds),
     ]);
-    // Each bill's month: the month billed, two in one month told apart (services/billMonths.ts).
-    const { of: monthOf } = await billMonthsFor(accountIds);
     const stmtsBy = new Map<string, any[]>();
     for (const s of statements) {
       const list = stmtsBy.get(s.utilityAccountId) ?? [];

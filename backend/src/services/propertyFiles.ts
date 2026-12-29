@@ -80,6 +80,19 @@ export async function listPropertyFiles(userId: string, propertyId: string, stor
       select: { id: true, documentS3Key:true, statementDate: true, lineItems: true, profile: { select: { name: true, propertyId: true } } } }),
   ]);
 
+  const loanIds = new Set(loans.map(l => l.id));
+  for (const s of managerStatements) {
+    const lines = (Array.isArray(s.lineItems) ? s.lineItems : []) as { propertyId?: string | null; targetId?: string | null; type?: string }[];
+    const ours = s.profile?.propertyId === propertyId || lines.some(l => l.propertyId === propertyId
+      || (l.type === 'RENT' && !!l.targetId && leaseIds.includes(l.targetId)) || (l.type === 'LOAN_PAYMENT' && !!l.targetId && loanIds.has(l.targetId)));
+    if (!ours) continue;
+    if(s.documentS3Key)stored?.add(s.documentS3Key);
+    if(stored)continue;
+    out.push({
+      ref: fileRef('manager-statement', s.id), kind: 'manager-statement', category: 'OTHER', title: `Manager's statement · ${monthName(s.statementDate)}`,
+      detail: s.profile?.name ?? null, date: dayOf(s.statementDate), group: s.profile?.name ? `${s.profile.name} statements` : null, tab: null, uploaded: false,
+    });
+  }
   if(stored){
     for(const d of documents)stored.add(d.s3Key);
     for(const d of [...taxes])if(d.documentS3Key)stored.add(d.documentS3Key);
@@ -91,6 +104,8 @@ export async function listPropertyFiles(userId: string, propertyId: string, stor
         if(key)stored.add(key);
       }
     }
+    // Archive comparison needs only storage keys, never UI rows or bill history.
+    return out;
   }
   // One file once: a policy's document uploaded here stands for the policy, and the installments a policy
   // document filed (each carrying its PDF) are that one document.
@@ -202,18 +217,6 @@ export async function listPropertyFiles(userId: string, propertyId: string, stor
     out.push({
       ref: fileRef('legal', m.id), kind: 'legal', category: 'LEGAL', title: m.title, detail: 'Legal matter',
       date: dayOf(m.filedDate ?? m.createdAt), group: null, tab: 'Legal', uploaded: false,
-    });
-  }
-  const loanIds = new Set(loans.map(l => l.id));
-  for (const s of managerStatements) {
-    const lines = (Array.isArray(s.lineItems) ? s.lineItems : []) as { propertyId?: string | null; targetId?: string | null; type?: string }[];
-    const ours = s.profile?.propertyId === propertyId || lines.some(l => l.propertyId === propertyId
-      || (l.type === 'RENT' && !!l.targetId && leaseIds.includes(l.targetId)) || (l.type === 'LOAN_PAYMENT' && !!l.targetId && loanIds.has(l.targetId)));
-    if (!ours) continue;
-    if(s.documentS3Key)stored?.add(s.documentS3Key);
-    out.push({
-      ref: fileRef('manager-statement', s.id), kind: 'manager-statement', category: 'OTHER', title: `Manager's statement · ${monthName(s.statementDate)}`,
-      detail: s.profile?.name ?? null, date: dayOf(s.statementDate), group: s.profile?.name ? `${s.profile.name} statements` : null, tab: null, uploaded: false,
     });
   }
   return sortFiles(out);

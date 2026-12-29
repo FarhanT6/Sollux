@@ -5,6 +5,7 @@ import { stripDataUrls } from './lib/dataUrl';
 import { repairLeaseUploadsOnce } from './services/repairUploads';
 import cors from 'cors';
 import helmet from 'helmet';
+import { getAuth } from '@clerk/express';
 import rateLimit from 'express-rate-limit';
 
 import propertiesRouter from './routes/properties';
@@ -156,18 +157,32 @@ app.use(cors({
       callback(new Error('Not allowed by CORS'));
     }
   },
+  exposedHeaders: ['Retry-After', 'RateLimit-Reset', 'Server-Timing'],
   credentials: true,
 }));
 
-// Per client IP (trust proxy above). One app screen makes ~5 calls, so 200
-// starved an active phone user pulling to refresh; 1000 still stops abuse.
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: Number(process.env.RATE_LIMIT_MAX) || 1000,
-  standardHeaders: true,
-  legacyHeaders: false,
+// Keep the IP guard for anonymous traffic. Only Clerk-verified principals
+// get independent short windows, so polling cannot consume the save budget.
+const guard = (windowMs: number, max: number, signed = true) => rateLimit({
+  windowMs, max, standardHeaders: true, legacyHeaders: false,
+  ...(signed ? { keyGenerator: (_req: import('express').Request, res: import('express').Response) => String(res.locals.rateUser) } : {}),
+  message: { error: 'Too many requests. Wait for the indicated retry interval.' },
 });
-app.use('/api/', limiter);
+const anonymous = guard(900_000, Number(process.env.RATE_LIMIT_MAX) || 1000, false);
+const reads = guard(60_000, 300);
+const writes = guard(60_000, 90);
+const imports = guard(60_000, 90);
+const diagnostics = guard(60_000, 12);
+app.use('/api', (req, res, next) => {
+  let user: string | null = null;
+  try { user = getAuth(req).userId; } catch { /* public callback without Clerk */ }
+  if (!user) return anonymous(req, res, next);
+  res.locals.rateUser = user;
+  const lane = req.path === '/speed' ? diagnostics
+    : /^\/(drive|gmail|import)(\/|$)/.test(req.path) ? imports
+    : req.method === 'GET' || req.method === 'HEAD' ? reads : writes;
+  return lane(req, res, next);
+});
 
 // ─── Body parsing ─────────────────────────────────────────
 app.use('/api/stripe/webhook', express.raw({ type: 'application/json' }));

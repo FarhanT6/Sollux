@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ExternalLink from '../components/ui/ExternalLink';
 import BelongsTo from '../components/household/BelongsTo';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -138,13 +138,22 @@ export function BillsSheet({ propertyId }: { propertyId?: string } = {}) {
   const [pickNote, setPickNote] = useState('');
   const [dueBy, setDueBy] = useState(() => new Date(Date.parse(`${todayISO()}T12:00:00Z`) + 7 * 86_400_000).toISOString().slice(0, 10));
 
+  const run = useRef(0);
   const load = useCallback(async () => {
-    try {
-      const [b, l] = await Promise.all([getBillsSheet(), getLoanTrackerYear(year, todayISO()).catch(() => null)]);
-      setSheet(b); setLoans(l); setError('');
-    } catch (e) { setError(describeApiError(e, 'Could not load the bills.')); }
-  }, [year]);
-  useEffect(() => { void load(); }, [load]);
+    const current = ++run.current;
+    await Promise.all([
+      getBillsSheet(propertyId).then(b => {
+        if (current === run.current) { setSheet(b); setError(''); }
+      }).catch(e => { if (current === run.current) setError(describeApiError(e, 'Could not load the bills.')); }),
+      getLoanTrackerYear(year, todayISO()).then(l => {
+        if (current === run.current) setLoans(l);
+      }).catch(() => { if (current === run.current) setLoans(null); }),
+    ]);
+  }, [propertyId, year]);
+  useEffect(() => {
+    setSheet(null); setLoans(null); void load();
+    return () => { run.current++; };
+  }, [load]);
   useDataRefresh(load);
 
   // Where the table is wider than the screen (a phone), open each property on this month, not January.

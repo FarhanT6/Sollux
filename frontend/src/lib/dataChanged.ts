@@ -14,11 +14,14 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 // A change seen while the tab was hidden: shown when it is looked at again.
 let missed = false;
 
+let generation = 0;
+export function readGeneration() { return generation; }
 function notify() {
+  generation++;
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') { missed = true; return; }
   if (timer) clearTimeout(timer);
   // Several writes in a row (a split payment, a batch) reload once.
-  timer = setTimeout(() => { timer = null; for (const f of [...listeners]) { try { f(); } catch { /* one part failing does not stop the rest */ } } }, 300);
+  timer = setTimeout(() => { timer = null; if (document.hidden) { missed = true; return; } for (const f of [...listeners]) { try { f(); } catch { /* one part failing does not stop the rest */ } } }, 300);
 }
 
 channel?.addEventListener('message', () => notify());

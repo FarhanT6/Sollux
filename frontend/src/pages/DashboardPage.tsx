@@ -9,7 +9,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { CategoryGlyph } from '../ios';
 import { Link } from 'react-router-dom';
 import { useUser } from '@clerk/clerk-react';
-import { getDashboardSummary, getRecentActivity, getInsights, getPlaidItems, getBankAccounts, getLeases, getRentPayments, updateBankAccount, getWallets, type WalletsT } from '../api/client';
+import { previousOverview, getDashboardSummary, getRecentActivity, getInsights, getPlaidItems, getBankAccounts, getLeases, getRentPayments, updateBankAccount, getWallets, type WalletsT } from '../api/client';
 import { moneyPicture, moneyTiles, balanceOf } from '../lib/moneyPicture';
 import type { DashboardSummary, AIInsight, BankAccount, Lease, RentPayment } from '../types';
 import type { PlaidItem } from '../api/client';
@@ -24,12 +24,13 @@ import { useDataRefresh } from '../lib/dataChanged';
 
 export default function DashboardPage() {
   const { user } = useUser();
-  const [summary, setSummary] = useState<DashboardSummary | null>(null);
+  const [summary, setSummary] = useState<DashboardSummary | null>(() => previousOverview() ?? null);
   const [activity, setActivity] = useState<any>(null);
   const [insights, setInsights] = useState<AIInsight[]>([]);
   const [plaidItems, setPlaidItems] = useState<PlaidItem[]>([]);
   const [manualAccounts, setManualAccounts] = useState<BankAccount[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!summary);
+  const [summaryFailed, setSummaryFailed] = useState(false);
   const [showAddProperty, setShowAddProperty] = useState(false);
 
   // AI search bar state
@@ -45,7 +46,7 @@ export default function DashboardPage() {
   const [loadingInsights, setLoadingInsights] = useState(true);
   const [loadingRent, setLoadingRent] = useState(true);
   const loadAll = useCallback(() => {
-    getDashboardSummary().then(s => { setSummary(s); markLoad('shown'); }).catch(() => {}).finally(() => setLoading(false));
+    getDashboardSummary().then(s => { setSummary(s); setSummaryFailed(false); markLoad('shown'); }).catch(() => setSummaryFailed(true)).finally(() => setLoading(false));
     getRecentActivity().then(setActivity).catch(() => {}).finally(() => setLoadingActivity(false));
     getInsights({ unread: true, limit: 4 }).then(i => setInsights(i.slice(0, 4))).catch(() => {}).finally(() => setLoadingInsights(false));
     // This month's rent only: the whole payment history was most of what the page downloaded.
@@ -65,6 +66,10 @@ export default function DashboardPage() {
 
   return (
     <div>
+      {summaryFailed && <div role="status" className="px-8 pt-4 text-amber-400">
+        {summary ? 'Showing the last overview. Refresh failed.' : 'Overview unavailable.'}
+        <button className="btn ml-3" onClick={loadAll}>Retry overview</button>
+      </div>}
       {/* Top bar */}
       <div className="px-8 pt-10 pb-6 flex items-end justify-between gap-3">
         <div>

@@ -1,9 +1,10 @@
 import axios from 'axios';
 import { toast } from '../lib/toast';
 import { markLoad, markFirstAsked } from '../lib/loadTiming';
-import { dataChanged } from '../lib/dataChanged';
+import { dataChanged, readGeneration } from '../lib/dataChanged';
 import { filterParams, type TimelineFilter, type TimelineItem } from '../lib/timeline';
 
+let lastLimitNotice = 0;
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || '/api',
   withCredentials: true,
@@ -45,6 +46,16 @@ api.interceptors.response.use(
   },
   async err => {
     const cfg = err.config as (typeof err.config & { _retried?: boolean }) | undefined;
+    if (err.response?.status === 429) {
+      const seconds = Math.max(1, Math.ceil(Number(err.response.headers?.['retry-after']) || 60));
+      const message = 'Too many requests. Try again in ' + seconds + ' seconds.';
+      err.message = message;
+      if (Date.now() - lastLimitNotice > 10_000) {
+        lastLimitNotice = Date.now();
+        toast(message, 'error');
+      }
+      // Never replay a payment or any other write automatically.
+    }
     if (err.response?.status === 401 && cfg && !cfg._retried) {
       cfg._retried = true;
       // Only a session that is really gone sends the owner to sign in. A token
@@ -98,8 +109,18 @@ import type {
 } from '../types';
 
 // Dashboard
-// The menu's badges and the Overview ask for the summary at the same moment on start-up: one request serves both.
-let summaryInFlight: { at: number; p: Promise<DashboardSummary> } | null = null;
+// Memory only. Invalidation happens before the debounced refresh in every tab.
+function sessionKey(): string | undefined {
+  return (window as any).Clerk?.session?.id;
+}
+type Snapshot<T> = { session: string; generation: number; at: number; value: T };
+function valid<T>(entry: Snapshot<T> | undefined, ttl: number): T | undefined {
+  return entry && entry.session === sessionKey() && entry.generation === readGeneration()
+    && Date.now() - entry.at < ttl ? entry.value : undefined;
+}
+let summaryCache: Snapshot<DashboardSummary> | undefined;
+let pendingSummary: Snapshot<Promise<DashboardSummary>> | undefined;
+export const previousOverview = () => valid(summaryCache, 60_000);
 // ─── A bank deposit of several checks, read from the bank's deposit details page (routes/deposits.ts) ──
 export interface DepositDraftCheck {
   index: number; amount: number; payer: string | null; payTo: string | null; checkNumber: string | null; memo: string | null; checkDate: string | null;
@@ -180,11 +201,20 @@ export interface SpeedCheckResult {
 }
 export const getSpeedCheck = () => api.get<SpeedCheckResult>('/speed').then(r => r.data);
 export const getDashboardSummary = () => {
-  if (summaryInFlight && Date.now() - summaryInFlight.at < 5000) return summaryInFlight.p;
-  const p = api.get<DashboardSummary>('/dashboard/summary').then(r => r.data);
-  summaryInFlight = { at: Date.now(), p };
-  p.catch(() => { summaryInFlight = null; });
-  return p;
+  const cached = valid(summaryCache, 10_000);
+  if (cached) return Promise.resolve(cached);
+  const pending = valid(pendingSummary, 20_000);
+  if (pending) return pending;
+  const session = sessionKey();
+  const generation = readGeneration();
+  const value: Promise<DashboardSummary> = api.get<DashboardSummary>('/dashboard/summary', { timeout: 20_000 })
+    .then(r => {
+      if (session && session === sessionKey() && generation === readGeneration() && pendingSummary?.value === value)
+        summaryCache = { session, generation, at: Date.now(), value: r.data };
+      return r.data;
+    }).finally(() => { if (pendingSummary?.value === value) pendingSummary = undefined; });
+  if (session) pendingSummary = { session, generation, at: Date.now(), value };
+  return value;
 };
 export const getRecentActivity = () =>
   api.get('/dashboard/recent-activity').then(r => r.data);
@@ -1571,7 +1601,8 @@ export interface BillsSheetAccount {
   notes: string | null; website: string | null; statements: BillsSheetStatement[]; payments: any[];
 }
 export interface BillsSheet { properties: { id: string; name: string; address: string; city: string; state: string; accounts: BillsSheetAccount[]; /** The Personal section: the owner's own bills. */ personal?: boolean }[] }
-export const getBillsSheet = () => api.get<BillsSheet>('/bills').then(r => r.data);
+export const getBillsSheet = (propertyId?: string) =>
+  api.get<BillsSheet>('/bills', { params: { propertyId } }).then(r => r.data);
 // Catching up: loan months and old bills marked paid on the owner's word, and undone in one stroke.
 export interface CatchUpLoan { loanId: string; lender: string; loanType: string; isPersonal: boolean; property: string | null; dueDay: number | null; expected: number; missing: { month: string; amount: number }[] }
 export const getCatchUpLoans = (through: string) =>

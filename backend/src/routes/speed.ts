@@ -1,3 +1,4 @@
+import { fetchSummary } from './dashboard';
 /**
  * Settings → Account → Speed check: where the time goes when the app is slow
  * to open, measured on the owner's own setup rather than guessed at.
@@ -59,14 +60,5 @@ router.get('/', attachDbUser, async (req, res, next) => {
     });
   } catch (err) { next(err); }
 });
-
-/** The Overview summary's queries, timed (routes/dashboard.ts). */
-async function fetchSummary(userId: string) {
-  await Promise.all([
-    db.property.count({ where: { userId } }),
-    db.utilityAccount.count({ where: { property: { userId } } }),
-    db.aIInsight.count({ where: { property: { userId }, isRead: false, isDismissed: false } }),
-  ]);
-}
 
 export default router;

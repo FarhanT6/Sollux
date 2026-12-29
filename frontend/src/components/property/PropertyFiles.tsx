@@ -39,6 +39,7 @@ const FEW = 3;
 
 export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: string; onGoTab?: (tab: string) => void }) {
   const [files, setFiles] = useState<PropertyFile[] | null>(null);
+  const [limits, setLimits] = useState<Record<string, number>>({});
   const [failed, setFailed] = useState(false);
   const [filter, setFilter] = useState('');
   const [search, setSearch] = useState('');
@@ -178,15 +179,19 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
 
   // One drawer: its loose files, then each group (an account, the tax bills) with its newest few.
   const drawer = (cat: string, list: PropertyFile[]) => {
+    const limit = limits[cat] ?? 50;
     const groups = new Map<string, PropertyFile[]>();
     const loose: PropertyFile[] = [];
-    for (const f of list) {
+    for (const f of list.slice(0,limit)) {
       if (f.group) { if (!groups.has(f.group)) groups.set(f.group, []); groups.get(f.group)!.push(f); } else loose.push(f);
     }
     return (
       <div key={cat} className="mb-5">
         {!filter && <p className="section-label">{LABEL[cat] ?? cat} · {list.length}</p>}
         <div className="space-y-2">
+          {list.length > limit && <button className="btn text-xs" onClick={() => setLimits(old => ({ ...old, [cat]: limit + 50 }))}>
+            Load {Math.min(50, list.length-limit)} more · {list.length-limit} remaining
+          </button>}
           {loose.map(row)}
           {[...groups.entries()].map(([g, fs]) => {
             const key = `${cat}|${g}`;

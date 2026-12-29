@@ -27,16 +27,23 @@ console.log('🔧 Sollux Workers started');
 // Handing off at once restarted a fetch mid-sign-in with every deploy, and each restart made the site send a
 // new verification code.
 let stopping = false;
+let archive: { stop():void; busy():boolean } | undefined;
+if (process.env.RUN_WORKERS_IN_API !== 'true' && process.env.NODE_ENV !== 'test' && process.env.RENDER_GIT_COMMIT) {
+  void import('../services/originalQueue').then(({startArchiveLoop}) => {
+    if(!stopping)archive=startArchiveLoop(null,()=>stopping||runningCount()>0);
+  }).catch(()=>console.warn('[Archive] extraction worker unavailable'));
+}
 const SHUTDOWN_GRACE_MS = Math.max(0, Number(process.env.WORKER_SHUTDOWN_GRACE_MS ?? 0) || 0);
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => {
     if (stopping) return;
     stopping = true;
+    archive?.stop();
     console.log(`[Workers] ${signal}: no new fetches; ${runningCount()} running${SHUTDOWN_GRACE_MS ? `, given up to ${Math.round(SHUTDOWN_GRACE_MS / 1000)} s to finish` : ''}`);
     void (async () => {
       await stopTakingJobs();
       const until = Date.now() + SHUTDOWN_GRACE_MS;
-      while (runningCount() > 0 && Date.now() < until) await new Promise(r => setTimeout(r, 2000));
+      while ((runningCount() > 0 || archive?.busy()) && Date.now() < until) await new Promise(r => setTimeout(r, 2000));
       const n = await handOffActiveJobs();
       console.log(`[Workers] ${n} job(s) handed off`);
     })().finally(() => process.exit(0));
