@@ -12,6 +12,7 @@ import { db } from '../config/db';
 import { runNoticeReminders, importEarlierNotices } from '../services/noticeTracker';
 import { detachEmailPrintouts, detachCardEmailPrintouts } from '../services/emailPrintouts';
 import { backfillCardPayments } from '../services/cardPayments';
+import { syncEveryCard } from '../services/cardFeed';
 import { redoUncheckedManagerStatements } from '../services/managerStatementRedo';
 import { runDailyBalanceSnapshot } from './balanceSnapshotWorker';
 import { syncAllWatchedAccounts } from '../services/transactionMatchService';
@@ -440,7 +441,9 @@ setTimeout(() => {
     .then(r => r.detached && console.log(`[Cards] ${r.detached} email printout(s) taken off card statements (${r.checked} checked)`))
     .catch(err => console.warn('[Cards] email printouts not checked:', err instanceof Error ? err.message : err));
   // Card statements' payment lines linked to the payments logged (one payment, not two), and each card's cycle from its newest statement.
+  // Then what the banks have shown since: a connected card's purchases, payments that left checking for a card.
   backfillCardPayments()
+    .then(() => syncEveryCard())
     .catch(err => console.warn('[Cards] payments not linked:', err instanceof Error ? err.message : err));
   // Manager statements fetched before each PDF was checked: lender letters from the manager's address set
   // aside, the rest recorded again in order (once; each statement is marked checked).

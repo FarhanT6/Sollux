@@ -39,6 +39,9 @@ export async function keepBankLines(userId: string, accountByPlaid: Map<string, 
     if (t.pending_transaction_id) {
       const was = await db.bankLine.findUnique({ where: { plaidTransactionId: t.pending_transaction_id }, select: { id: true, ownerKind: true, ownerNote: true, ownerAll: true, ownerRef: true, notRefs: true } });
       if (was) { const { id: _id, ...said } = was; carried = said; await db.bankLine.delete({ where: { id: was.id } }); }
+      // A card's purchase or payment made from the pending line is the posted one's (services/cardFeed.ts).
+      const to = { cardLineId: t.transaction_id }, from = { cardLineId: t.pending_transaction_id };
+      await Promise.all([db.cardTransaction.updateMany({ where: from, data: to }), db.cardPayment.updateMany({ where: from, data: to })]).catch(() => {});
     }
     const fields = {
       bankAccountId,

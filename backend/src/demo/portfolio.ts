@@ -762,7 +762,6 @@ export async function seedDemo(db: Db, userId: string, opts: DemoOptions = {}): 
       if (paid) { await db.cardPayment.create({ data: { cardId: card.id, date: addDays(periodStart, int(-6, -1)), amount: paid, fromBankAccountId: c.memberId ? momChk.id : operating.id, method: c.payFull ? 'AUTOPAY' : 'ONLINE', postedStatementId: stmt.id } }); bump('cardPayments'); }
       prev = newBalance;
     }
-    await db.creditCard.update({ where: { id: card.id }, data: { currentBalance: prev, balanceAsOf: TODAY } });
   }
 
   // ── Legal, code compliance, repairs ───────────────────────────────────────────────────────────

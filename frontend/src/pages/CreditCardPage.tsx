@@ -3,8 +3,8 @@ import BelongsTo from '../components/household/BelongsTo';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   getCreditCard, getCreditCards, deleteCreditCard, mergeCreditCard, updateCreditCard, deleteCardStatement, cardStatementUrl, getCardTransactions, updateCardTransaction,
-  deleteCardTransaction, cardTransactionToExpense, createCardTransaction, createCardPayment, deleteCardPayment, getBankAccounts, getProperties,
-  type CreditCardT, type CardTxnT,
+  deleteCardTransaction, cardTransactionToExpense, deleteCardPayment, getBankAccounts, getProperties,
+  type CreditCardT, type CardTxnT, type CardNowLineT, type CardPaymentT, type CardStatementT,
   getCardHealth, getCreditHealth, type CardHealthT, type CardInsightT,
 } from '../api/client';
 import type { Property } from '../types';
@@ -14,11 +14,14 @@ import CardEditor from '../components/cards/CardEditor';
 import StatementImport from '../components/cards/StatementImport';
 import CardFetch from '../components/cards/CardFetch';
 import CardPayments from '../components/cards/CardPayments';
+import CardSince from '../components/cards/CardSince';
+import { BalanceDialog, PaymentDialog, StatementDialog, TransactionDialog, TXN_CATEGORIES } from '../components/cards/CardForms';
 import { CardHistory } from '../components/cards/CreditHealth';
 import { STATUS_PILL, utilTone } from './PersonalPage';
 import { fmtMoney } from '../lib/money';
 import { fmtDate, todayISO } from '../lib/date';
 import BackLink from '../components/ui/BackLink';
+import { usePhone } from '../ios/usePhone';
 import { useDataRefresh } from '../lib/dataChanged';
 
 /**
@@ -34,7 +37,6 @@ const sameName = (a: string, b: string) => { const x = nameKey(a), y = nameKey(b
 const TABS = ['overview', 'history', 'statements', 'transactions', 'payments'] as const;
 type Tab = typeof TABS[number];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-const TXN_CATEGORIES = ['Groceries', 'Dining', 'Gas', 'Travel', 'Shopping', 'Utilities', 'Home improvement', 'Insurance', 'Medical', 'Subscriptions', 'Entertainment', 'Services', 'Fees & interest', 'Other'];
 const pct = (v: unknown) => (v == null || v === '' ? '—' : `${Number(v)}%`);
 const m = (v: unknown) => (v == null || v === '' ? '—' : fmtMoney(v as any));
 const AUTOPAY: Record<string, string> = { NONE: 'Off', MINIMUM: 'Minimum payment', STATEMENT_BALANCE: 'Statement balance', FULL_BALANCE: 'Full balance', FIXED: 'Fixed amount' };
@@ -53,9 +55,12 @@ function Transactions({ card, properties }: { card: CreditCardT; properties: Pro
   const [rows, setRows] = useState<CardTxnT[] | null>(null);
   const [q, setQ] = useState('');
   const [category, setCategory] = useState('');
-  const [statementId, setStatementId] = useState('');
+  // Opened from a statement's Lines: that statement's own.
+  const [params] = useSearchParams();
+  const [statementId, setStatementId] = useState(params.get('statement') ?? '');
   const [moving, setMoving] = useState<{ id: string; propertyId: string; category: string } | null>(null);
-  const [adding, setAdding] = useState<{ date: string; description: string; amount: string; category: string } | null>(null);
+  /** The one being edited, 'new' for one being added. */
+  const [form, setForm] = useState<CardTxnT | 'new' | null>(null);
   async function load() { setRows(await getCardTransactions(card.id, { q: q || undefined, category: category || undefined, statementId: statementId || undefined })); }
   useEffect(() => { const t = setTimeout(() => void load(), 250); return () => clearTimeout(t); }, [q, category, statementId, card.id]);
   useDataRefresh(() => { void load().catch(() => {}); });
@@ -77,34 +82,56 @@ function Transactions({ card, properties }: { card: CreditCardT; properties: Pro
   const charged = (rows ?? []).filter(r => Number(r.amount) > 0).reduce((t, r) => t + Number(r.amount), 0);
   const credited = (rows ?? []).filter(r => Number(r.amount) < 0).reduce((t, r) => t - Number(r.amount), 0);
   const input = 'input-dark text-sm';
+  const phone = usePhone();
+  const where = (t: CardTxnT) => (!t.statementId ? `${t.pending ? 'pending' : t.cardLineId ? 'from the bank' : 'added by you'} · not on a statement yet` : null);
+  const filedTo = (t: CardTxnT) => properties.find(p => p.id === t.propertyId)?.nickname || properties.find(p => p.id === t.propertyId)?.address || 'property';
+  const mover = (t: CardTxnT) => moving?.id === t.id && (
+    <span className="flex gap-1 items-center flex-wrap">
+      <select className="input-dark text-xs" value={moving.propertyId} onChange={e => setMoving({ ...moving, propertyId: e.target.value })}><option value="">Property…</option>{properties.map(p => <option key={p.id} value={p.id}>{p.nickname || p.address}</option>)}</select>
+      <select className="input-dark text-xs" value={moving.category} onChange={e => setMoving({ ...moving, category: e.target.value })}>{Object.entries(EXPENSE_CATEGORY_LABELS).filter(([k]) => !['AUTO_LOAN', 'AUTO_INSURANCE', 'CREDIT_CARD', 'MEDICAL', 'PHONE', 'STUDENT_LOAN', 'LIFE_INSURANCE', 'SUBSCRIPTIONS'].includes(k)).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+      <button aria-label="File it" disabled={!moving.propertyId} onClick={async () => { await cardTransactionToExpense(t.id, { propertyId: moving.propertyId, category: moving.category }); setMoving(null); await load(); }} className="text-amber-400 disabled:opacity-40">✓</button>
+      <button aria-label="Cancel" onClick={() => setMoving(null)} className="text-gray-600">✕</button>
+    </span>
+  );
 
   return (
     <div>
       <div className="flex gap-2 mb-3 flex-wrap items-center">
         <input className={`${input} w-56`} placeholder="Search merchant or description" value={q} onChange={e => setQ(e.target.value)} />
         <select className={input} value={category} onChange={e => setCategory(e.target.value)}><option value="">All categories</option>{TXN_CATEGORIES.map(c => <option key={c}>{c}</option>)}</select>
-        <select className={input} value={statementId} onChange={e => setStatementId(e.target.value)}><option value="">All statements</option>{(card.statements ?? []).map(s => <option key={s.id} value={s.id}>{fmtDate(s.closingDate, 'MMM yyyy')}</option>)}</select>
+        <select className={input} value={statementId} onChange={e => setStatementId(e.target.value)}><option value="">All statements</option><option value="none">Not on a statement yet</option>{(card.statements ?? []).map(s => <option key={s.id} value={s.id}>{fmtDate(s.closingDate, 'MMM yyyy')}</option>)}</select>
         <span className="text-xs text-gray-500">{rows?.length ?? 0} shown · {fmtMoney(charged)} charged · {fmtMoney(credited)} credited</span>
-        <button onClick={() => setAdding({ date: todayISO(), description: '', amount: '', category: 'Other' })} className="btn text-xs ml-auto">+ Add</button>
+        <button onClick={() => setForm('new')} className="btn text-xs ml-auto">+ Purchase or credit</button>
       </div>
-      {adding && (
-        <div className="card p-3 mb-3 flex gap-2 flex-wrap items-end">
-          <input type="date" className={input} value={adding.date} onChange={e => setAdding({ ...adding, date: e.target.value })} />
-          <input className={`${input} flex-1 min-w-[200px]`} placeholder="Description" value={adding.description} onChange={e => setAdding({ ...adding, description: e.target.value })} />
-          <input type="number" step="0.01" className={`${input} w-28`} placeholder="Amount (− credit)" value={adding.amount} onChange={e => setAdding({ ...adding, amount: e.target.value })} />
-          <select className={input} value={adding.category} onChange={e => setAdding({ ...adding, category: e.target.value })}>{TXN_CATEGORIES.map(c => <option key={c}>{c}</option>)}</select>
-          <button onClick={() => setAdding(null)} className="btn text-xs">Cancel</button>
-          <button onClick={async () => { if (!adding.description || !adding.amount) return; await createCardTransaction(card.id, { date: adding.date, description: adding.description, amount: Number(adding.amount), category: adding.category }); setAdding(null); await load(); }} className="btn btn-primary text-xs">Save</button>
+      {form && <TransactionDialog cardId={card.id} txn={form === 'new' ? null : form} onClose={() => setForm(null)} onDone={() => void load()} />}
+      {phone && (
+        <div className="card px-4 py-1">
+          {(rows ?? []).map(t => (
+            <div key={t.id} className="py-2.5" style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+              <button onClick={() => setForm(t)} className="w-full flex items-center gap-3 text-left">
+                <span className="flex-1 min-w-0">
+                  <span className="block text-sm text-gray-200 truncate">{t.merchant || t.description}</span>
+                  <span className="block text-xs text-gray-500">{[fmtDate(t.date, 'MMM d, yyyy'), t.category, t.kind !== 'PURCHASE' ? t.kind.replace('_', ' ').toLowerCase() : null, where(t)].filter(Boolean).join(' · ')}</span>
+                  {t.notes && <span className="block text-xs text-gray-500 truncate">{t.notes}</span>}
+                </span>
+                <span className={`text-sm tabular-nums whitespace-nowrap ${Number(t.amount) < 0 ? 'text-emerald-400' : 'text-white'}`}>{fmtMoney(t.amount)}</span>
+                <span className="text-xs text-amber-400">Edit</span>
+              </button>
+              {t.expenseId ? <span className="text-xs text-emerald-400">Filed to {filedTo(t)}</span>
+                : Number(t.amount) > 0 && t.kind === 'PURCHASE' && (mover(t) || <button onClick={() => setMoving({ id: t.id, propertyId: '', category: 'REPAIRS_MAINTENANCE' })} className="text-xs text-gray-500">→ property expense</button>)}
+            </div>
+          ))}
+          {rows && rows.length === 0 && <p className="py-3 text-sm text-gray-500">No transactions. Upload a statement and they're read in.</p>}
         </div>
       )}
-      <div className="card overflow-x-auto">
+      {!phone && <div className="card overflow-x-auto">
         <table className="table-base">
           <thead><tr><th className="pl-4">Date</th><th>Merchant</th><th>Category</th><th className="text-right">Amount</th><th>Property</th><th className="pr-4"></th></tr></thead>
           <tbody>
             {(rows ?? []).map(t => (
               <tr key={t.id}>
                 <td className="pl-4 whitespace-nowrap text-gray-400">{fmtDate(t.date, 'MMM d, yyyy')}</td>
-                <td><span className="text-gray-200">{t.merchant || t.description}</span>{t.merchant && <span className="block text-xs text-gray-600 truncate max-w-xs">{t.description}</span>}{t.cardholder && <span className="block text-xs text-gray-600">{t.cardholder}</span>}{t.reference && <span className="block text-xs text-gray-600">Ref {t.reference}</span>}</td>
+                <td><span className="text-gray-200">{t.merchant || t.description}</span>{t.merchant && <span className="block text-xs text-gray-600 truncate max-w-xs">{t.description}</span>}{t.cardholder && <span className="block text-xs text-gray-600">{t.cardholder}</span>}{t.reference && <span className="block text-xs text-gray-600">Ref {t.reference}</span>}{t.notes && <span className="block text-xs text-gray-500">{t.notes}</span>}{where(t) && <span className="block text-xs text-gray-600">{where(t)}</span>}</td>
                 <td>
                   <select className="input-dark text-xs" value={t.category ?? ''} onChange={async e => { await updateCardTransaction(t.id, { category: e.target.value || null }); await load(); }}>
                     <option value="">—</option>{TXN_CATEGORIES.map(c => <option key={c}>{c}</option>)}
@@ -115,23 +142,16 @@ function Transactions({ card, properties }: { card: CreditCardT; properties: Pro
                     ? <span className="block text-xs text-emerald-400" title={refunds.get(t.id)!.other}>waived {fmtDate(refunds.get(t.id)!.date, 'MMM d')}</span>
                     : <span className="block text-xs text-emerald-400" title={refunds.get(t.id)!.other}>refunds the {fmtDate(refunds.get(t.id)!.date, 'MMM d')} {/LATE/i.test(refunds.get(t.id)!.other) ? 'late fee' : 'fee'}</span>)}</td>
                 <td className="text-xs">
-                  {t.expenseId ? <span className="pill pill-green">Filed to {properties.find(p => p.id === t.propertyId)?.nickname || properties.find(p => p.id === t.propertyId)?.address || 'property'}</span>
-                    : Number(t.amount) > 0 && t.kind === 'PURCHASE' && (moving?.id === t.id ? (
-                      <span className="flex gap-1 items-center">
-                        <select className="input-dark text-xs" value={moving.propertyId} onChange={e => setMoving({ ...moving, propertyId: e.target.value })}><option value="">Property…</option>{properties.map(p => <option key={p.id} value={p.id}>{p.nickname || p.address}</option>)}</select>
-                        <select className="input-dark text-xs" value={moving.category} onChange={e => setMoving({ ...moving, category: e.target.value })}>{Object.entries(EXPENSE_CATEGORY_LABELS).filter(([k]) => !['AUTO_LOAN', 'AUTO_INSURANCE', 'CREDIT_CARD', 'MEDICAL', 'PHONE', 'STUDENT_LOAN', 'LIFE_INSURANCE', 'SUBSCRIPTIONS'].includes(k)).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
-                        <button disabled={!moving.propertyId} onClick={async () => { await cardTransactionToExpense(t.id, { propertyId: moving.propertyId, category: moving.category }); setMoving(null); await load(); }} className="text-amber-400 disabled:opacity-40">✓</button>
-                        <button onClick={() => setMoving(null)} className="text-gray-600">✕</button>
-                      </span>
-                    ) : <button onClick={() => setMoving({ id: t.id, propertyId: '', category: 'REPAIRS_MAINTENANCE' })} className="text-gray-500 hover:text-amber-400">→ property expense</button>)}
+                  {t.expenseId ? <span className="pill pill-green">Filed to {filedTo(t)}</span>
+                    : Number(t.amount) > 0 && t.kind === 'PURCHASE' && (moving?.id === t.id ? mover(t) : <button onClick={() => setMoving({ id: t.id, propertyId: '', category: 'REPAIRS_MAINTENANCE' })} className="text-gray-500 hover:text-amber-400">→ property expense</button>)}
                 </td>
-                <td className="pr-4 text-right"><button onClick={async () => { if (confirm('Delete this transaction?')) { await deleteCardTransaction(t.id); await load(); } }} className="text-xs text-gray-600 hover:text-red-400">✕</button></td>
+                <td className="pr-4 text-right whitespace-nowrap"><button onClick={() => setForm(t)} className="text-xs text-amber-400 hover:text-amber-300 mr-3">Edit</button><button aria-label="Delete" onClick={async () => { if (confirm('Delete this transaction?')) { await deleteCardTransaction(t.id); await load(); } }} className="text-xs text-gray-600 hover:text-red-400">✕</button></td>
               </tr>
             ))}
             {rows && rows.length === 0 && <tr><td colSpan={6} className="pl-4 text-sm text-gray-500">No transactions. Upload a statement and they're read in.</td></tr>}
           </tbody>
         </table>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -150,6 +170,7 @@ export default function CreditCardPage() {
   const { id } = useParams<{ id: string }>();
   const [params, setParams] = useSearchParams();
   const tab = (params.get('tab') as Tab) || 'overview';
+  const phone = usePhone();
   const [card, setCard] = useState<CreditCardT | null>(null);
   const [cards, setCards] = useState<CreditCardT[]>([]);
   const [properties, setProperties] = useState<Property[]>([]);
@@ -172,8 +193,11 @@ export default function CreditCardPage() {
     const rows = await getCardTransactions(card!.id, { statementId: sid });
     setLines(l => ({ ...l, [sid]: rows }));
   }
-  const [paying, setPaying] = useState<{ date: string; amount: string; fromBankAccountId: string; confirmation: string } | null>(null);
-  const [balance, setBalance] = useState<string | null>(null);
+  /** What is open to add or change: a payment ('new' or one on file), a purchase or credit, a statement, the balance. */
+  const [payForm, setPayForm] = useState<CardPaymentT | 'new' | null>(null);
+  const [txnForm, setTxnForm] = useState<CardTxnT | 'new' | null>(null);
+  const [stForm, setStForm] = useState<CardStatementT | null>(null);
+  const [settingBalance, setSettingBalance] = useState(false);
   const nav = useNavigate();
 
   // A card that is gone (deleted, an old link, another login's) said so, instead of "Loading…" for ever.
@@ -184,6 +208,11 @@ export default function CreditCardPage() {
   }
   useEffect(() => { setCard(null); setLoadError(null); void load(); void getCreditCards().then(d => setCards(d.cards)); void getProperties().then(setProperties); void getBankAccounts().then((b: any) => setBanks(b)); }, [id]);
   useDataRefresh(() => { void load(); });
+  async function editLine(l: CardNowLineT) {
+    if (l.type === 'PAYMENT') { setPayForm(card?.payments?.find(x => x.id === l.id) ?? null); return; }
+    const t = (await getCardTransactions(id!, { statementId: 'none' }).catch(() => [] as CardTxnT[])).find(x => x.id === l.id);
+    if (t) setTxnForm(t);
+  }
   const spendingCats = useMemo(() => Object.entries(card?.spending?.byCategory ?? {}).sort((a, b) => b[1] - a[1]), [card]);
   const spendingMonths = useMemo(() => Object.entries(card?.spending?.byMonth ?? {}).sort((a, b) => a[0].localeCompare(b[0])).slice(-12), [card]);
   if (!card && loadError) return (
@@ -205,34 +234,24 @@ export default function CreditCardPage() {
     <div>
       <PageHeader title={card.name} subtitle={[card.issuer, card.network, card.last4 ? `••${card.last4}` : null, card.cardholderName, card.isBusiness ? 'Business' : null, card.status !== 'ACTIVE' ? card.status.toLowerCase() : null].filter(Boolean).join(' · ')}
         breadcrumb={[{ label: 'Personal', href: '/personal?tab=cards' }, { label: card.name }]}
-        action={<div className="flex gap-2"><button onClick={() => { setImporting(true); setEditing(false); }} className="btn btn-primary text-xs">Upload statement</button><button onClick={() => setPaying({ date: todayISO(), amount: p.statementRemaining ? String(p.statementRemaining) : '', fromBankAccountId: card.autopayFromBankAccountId ?? '', confirmation: '' })} className="btn text-xs">Log payment</button><button onClick={() => { setEditing(true); setImporting(false); }} className="btn text-xs">Edit card</button></div>} />
+        action={<div className="flex gap-2"><button onClick={() => { setImporting(true); setEditing(false); }} className="btn btn-primary text-xs">Upload statement</button><button onClick={() => setPayForm('new')} className="btn text-xs">Log payment</button><button onClick={() => { setEditing(true); setImporting(false); }} className="btn text-xs">Edit card</button></div>} />
       <div className="px-6 py-5">
         <BelongsTo kind="card" id={card.id} memberId={card.memberId} onChanged={load} className="mb-3" />
         {editing && <CardEditor card={card} onDone={async saved => { setEditing(false); if (saved) await load(); }} />}
         {importing && <StatementImport cards={cards} fixedCardId={card.id} onDone={async () => { setImporting(false); await load(); }} />}
-        {paying && (
-          <div className="card p-3 mb-4 flex gap-2 items-end flex-wrap">
-            <div><span className="text-xs text-gray-500 block mb-1">Paid on</span><input type="date" className="input-dark text-sm" value={paying.date} onChange={e => setPaying({ ...paying, date: e.target.value })} /></div>
-            <div><span className="text-xs text-gray-500 block mb-1">Amount</span><input type="number" step="0.01" className="input-dark text-sm w-32" value={paying.amount} onChange={e => setPaying({ ...paying, amount: e.target.value })} /></div>
-            <div className="flex gap-1 pb-1">
-              {p.minimumRemaining > 0 && <button onClick={() => setPaying({ ...paying, amount: String(p.minimumRemaining) })} className="text-xs px-2 py-1 rounded text-gray-400" style={{ background: 'rgba(255,255,255,0.05)' }}>Minimum {fmtMoney(p.minimumRemaining)}</button>}
-              {p.statementRemaining > 0 && <button onClick={() => setPaying({ ...paying, amount: String(p.statementRemaining) })} className="text-xs px-2 py-1 rounded text-gray-400" style={{ background: 'rgba(255,255,255,0.05)' }}>Statement {fmtMoney(p.statementRemaining)}</button>}
-              {p.balance > 0 && <button onClick={() => setPaying({ ...paying, amount: String(p.balance) })} className="text-xs px-2 py-1 rounded text-gray-400" style={{ background: 'rgba(255,255,255,0.05)' }}>Balance {fmtMoney(p.balance)}</button>}
-            </div>
-            <div><span className="text-xs text-gray-500 block mb-1">From</span><select className="input-dark text-sm" value={paying.fromBankAccountId} onChange={e => setPaying({ ...paying, fromBankAccountId: e.target.value })}><option value="">—</option>{banks.filter(b => b.accountType !== 'CREDIT_CARD').map(b => <option key={b.id} value={b.id}>{b.name}{b.last4 ? ` ••${b.last4}` : ''}</option>)}</select></div>
-            <input className="input-dark text-sm flex-1 min-w-[140px]" placeholder="Confirmation #" value={paying.confirmation} onChange={e => setPaying({ ...paying, confirmation: e.target.value })} />
-            <button onClick={() => setPaying(null)} className="btn text-xs">Cancel</button>
-            <button onClick={async () => { if (!(Number(paying.amount) > 0)) return; await createCardPayment(card.id, { date: paying.date, amount: Number(paying.amount), fromBankAccountId: paying.fromBankAccountId || null, confirmation: paying.confirmation || null }); setPaying(null); await load(); }} className="btn btn-primary text-xs">Save payment</button>
-          </div>
+        {payForm && (
+          <PaymentDialog cardId={card.id} payment={payForm === 'new' ? null : payForm} banks={banks} from={card.autopayFromBankAccountId} onClose={() => setPayForm(null)} onDone={() => void load()}
+            suggest={payForm === 'new' ? [{ label: 'Statement', amount: p.statementRemaining }, { label: 'Minimum', amount: p.minimumRemaining }, { label: 'Balance', amount: p.balance }].filter(x => x.amount > 0) : []} />
         )}
+        {txnForm && <TransactionDialog cardId={card.id} txn={txnForm === 'new' ? null : txnForm} onClose={() => setTxnForm(null)} onDone={() => void load()} />}
+        {stForm && <StatementDialog statement={stForm} onClose={() => setStForm(null)} onDone={() => void load()} />}
+        {settingBalance && <BalanceDialog cardId={card.id} balance={p.balance} onClose={() => setSettingBalance(false)} onDone={() => void load()} />}
 
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
           <div className="stat-card">
             <p className="text-xs text-gray-500">Balance</p>
-            {balance == null
-              ? <button onClick={() => setBalance(String(p.balance))} className="text-lg font-semibold text-white hover:underline" title="Update from your card app">{fmtMoney(p.balance)}</button>
-              : <span className="flex gap-1"><input type="number" step="0.01" autoFocus className="input-dark text-sm w-28" value={balance} onChange={e => setBalance(e.target.value)} /><button onClick={async () => { await updateCreditCard(card.id, { currentBalance: balance === '' ? null : Number(balance) }); setBalance(null); await load(); }} className="text-amber-400 text-xs">Save</button></span>}
-            <p className="text-xs text-gray-600">{p.balanceSource === 'ENTERED' ? `entered ${card.balanceAsOf ? fmtDate(card.balanceAsOf, 'MMM d') : ''}` : p.balanceSource === 'STATEMENT' ? 'from the statement, less payments since' : 'tap to enter'}</p>
+            <button onClick={() => setSettingBalance(true)} className="text-lg font-semibold text-white hover:underline" title="Set it from the card's app">{fmtMoney(p.balance)}</button>
+            <p className="text-xs text-gray-600">{p.balanceSource === 'BANK' ? `now, from ${p.now.bankName ?? 'the bank'}` : p.balanceSource === 'ENTERED' ? `now, from what you set ${fmtDate(p.now.asOf, 'MMM d')}` : p.now.statement ? (p.now.lines.length ? `now, since the ${fmtDate(p.now.statement.day, 'MMM d')} statement` : `on the ${fmtDate(p.now.statement.day, 'MMM d')} statement`) : 'tap to set it'}</p>
           </div>
           <div className="stat-card"><p className="text-xs text-gray-500">Utilization</p><p className={`text-lg font-semibold ${utilTone(p.utilization)}`}>{p.utilization != null ? `${p.utilization}%` : '—'}</p><p className="text-xs text-gray-600">{fmtMoney(p.available)} available of {m(p.limit)}</p></div>
           <div className="stat-card"><p className="text-xs text-gray-500">Next payment</p><p className="text-lg font-semibold text-white">{p.nextDueDate ? fmtDate(p.nextDueDate, 'MMM d') : '—'}</p><p className="text-xs text-gray-600">{p.minimumRemaining > 0 ? `min ${fmtMoney(p.minimumRemaining)} · statement ${fmtMoney(p.statementRemaining)}` : st?.label ?? ''}</p></div>
@@ -240,10 +259,12 @@ export default function CreditCardPage() {
           <div className="stat-card"><p className="text-xs text-gray-500">Rewards</p><p className="text-lg font-semibold text-emerald-400">{p.rewardsValue != null ? fmtMoney(p.rewardsValue) : '—'}</p><p className="text-xs text-gray-600">{p.rewardsBalance != null ? `${Number(p.rewardsBalance).toLocaleString()} ${card.rewardsType === 'CASHBACK' ? 'cash back' : (card.rewardsType ?? 'points').toLowerCase()}` : ''}</p></div>
         </div>
 
+        <CardSince card={card} onAdd={() => setTxnForm('new')} onBalance={() => setSettingBalance(true)} onEdit={l => void editLine(l)} onChanged={() => void load()} />
+
         {card.status !== 'CLOSED' && <CardFetch card={card} onFetched={() => void load()} />}
 
-        <div className="flex gap-1 mb-4">
-          {TABS.map(t => <button key={t} onClick={() => setParams({ tab: t }, { replace: true })} className={`text-xs px-3 py-1.5 rounded-lg capitalize ${tab === t ? 'text-white' : 'text-gray-500'}`} style={{ background: tab === t ? 'rgba(255,255,255,0.08)' : 'transparent' }}>{t}{t === 'statements' ? ` (${card.statements?.length ?? 0})` : t === 'payments' ? ` (${card.payments?.length ?? 0})` : ''}</button>)}
+        <div className="flex gap-1 mb-4 overflow-x-auto">
+          {TABS.map(t => <button key={t} onClick={() => setParams({ tab: t }, { replace: true })} className={`text-xs px-3 py-1.5 rounded-lg capitalize whitespace-nowrap ${tab === t ? 'text-white' : 'text-gray-500'}`} style={{ background: tab === t ? 'rgba(255,255,255,0.08)' : 'transparent' }}>{t}{t === 'statements' ? ` (${card.statements?.length ?? 0})` : t === 'payments' ? ` (${card.payments?.length ?? 0})` : ''}</button>)}
         </div>
 
         {tab === 'overview' && (
@@ -310,7 +331,31 @@ export default function CreditCardPage() {
 
         {tab === 'history' && (history ? <CardHistory h={history.h} insights={history.insights} /> : <p className="text-sm text-gray-500">Loading…</p>)}
 
-        {tab === 'statements' && (
+        {tab === 'statements' && phone && (
+          <div className="card px-4 py-1">
+            {(card.statements ?? []).map(s => (
+              <div key={s.id} className="py-2.5" style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+                <button onClick={() => setStForm(s)} className="w-full flex items-center gap-3 text-left">
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm text-white">{fmtDate(s.closingDate, 'MMM d, yyyy')}</span>
+                    <span className="block text-xs text-gray-500">{[s.dueDate ? `due ${fmtDate(s.dueDate, 'MMM d')}` : null, s.minimumPayment != null ? `min ${m(s.minimumPayment)}` : null, Number(s.interestCharged ?? 0) + Number(s.feesCharged ?? 0) > 0 ? `${fmtMoney(Number(s.interestCharged ?? 0) + Number(s.feesCharged ?? 0))} interest and fees` : null, s.fromEmail ? 'from the email · no statement yet' : null].filter(Boolean).join(' · ')}</span>
+                  </span>
+                  <span className="text-sm tabular-nums text-white">{fmtMoney(s.newBalance)}</span>
+                  <span className="text-xs text-amber-400">Edit</span>
+                </button>
+                <div className="flex gap-4 mt-1">
+                  {(s.transactionCount ?? 0) > 0 && <button onClick={() => void toggleLines(s.id)} className="text-xs text-gray-500">{lineLabel(s.lineKinds, s.transactionCount ?? 0)} {lines[s.id] !== undefined ? '▾' : '▸'}</button>}
+                  {s.hasDocument && <button onClick={() => openUrl(() => cardStatementUrl(s.id))} className="text-xs text-amber-400">PDF</button>}
+                </div>
+                {lines[s.id] !== undefined && (lines[s.id] === null ? <p className="text-xs text-gray-500 mt-1">Loading…</p> : lines[s.id]!.map(t => (
+                  <div key={t.id} className="flex justify-between gap-3 text-xs py-1"><span className="text-gray-500 w-12 flex-shrink-0">{fmtDate(t.date, 'MMM d')}</span><span className="flex-1 min-w-0 truncate text-gray-300">{t.description}</span><span className={Number(t.amount) < 0 ? 'text-emerald-400' : 'text-white'}>{fmtMoney(t.amount)}</span></div>
+                )))}
+              </div>
+            ))}
+            {(card.statements ?? []).length === 0 && <p className="py-3 text-sm text-gray-500">No statements yet.</p>}
+          </div>
+        )}
+        {tab === 'statements' && !phone && (
           <div className="card overflow-x-auto">
             <table className="table-base">
               <thead><tr><th className="pl-4">Closed</th><th>Due</th><th className="text-right">Previous</th><th className="text-right">Payments</th><th className="text-right">Purchases</th><th className="text-right">Fees</th><th className="text-right">Interest</th><th className="text-right">New balance</th><th className="text-right">Minimum</th><th className="text-right">Rewards</th><th className="pr-4"></th></tr></thead>
@@ -329,8 +374,9 @@ export default function CreditCardPage() {
                     <td className="text-right text-white">{fmtMoney(s.newBalance)}</td><td className="text-right">{m(s.minimumPayment)}</td><td className="text-right text-gray-400">{s.rewardsEarned != null ? `+${Number(s.rewardsEarned).toLocaleString()}` : '—'}</td>
                     <td className="pr-4 text-right whitespace-nowrap">
                       {s.hasDocument && <button onClick={() => openUrl(() => cardStatementUrl(s.id))} className="text-xs text-amber-400 hover:text-amber-300 mr-2">PDF</button>}
-                      <button onClick={() => { setParams({ tab: 'transactions' }, { replace: true }); }} className="text-xs text-gray-500 hover:text-gray-300 mr-2">Lines</button>
-                      <button onClick={async () => { if (confirm('Delete this statement and the transactions read from it?')) { await deleteCardStatement(s.id); await load(); } }} className="text-xs text-gray-600 hover:text-red-400">✕</button>
+                      <button onClick={() => { setParams({ tab: 'transactions', statement: s.id }, { replace: true }); }} className="text-xs text-gray-500 hover:text-gray-300 mr-2">Lines</button>
+                      <button onClick={() => setStForm(s)} className="text-xs text-amber-400 hover:text-amber-300 mr-2">Edit</button>
+                      <button aria-label="Delete" onClick={async () => { if (confirm('Delete this statement and the transactions read from it?')) { await deleteCardStatement(s.id); await load(); } }} className="text-xs text-gray-600 hover:text-red-400">✕</button>
                     </td>
                   </tr>,
                   lines[s.id] !== undefined && (
@@ -357,7 +403,7 @@ export default function CreditCardPage() {
 
         {tab === 'transactions' && <Transactions card={card} properties={properties} />}
 
-        {tab === 'payments' && <CardPayments payments={card.payments ?? []} statements={card.statements ?? []} onDelete={async id => { await deleteCardPayment(id); await load(); }} />}
+        {tab === 'payments' && <CardPayments payments={card.payments ?? []} statements={card.statements ?? []} balanceNow={p.balance} onEdit={setPayForm} onDelete={async id => { if (confirm('Delete this payment?')) { await deleteCardPayment(id); await load(); } }} />}
 
         <div className="mt-8 flex justify-between">
           <BackLink fallback="/personal?tab=cards" className="text-xs text-gray-500 hover:text-gray-300">← All cards</BackLink>

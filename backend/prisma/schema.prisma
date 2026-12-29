@@ -2446,6 +2446,8 @@ model BankBalance {
   asOfDate      DateTime // always stored as midnight UTC for daily dedup
   source        String? // "plaid" | "manual"
   notes         String?
+  /// When the bank last gave it (the row is one a day, updated through the day).
+  syncedAt      DateTime?
   createdAt     DateTime    @default(now())
 
   @@unique([bankAccountId, asOfDate])
@@ -2918,7 +2920,10 @@ model CreditCard {
   cashAdvanceLimit         Decimal?  @db.Decimal(12, 2)
   /// The balance right now, when known more recently than the last statement.
   currentBalance           Decimal?  @db.Decimal(12, 2)
+  /// The day that balance was true (its end, unless it is the day it was set), and when it was set: what is
+  /// logged after counts on top (lib/cardBalance.ts).
   balanceAsOf              DateTime?
+  balanceSetAt             DateTime?
   statementClosingDay      Int?
   paymentDueDay            Int?
   purchaseApr              Decimal?  @db.Decimal(6, 3)
@@ -3039,6 +3044,8 @@ model CardStatement {
   /// Figures from a "your statement is ready" email, not the statement itself:
   /// no PDF is kept, and the real statement replaces it when it comes in.
   fromEmail        Boolean    @default(false)
+  /// The owner changed its figures: reading the statement again leaves them.
+  ownerEdited      Boolean    @default(false)
   createdAt        DateTime   @default(now())
 
   transactions CardTransaction[]
@@ -3064,6 +3071,15 @@ model CardPayment {
   /// that statement's new balance. Set when a statement is saved; a payment
   /// read from a statement (method "On statement") is created with it.
   postedStatementId String?
+  /// What the statement prints for it, once the owner changed its date or amount: reading the statement again
+  /// finds it by these instead of adding it a second time.
+  printedDate       DateTime?
+  printedAmount     Decimal?       @db.Decimal(12, 2)
+  /// Its line on the bank account it was paid from, and on the card's own account (bank_lines.plaidTransactionId).
+  paidLineId        String?        @unique
+  cardLineId        String?        @unique
+  /// The card has it but has not posted it yet.
+  pending           Boolean        @default(false)
   createdAt         DateTime       @default(now())
 
   @@index([cardId, date])
@@ -3095,6 +3111,14 @@ model CardTransaction {
   propertyId  String?
   expenseId   String?
   notes       String?
+  /// Its line on the connected card's own account (bank_lines.plaidTransactionId); with no statement, one the
+  /// bank reported since the last statement. No line and no statement: the owner added it.
+  cardLineId  String?        @unique
+  pending     Boolean        @default(false)
+  /// The owner changed it: reading the statement again, or the bank's next word, leaves it.
+  ownerEdited Boolean        @default(false)
+  /// The line as the statement printed it ("2026-11-04|12.50|COFFEE"), once the owner changed it.
+  printedKey  String?
   createdAt   DateTime       @default(now())
 
   @@index([cardId, date])

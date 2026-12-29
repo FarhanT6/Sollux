@@ -1448,6 +1448,49 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     }
   }
 
+  // ── Cards between statements: one connected to its bank, one kept by hand, one with its balance set from the app ──
+  {
+    const cards = await db.creditCard.findMany({ where: { userId, statements: { some: {} } }, orderBy: { createdAt: 'asc' }, include: { statements: { orderBy: { closingDate: 'desc' }, take: 1 } } });
+    const [visa, store, rosa] = cards;
+    const operating = await db.bankAccount.findFirst({ where: { userId, name: 'Operating Checking' } });
+    const after = (card: (typeof cards)[number], n: number) => addDays(card.statements[0].closingDate, n);
+    if (visa && store && operating) {
+      const token = tryEncrypt('demo-token');
+      if (token) {
+        const item = await db.plaidItem.create({ data: { userId, plaidItemId: `demo-${userId}-item`, accessTokenEnc: token, institutionId: 'demo', institutionName: 'Chase', lastSyncedAt: new Date() } });
+        const acct = await db.bankAccount.create({ data: { userId, plaidItemId: item.id, plaidAccountId: `demo-${userId}-visa`, name: 'Business Cash Visa', bank: 'Chase', last4: visa.last4, accountType: 'CREDIT_CARD' } });
+        let posted = 0, k = 0;
+        for (const [n, amount, name, category, detailedCategory] of [
+          [1, 64.18, 'HOME DEPOT #612', 'HOME_IMPROVEMENT', 'HOME_IMPROVEMENT_HARDWARE'], [2, 48.02, 'SHELL OIL 5744', 'TRANSPORTATION', 'TRANSPORTATION_GAS'], [3, 212.4, 'APPLIANCE OUTLET', 'GENERAL_MERCHANDISE', 'GENERAL_MERCHANDISE_ELECTRONICS'],
+          [4, -64.18, 'HOME DEPOT #612', 'HOME_IMPROVEMENT', 'HOME_IMPROVEMENT_HARDWARE'], [6, 39, 'RENTAL LISTING SITE', 'GENERAL_SERVICES', 'GENERAL_SERVICES_ADVERTISING'], [12, 118.75, "LOWE'S #1190", 'HOME_IMPROVEMENT', 'HOME_IMPROVEMENT_HARDWARE'],
+        ] as const) {
+          const date = after(visa, n);
+          if (date >= TODAY) continue;
+          await db.bankLine.create({ data: { userId, bankAccountId: acct.id, plaidTransactionId: `demo-${userId}-cl-${++k}`, date, amount, name, category, detailedCategory } });
+          posted = r2(posted + amount);
+        }
+        await db.bankLine.create({ data: { userId, bankAccountId: acct.id, plaidTransactionId: `demo-${userId}-cl-${++k}`, date: TODAY, amount: 27.6, name: 'SOFTWARE SUBSCRIPTION', category: 'GENERAL_SERVICES', pending: true } });
+        const owed = r2(Number(visa.statements[0].newBalance) + posted), limit = Number(visa.creditLimit);
+        await db.bankBalance.create({ data: { bankAccountId: acct.id, asOfDate: TODAY, balance: owed, available: r2(limit - owed - 27.6), creditLimit: limit, source: 'plaid', syncedAt: new Date() } });
+        await db.creditCard.update({ where: { id: visa.id }, data: { bankAccountId: acct.id } });
+      }
+      // The store card: what the owner typed in, and a payment Sollux saw leave the checking account.
+      for (const [n, amount, description, kind] of [[2, 89.95, 'Paint and rollers', 'PURCHASE'], [5, -24.5, 'Returned a roller set', 'CREDIT']] as const)
+        if (after(store, n) <= TODAY) await db.cardTransaction.create({ data: { cardId: store.id, date: after(store, n), description, amount, kind, category: 'Home improvement', isBusiness: true } });
+      if (after(store, 8) <= TODAY) await db.bankLine.create({ data: { userId, bankAccountId: operating.id, plaidTransactionId: `demo-${userId}-cpay`, date: after(store, 8), amount: 60, name: 'CITI CARD ONLINE PAYMENT 5531 ALEX MORGAN', category: 'LOAN_PAYMENTS', detailedCategory: 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT' } });
+      // Rosa's card: its balance as the app showed it four days after the statement, and a purchase since.
+      if (rosa && after(rosa, 4) < TODAY) {
+        await db.creditCard.update({ where: { id: rosa.id }, data: { currentBalance: r2(Number(rosa.statements[0].newBalance) + 71.3), balanceAsOf: after(rosa, 4), balanceSetAt: after(rosa, 5) } });
+        await db.cardTransaction.create({ data: { cardId: rosa.id, date: TODAY, description: 'Pharmacy', amount: 18.4, kind: 'PURCHASE', category: 'Medical' } });
+      }
+      const { syncCards } = await import('../services/cardFeed');
+      await syncCards(userId);
+      scn('card-now', 'A credit card between statements',
+        'A card’s balance follows its use after the statement closes: Since the statement on each card adds what was charged, credited and paid, and the next statement takes those lines over. Business Cash Visa is connected to its bank: its own balance, its purchases and a refund, one still pending. The Home Improvement Card is kept by hand: a purchase and a refund typed in, and a $60.00 payment Sollux saw leave Operating Checking. Rosa’s Rewards Mastercard has its balance set from the app, with a purchase since on top. Every payment, transaction and statement figure has Edit.',
+        'Personal → Credit cards → open a card');
+    }
+  }
+
   // One tax year written two ways: a county lookup's "2026-27" and a bill's "2026-2027" are one column on Taxes.
   {
     const t = await db.taxAssessment.findFirst({ where: { property: { userId, nickname: 'Sandpiper House' } }, orderBy: { taxYear: 'desc' } });

@@ -329,15 +329,34 @@ async function detectExpenseMatch(name: string, amount: number, userId: string):
 
 // ─── Sync ──────────────────────────────────────────────────────────────────
 
+/**
+ * A credit card's balance as the bank gives it with its transactions, so it moves with each purchase rather than once
+ * a night. Only for a card something happened on, and not over a balance asked for in the last hour (Refresh asks the
+ * bank itself; this one is the bank's last word to Plaid).
+ */
+async function keepCardBalances(accounts: { id: string; plaidAccountId: string | null; accountType: string }[], reported: { account_id: string; balances: { current: number | null; available: number | null; limit: number | null } }[], moved: Set<string | undefined>) {
+  const now = new Date(), day = new Date(now);
+  day.setUTCHours(0, 0, 0, 0);
+  for (const r of reported) {
+    const a = accounts.find(x => x.plaidAccountId === r.account_id && x.accountType === 'CREDIT_CARD');
+    if (!a || r.balances.current == null || !moved.has(r.account_id)) continue;
+    const last = await db.bankBalance.findFirst({ where: { bankAccountId: a.id, syncedAt: { not: null } }, orderBy: { asOfDate: 'desc' }, select: { syncedAt: true } });
+    if (last?.syncedAt && now.getTime() - last.syncedAt.getTime() < 3_600_000) continue;
+    const fields = { balance: r.balances.current, available: r.balances.available, creditLimit: r.balances.limit, source: 'plaid', syncedAt: now };
+    await db.bankBalance.upsert({ where: { bankAccountId_asOfDate: { bankAccountId: a.id, asOfDate: day } }, update: fields, create: { bankAccountId: a.id, asOfDate: day, ...fields } });
+  }
+}
+
 export async function syncTransactionsForItem(plaidItemId: string) {
   const plaidItem = await db.plaidItem.findUnique({
     where: { id: plaidItemId },
-    // Accounts a loan is paid from are read too, so an autopay shows up in the loan tracker;
-    // accounts with money pending (a check written, checks deposited), so it clears when the bank has it;
-    // and every checking and savings account, for money moving to and from the wallets (a Venmo cash-out, an ATM withdrawal).
-    include: { accounts: { where: { isActive: true, OR: [{ watchForRentPayments: true }, { watchForExpenses: true }, { loansPaidFrom: { some: { isActive: true } } }, { pendingOutflows: { some: { cleared: false } } }, { accountType: { not: 'CREDIT_CARD' } }] }, include: { _count: { select: { loansPaidFrom: true } } } } },
+    // Every account of the login: one a loan is paid from, so an autopay shows up in the loan tracker; one with money
+    // pending (a check written, checks deposited), so it clears when the bank has it; checking and savings for money
+    // moving to and from the wallets (a Venmo cash-out, an ATM withdrawal); and a credit card, whose lines are kept for
+    // its card in Personal (a login with only a card on it was never read).
+    include: { user: { select: { isDemo: true } }, accounts: { where: { isActive: true }, include: { _count: { select: { loansPaidFrom: true } } } } },
   });
-  if (!plaidItem || plaidItem.accounts.length === 0) return { added: 0 };
+  if (!plaidItem || plaidItem.user.isDemo || plaidItem.accounts.length === 0) return { added: 0 };
 
   const bankAccountByPlaidId = new Map(plaidItem.accounts.map(a => [a.plaidAccountId, a]));
   // The accounts with money pending, re-read as items clear.
@@ -550,11 +569,17 @@ export async function syncTransactionsForItem(plaidItemId: string) {
       }
     }
 
+    const moved = new Set([...resp.data.added, ...resp.data.modified, ...resp.data.removed].map(t => t.account_id));
+    await keepCardBalances(plaidItem.accounts, resp.data.accounts ?? [], moved).catch(err => console.warn('[Cards] balance not kept:', err instanceof Error ? err.message : err));
+
     cursor = resp.data.next_cursor;
     hasMore = resp.data.has_more;
   }
 
   await db.plaidItem.update({ where: { id: plaidItem.id }, data: { plaidTxCursor: cursor } });
+  // The cards in Personal: a connected card's new purchases, and payments that left checking for a card.
+  const { syncCardsQuietly } = await import('./cardFeed');
+  await syncCardsQuietly(plaidItem.userId);
   return { added };
 }
 
@@ -565,7 +590,7 @@ export async function syncTransactionsForItem(plaidItemId: string) {
 export async function ensurePlaidWebhooks(): Promise<number> {
   const url = process.env.PLAID_WEBHOOK_URL?.trim();
   if (!url) return 0;
-  const items = await db.plaidItem.findMany({ where: { isActive: true }, select: { id: true, accessTokenEnc: true } });
+  const items = await db.plaidItem.findMany({ where: { isActive: true, user: { isDemo: false } }, select: { id: true, accessTokenEnc: true } });
   let set = 0;
   for (const item of items) {
     const key = `plaid-webhook:${item.id}`;
@@ -586,7 +611,7 @@ export async function syncAllWatchedAccounts(userId: string) {
   const items = await db.plaidItem.findMany({
     where: {
       userId, isActive: true,
-      accounts: { some: { isActive: true, OR: [{ watchForRentPayments: true }, { watchForExpenses: true }, { loansPaidFrom: { some: { isActive: true } } }, { pendingOutflows: { some: { cleared: false } } }, { accountType: { not: 'CREDIT_CARD' } }] } },
+      accounts: { some: { isActive: true } },
     },
   });
   let totalAdded = 0;

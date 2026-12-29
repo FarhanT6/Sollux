@@ -11,13 +11,16 @@ import { memberFilter, memberOk } from './household';
 import { mergeCards, findCardFor } from '../services/cardIntake';
 import { duplicateGroups } from '../lib/cardDuplicates';
 import { creditHealth, oneCardHealth } from '../services/cardHealthReport';
-import { syncStatementPayments, statementPaymentFor, refreshCardCycle, ON_STATEMENT } from '../services/cardPayments';
+import { syncStatementPayments, saveStatementLines, statementPaymentFor, refreshCardCycle, lineKey, ON_STATEMENT, SEEN } from '../services/cardPayments';
+import { syncCardsQuietly, statementBefore, CARD_OFF } from '../services/cardFeed';
+import { refreshBankLines } from '../services/bankLines';
+import { homeToday } from '../lib/rentDueState';
 import { z } from 'zod';
 import { db } from '../config/db';
 import { attachDbUser } from '../middleware/requireAuth';
 import { uploadDocument, getSignedDocumentUrl } from '../services/s3Service';
 import { readDocument } from '../services/documentReader';
-import { cardPosition, portfolio } from '../services/creditCards';
+import { cardPosition, portfolio, withLive } from '../services/creditCards';
 import { encrypt, decrypt } from '../crypto/encrypt';
 import { asUrl, cardStartUrl } from '../lib/cardIssuerSites';
 import { scrapeQueue } from '../workers/queues';
@@ -88,7 +91,16 @@ async function checkRefs(userId: string, d: { propertyId?: string | null; bankAc
   }
   return null;
 }
-const withPosition = (c: any) => ({ ...c, position: cardPosition(c) });
+const withPosition = ({ live, ...c }: any) => ({ ...c, position: cardPosition({ ...c, live }) });
+const DAY = 86_400_000;
+const iso = (d: Date) => d.toISOString().slice(0, 10);
+/** "Everyday Checking ••1234", its last four said once when the bank's own name for it ends with them. */
+const bankLabel = (b: { name: string; last4: string | null }) => (b.last4 && !b.name.includes(b.last4) ? `${b.name} ••${b.last4}` : b.name);
+/** The bank lines a record came from are not made into one again once the owner deletes it. */
+const setAside = (ids: (string | null)[]) => {
+  const refs = ids.filter((x): x is string => !!x);
+  return refs.length ? db.bankLine.updateMany({ where: { plaidTransactionId: { in: refs }, NOT: { notRefs: { has: CARD_OFF } } }, data: { notRefs: { push: CARD_OFF } } }) : Promise.resolve();
+};
 
 // GET / — every card with its position, the totals, and payment-source cards not yet set up here.
 router.get('/', async (req, res, next) => {
@@ -100,7 +112,7 @@ router.get('/', async (req, res, next) => {
       include: { statements: { orderBy: { closingDate: 'desc' }, take: 13 }, payments: { orderBy: { date: 'desc' }, take: 20 } },
       orderBy: [{ status: 'asc' }, { sortOrder: 'asc' }, { createdAt: 'asc' }],
     });
-    const rows = cards.map(withPosition).map(({ statements, payments, ...c }: any) => ({ ...c, statementCount: statements.length }));
+    const rows = (await withLive(cards)).map(withPosition).map(({ statements, payments, ...c }: any) => ({ ...c, statementCount: statements.length }));
     const linked = new Set(cards.map(c => c.bankAccountId).filter(Boolean));
     const unlinked = await db.bankAccount.findMany({
       where: { userId, accountType: 'CREDIT_CARD', isActive: true },
@@ -130,6 +142,7 @@ router.post('/from-bank-account/:bankAccountId', async (req, res, next) => {
         expiration: b.cardExpiry && /^\d{2}\/\d{2}$/.test(b.cardExpiry) ? b.cardExpiry : null, bankAccountId: b.id,
       },
     });
+    if (b.plaidAccountId) await bringIn(req.dbUserId!, card.id);
     res.status(201).json(card);
   } catch (err) { next(err); }
 });
@@ -204,7 +217,7 @@ router.get('/:id', async (req, res, next) => {
     const kinds = await db.cardTransaction.groupBy({ by: ['statementId', 'kind'], where: { cardId: card.id, statementId: { not: null } }, _count: { _all: true } });
     const lineKinds = (sid: string) => Object.fromEntries(kinds.filter(k => k.statementId === sid).map(k => [k.kind, k._count._all]));
     const banks = await db.bankAccount.findMany({ where: { userId: req.dbUserId! }, select: { id: true, name: true, last4: true } });
-    const bankName = new Map(banks.map(b => [b.id, b.last4 ? `${b.name} ••${b.last4}` : b.name]));
+    const bankName = new Map(banks.map(b => [b.id, bankLabel(b)]));
     // Spending by category over the last 12 months, from the transactions.
     const since = new Date(Date.now() - 365 * 86400000);
     const txns = await db.cardTransaction.findMany({ where: { cardId: card.id, date: { gte: since } }, select: { amount: true, category: true, kind: true, date: true } });
@@ -217,8 +230,19 @@ router.get('/:id', async (req, res, next) => {
       const m = t.date.toISOString().slice(0, 7);
       byMonth[m] = Number(((byMonth[m] ?? 0) + Number(t.amount)).toFixed(2));
     }
+    // Its account in Settings → Banking: connected and when the bank last answered, or the connected cards it could be.
+    const connected = await db.bankAccount.findMany({
+      where: { userId: req.dbUserId!, accountType: 'CREDIT_CARD', isActive: true, plaidAccountId: { not: null }, plaidItem: { isActive: true } },
+      select: { id: true, name: true, last4: true, bank: true, plaidItem: { select: { institutionName: true, lastSyncedAt: true } } },
+    });
+    const mine = connected.find(b => b.id === card.bankAccountId) ?? null;
+    const taken = new Set((await db.creditCard.findMany({ where: { userId: req.dbUserId!, bankAccountId: { not: null }, id: { not: card.id } }, select: { bankAccountId: true } })).map(c => c.bankAccountId));
     res.json({
-      ...withPosition(card),
+      ...withPosition((await withLive([card]))[0]),
+      connection: {
+        bank: mine ? mine.plaidItem?.institutionName ?? mine.bank ?? mine.name : null, lastSyncedAt: mine?.plaidItem?.lastSyncedAt ?? null,
+        options: mine ? [] : connected.filter(b => !taken.has(b.id)).map(b => ({ id: b.id, name: bankLabel(b), bank: b.plaidItem?.institutionName ?? b.bank })),
+      },
       statements: card.statements.map(s => ({ ...s, transactionCount: s._count.transactions, lineKinds: lineKinds(s.id), hasDocument: Array.isArray(s.documents) && (s.documents as any[]).length > 0, documents: undefined })),
       payments: card.payments.map(p => ({ ...p, fromBankAccountName: p.fromBankAccountId ? bankName.get(p.fromBankAccountId) ?? null : null })),
       autopayFromName: card.autopayFromBankAccountId ? bankName.get(card.autopayFromBankAccountId) ?? null : null,
@@ -229,13 +253,56 @@ router.get('/:id', async (req, res, next) => {
 
 router.patch('/:id', async (req, res, next) => {
   try {
-    if (!(await ownedCard(req.params.id, req.dbUserId!))) return res.status(404).json({ error: 'Card not found' });
-    const data = CardFields.partial().parse(req.body);
+    const was = await ownedCard(req.params.id, req.dbUserId!);
+    if (!was) return res.status(404).json({ error: 'Card not found' });
+    const data: any = CardFields.partial().parse(req.body);
     const bad = await checkRefs(req.dbUserId!, data);
     if (bad) return res.status(404).json({ error: bad });
-    // A balance typed in is dated today unless a date was given.
-    if (data.currentBalance !== undefined && data.balanceAsOf === undefined) (data as any).balanceAsOf = data.currentBalance == null ? null : new Date();
-    res.json(await db.creditCard.update({ where: { id: req.params.id }, data: data as any }));
+    // A balance typed in is today's unless a day was given; what is logged after it counts on top (lib/cardBalance.ts).
+    if (data.currentBalance !== undefined) {
+      const today = homeToday();
+      if (data.balanceAsOf && iso(data.balanceAsOf) > today) return res.status(400).json({ error: 'That day has not come yet.' });
+      data.balanceAsOf = data.currentBalance == null ? null : new Date(`${data.balanceAsOf ? iso(data.balanceAsOf) : today}T00:00:00Z`);
+      data.balanceSetAt = data.currentBalance == null ? null : new Date();
+    }
+    const saved = await db.creditCard.update({ where: { id: req.params.id }, data });
+    // Tied to a connected account: its lines since the last statement come in now.
+    if (data.bankAccountId && data.bankAccountId !== was.bankAccountId) await bringIn(req.dbUserId!, saved.id);
+    res.json(saved);
+  } catch (err) { next(err); }
+});
+
+/** The card's lines from the bank since its last statement, then every card brought up to them. */
+async function bringIn(userId: string, cardId: string) {
+  const st = await db.cardStatement.findFirst({ where: { cardId, fromEmail: false }, orderBy: { closingDate: 'desc' }, select: { closingDate: true } });
+  const from = new Date(Math.max(st ? st.closingDate.getTime() - 7 * DAY : 0, Date.now() - 90 * DAY));
+  const notes = await refreshBankLines(userId, iso(from)).catch(() => []);
+  await syncCardsQuietly(userId);
+  return notes;
+}
+
+// POST /:id/refresh — a connected card's balance and purchases asked of the bank now (at most every two minutes).
+const refreshed = new Map<string, number>();
+router.post('/:id/refresh', async (req, res, next) => {
+  try {
+    const card = await ownedCard(req.params.id, req.dbUserId!);
+    if (!card) return res.status(404).json({ error: 'Card not found' });
+    const account = card.bankAccountId ? await db.bankAccount.findFirst({ where: { id: card.bankAccountId, plaidItem: { isActive: true, userId: req.dbUserId! } }, select: { plaidItem: { select: { id: true, institutionName: true, accessTokenEnc: true, user: { select: { isDemo: true } } } } } }) : null;
+    const item = account?.plaidItem;
+    if (!item) return res.status(409).json({ error: 'This card is not connected to its bank.' });
+    if (item.user.isDemo || Date.now() - (refreshed.get(item.id) ?? 0) < 120_000) { await syncCardsQuietly(req.dbUserId!); return res.json({ ok: true, message: null }); }
+    refreshed.set(item.id, Date.now());
+    const { syncBalancesForItem } = await import('./plaid');
+    const { syncTransactionsForItem } = await import('../services/transactionMatchService');
+    try {
+      await syncBalancesForItem(item.id, decrypt(item.accessTokenEnc));
+      await syncTransactionsForItem(item.id);
+    } catch (err: any) {
+      const plaid = err?.response?.data;
+      return res.json({ ok: false, message: plaid?.error_code === 'ITEM_LOGIN_REQUIRED' ? `${item.institutionName} wants you to sign in again: Settings → Banking.` : plaid?.display_message || `${item.institutionName} did not answer. Try again shortly.` });
+    }
+    const note = (await bringIn(req.dbUserId!, card.id)).find(n => !n.ok && n.bank === item.institutionName);
+    res.json({ ok: !note, message: note?.message ?? null });
   } catch (err) { next(err); }
 });
 
@@ -383,24 +450,13 @@ router.post('/:id/statements', async (req, res, next) => {
     const statement = await db.cardStatement.upsert({
       where: { cardId_closingDate: { cardId: card.id, closingDate: s.closingDate } },
       create: { ...(s as any), cardId: card.id, documents: documents.length ? documents : undefined },
-      update: { ...(s as any), ...(documents.length ? { documents } : {}) },
+      update: { ...(s as any), ownerEdited: false, ...(documents.length ? { documents } : {}) },
     });
 
-    // Transactions: re-importing the same statement replaces its lines rather than doubling them.
-    let added = 0;
-    if (body.transactions?.length) {
-      await db.cardTransaction.deleteMany({ where: { statementId: statement.id, expenseId: null } });
-      const kept = await db.cardTransaction.findMany({ where: { statementId: statement.id }, select: { date: true, amount: true, description: true } });
-      const seen = new Set(kept.map(t => `${t.date.toISOString().slice(0, 10)}|${Number(t.amount).toFixed(2)}|${t.description}`));
-      const rows = body.transactions
-        .filter(t => !seen.has(`${t.date.slice(0, 10)}|${t.amount.toFixed(2)}|${t.description}`))
-        .map(t => ({
-          cardId: card.id, statementId: statement.id, date: new Date(t.date), postDate: t.postDate ? new Date(t.postDate) : null,
-          description: t.description, merchant: t.merchant ?? null, amount: t.amount, kind: t.kind ?? (t.amount < 0 ? 'CREDIT' : 'PURCHASE'),
-          category: t.category ?? null, cardholder: t.cardholder ?? null, reference: t.reference ?? null, isBusiness: card.isBusiness,
-        }));
-      if (rows.length) added = (await db.cardTransaction.createMany({ data: rows })).count;
-    }
+    // Transactions: a line already there stays with what the owner said of it, and one they typed in is the statement's.
+    const added = body.transactions?.length
+      ? await saveStatementLines(statement.id, body.transactions.map(t => ({ ...t, kind: t.kind ?? (t.amount < 0 ? 'CREDIT' : 'PURCHASE') })))
+      : 0;
 
     // The newest statement sets the card's terms; an older one only fills blanks.
     const newest = await db.cardStatement.findFirst({ where: { cardId: card.id }, orderBy: { closingDate: 'desc' }, select: { id: true } });
@@ -419,13 +475,29 @@ router.post('/:id/statements', async (req, res, next) => {
       ...(Array.isArray(t.authorizedUsers) && t.authorizedUsers.length && !card.authorizedUsers ? { authorizedUsers: t.authorizedUsers } : {}),
     };
     // A statement newer than the balance typed in supersedes it.
-    if (isNewest && card.balanceAsOf && card.balanceAsOf < s.closingDate) { update.currentBalance = null; update.balanceAsOf = null; }
+    if (isNewest && card.balanceAsOf && card.balanceAsOf < s.closingDate) { update.currentBalance = null; update.balanceAsOf = null; update.balanceSetAt = null; }
     if (Object.keys(update).length) await db.creditCard.update({ where: { id: card.id }, data: update as any });
     await refreshCardCycle(card.id);
     // Its payment lines and the payments logged: one payment each, not two.
     const paid = await syncStatementPayments(statement.id);
+    // And the accounts those payments came from, by the bank's lines around them.
+    await syncCardsQuietly(req.dbUserId!, { from: new Date(s.closingDate.getTime() - 45 * DAY) });
 
     res.status(201).json({ statement, transactionsAdded: added, paymentsLinked: paid.linked, paymentsAdded: paid.created });
+  } catch (err) { next(err); }
+});
+
+// PATCH /statements/:sid — a figure or a date the statement was read wrong for, put right; reading it again leaves it.
+router.patch('/statements/:sid', async (req, res, next) => {
+  try {
+    const st = await db.cardStatement.findFirst({ where: { id: req.params.sid, card: { userId: req.dbUserId! } } });
+    if (!st) return res.status(404).json({ error: 'Not found' });
+    const data: any = StatementFields.partial().parse(req.body);
+    if (data.closingDate && data.closingDate.getTime() !== st.closingDate.getTime()
+      && await db.cardStatement.findFirst({ where: { cardId: st.cardId, closingDate: data.closingDate, NOT: { id: st.id } }, select: { id: true } })) return res.status(409).json({ error: 'Another statement on this card closed that day.' });
+    const saved = await db.cardStatement.update({ where: { id: st.id }, data: { ...data, ownerEdited: true } });
+    await refreshCardCycle(st.cardId);
+    res.json({ ...saved, documents: undefined });
   } catch (err) { next(err); }
 });
 
@@ -433,12 +505,14 @@ router.delete('/statements/:sid', async (req, res, next) => {
   try {
     const s = await db.cardStatement.findFirst({ where: { id: req.params.sid, card: { userId: req.dbUserId! } } });
     if (!s) return res.status(404).json({ error: 'Not found' });
-    await db.cardTransaction.deleteMany({ where: { statementId: s.id, expenseId: null } });
+    // Lines read from it go; ones the owner typed or changed, and the card's own account shows, stay on the card.
+    await db.cardTransaction.deleteMany({ where: { statementId: s.id, expenseId: null, ownerEdited: false, printedKey: null, cardLineId: null } });
     // Payments read from it go with it; ones the owner logged stay, unlinked.
     await db.cardPayment.deleteMany({ where: { postedStatementId: s.id, method: ON_STATEMENT } });
     await db.cardPayment.updateMany({ where: { postedStatementId: s.id }, data: { postedStatementId: null } });
     await db.cardStatement.delete({ where: { id: s.id } });
     await refreshCardCycle(s.cardId);
+    await syncCardsQuietly(req.dbUserId!, { from: new Date(s.closingDate.getTime() - 45 * DAY) });
     res.status(204).send();
   } catch (err) { next(err); }
 });
@@ -461,7 +535,8 @@ router.get('/:id/transactions', async (req, res, next) => {
     const rows = await db.cardTransaction.findMany({
       where: {
         cardId: card.id,
-        ...(statementId ? { statementId } : {}),
+        // 'none': since the last statement, or never listed by one.
+        ...(statementId ? { statementId: statementId === 'none' ? null : statementId } : {}),
         ...(category ? { category } : {}),
         ...(kind ? { kind } : {}),
         ...(from || to ? { date: { ...(from ? { gte: new Date(from) } : {}), ...(to ? { lte: new Date(to) } : {}) } } : {}),
@@ -490,7 +565,15 @@ router.patch('/transactions/:tid', async (req, res, next) => {
   try {
     const t = await db.cardTransaction.findFirst({ where: { id: req.params.tid, card: { userId: req.dbUserId! } } });
     if (!t) return res.status(404).json({ error: 'Not found' });
-    const data = z.object({ category: z.string().nullable().optional(), isBusiness: z.boolean().optional(), propertyId: z.string().nullable().optional(), notes: z.string().nullable().optional(), merchant: z.string().nullable().optional() }).parse(req.body);
+    const body = TxnFields.partial().extend({ isBusiness: z.boolean().optional(), propertyId: z.string().nullable().optional(), notes: z.string().nullable().optional() }).parse(req.body);
+    const { date, postDate, ...rest } = body;
+    const data: any = { ...rest, ...(date ? { date: new Date(date) } : {}), ...(postDate !== undefined ? { postDate: postDate ? new Date(postDate) : null } : {}) };
+    // What the line said itself changed: kept through a re-read of its statement and the bank's next word on it.
+    const same = (k: 'amount' | 'description' | 'kind') => data[k] === undefined || (k === 'amount' ? Number(t.amount) === data.amount : t[k] === data[k]);
+    if (!same('amount') || !same('description') || !same('kind') || (data.date && data.date.getTime() !== t.date.getTime())) {
+      data.ownerEdited = true;
+      if (t.statementId && !t.printedKey) data.printedKey = lineKey(t);
+    }
     if (data.propertyId && !(await db.property.findFirst({ where: { id: data.propertyId, userId: req.dbUserId! }, select: { id: true } }))) return res.status(404).json({ error: 'Property not found' });
     res.json(await db.cardTransaction.update({ where: { id: t.id }, data }));
   } catch (err) { next(err); }
@@ -500,6 +583,7 @@ router.delete('/transactions/:tid', async (req, res, next) => {
   try {
     const t = await db.cardTransaction.findFirst({ where: { id: req.params.tid, card: { userId: req.dbUserId! } } });
     if (!t) return res.status(404).json({ error: 'Not found' });
+    await setAside([t.cardLineId]);
     await db.cardTransaction.delete({ where: { id: t.id } });
     res.status(204).send();
   } catch (err) { next(err); }
@@ -549,10 +633,38 @@ router.post('/:id/payments', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// PATCH /payments/:pid — any of a payment's details. One read from a statement or seen at a bank becomes the owner's, and
+// keeps what the statement prints for it, so reading the statement again finds it instead of adding it back.
+router.patch('/payments/:pid', async (req, res, next) => {
+  try {
+    const p = await db.cardPayment.findFirst({ where: { id: req.params.pid, card: { userId: req.dbUserId! } } });
+    if (!p) return res.status(404).json({ error: 'Not found' });
+    const b = z.object({
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}/).optional(), amount: z.number().refine(n => n !== 0, 'An amount is needed').optional(), fromBankAccountId: z.string().nullable().optional(),
+      confirmation: z.string().max(120).nullable().optional(), method: z.string().max(40).nullable().optional(), notes: z.string().max(1000).nullable().optional(),
+    }).parse(req.body);
+    const bad = await checkRefs(req.dbUserId!, { bankAccountId: b.fromBankAccountId });
+    if (bad) return res.status(404).json({ error: bad });
+    const date = b.date ? new Date(b.date.slice(0, 10)) : p.date, amount = b.amount ?? Number(p.amount);
+    const moved = date.getTime() !== p.date.getTime() || amount !== Number(p.amount);
+    const saved = await db.cardPayment.update({
+      where: { id: p.id },
+      data: {
+        ...b, date, amount,
+        ...(b.method === undefined && p.method && SEEN.includes(p.method) ? { method: null } : {}),
+        ...(moved && p.postedStatementId && p.printedAmount == null ? { printedDate: p.date, printedAmount: p.amount } : {}),
+        ...(date.getTime() !== p.date.getTime() ? { statementId: await statementBefore(p.cardId, date) } : {}),
+      },
+    });
+    res.json(saved);
+  } catch (err) { next(err); }
+});
+
 router.delete('/payments/:pid', async (req, res, next) => {
   try {
     const p = await db.cardPayment.findFirst({ where: { id: req.params.pid, card: { userId: req.dbUserId! } } });
     if (!p) return res.status(404).json({ error: 'Not found' });
+    await setAside([p.cardLineId, p.paidLineId]);
     await db.cardPayment.delete({ where: { id: p.id } });
     res.status(204).send();
   } catch (err) { next(err); }

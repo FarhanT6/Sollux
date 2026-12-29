@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { syncAllWatchedAccounts, syncTransactionsForItem } from '../services/transactionMatchService';
+import { syncCardsQuietly } from '../services/cardFeed';
 import type { Request, Response } from 'express';
 import {
   Products,
@@ -160,6 +161,8 @@ router.post('/exchange-token', async (req: Request, res: Response, next) => {
 
     // Fetch and store today's balances immediately
     await syncBalancesForItem(plaidItem.id, access_token);
+    // A credit card just connected is the card on file with its last four: its balance shows there at once.
+    if (accounts.some(a => a.accountType === 'CREDIT_CARD')) await syncCardsQuietly(userId);
 
     res.status(201).json({
       item: { ...plaidItem, accessTokenEnc: undefined },
@@ -231,6 +234,8 @@ router.post('/sync', async (req: Request, res: Response, next) => {
 // ── Shared sync helper ─────────────────────────────────────────────────────────
 
 export async function syncBalancesForItem(plaidItemId: string, accessToken: string) {
+  // The demo account's bank is made up: nothing to ask.
+  if ((await db.plaidItem.findUnique({ where: { id: plaidItemId }, select: { user: { select: { isDemo: true } } } }))?.user.isDemo) return;
   const resp = await plaidClient.accountsBalanceGet({ access_token: accessToken });
 
   // Midnight UTC = canonical date key for dedup
@@ -250,6 +255,7 @@ export async function syncBalancesForItem(plaidItemId: string, accessToken: stri
         available:   acct.balances.available,
         creditLimit: acct.balances.limit,
         source:      'plaid',
+        syncedAt:    new Date(),
       },
       create: {
         bankAccountId: bankAccount.id,
@@ -258,6 +264,7 @@ export async function syncBalancesForItem(plaidItemId: string, accessToken: stri
         creditLimit:   acct.balances.limit,
         asOfDate:      today,
         source:        'plaid',
+        syncedAt:      new Date(),
       },
     });
   }
