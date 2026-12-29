@@ -1,3 +1,4 @@
+import Reconciliation from './Reconciliation';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import PersonalPlan from './PersonalPlan';
@@ -93,6 +94,7 @@ export default function MonthlyPayments({ member, whose, positions }: {
           </div>
         </div>
         <p className="text-xs text-gray-400">Minimums use the due date. Payments use the recorded payment date through today and may cover another cycle. Missing records can affect totals. Open a card to check what’s still due.</p>
+        <Reconciliation key={month} cards={s.rows.map(r=>r.card)} title={title} month={month} today={today} refresh={reload}/>
         <PersonalPlan month={month} today={today} member={member} revision={revision} positions={positions}
           missing={s.unknown} labels={new Map(s.rows.map(r=>[r.card.id,title(r.card)]))} />
         <div className="card p-3 space-y-2 tabular-nums">
@@ -105,7 +107,7 @@ export default function MonthlyPayments({ member, whose, positions }: {
                 <div className="text-xs text-gray-400">{card.statements.map(st => 'Due ' + day(st.dueDate) + (st.fromEmail ? ' (email)' : '') + (st.conflict ? ' · conflicting minimums' : st.copies > 1 ? ' · counted once' : '')).join(', ') || 'No due date on file this month'}</div>
                 {card.payments.length > 0 && <details className="text-xs mt-1">
                   <summary className="cursor-pointer">Activity ({card.payments.length})</summary>
-                  {card.payments.map((p, i) => <div key={i}>{day(p.date)} · {fmtMoney(p.amount)}
+                  {card.payments.map((p, i) => <div key={i}>{day(p.date)} · {fmtMoney(p.amount)} · {p.proof}
                     {Number(p.amount) < 0 && ' reversal'}{p.pending ? ' (pending, excluded)' : p.date.slice(0, 10) > today && ' (excluded)'}</div>)}
                 </details>}
               </div>

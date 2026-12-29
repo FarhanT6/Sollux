@@ -12,7 +12,8 @@ import { mergeCards, findCardFor } from '../services/cardIntake';
 import { duplicateGroups } from '../lib/cardDuplicates';
 import { creditHealth, oneCardHealth } from '../services/cardHealthReport';
 import { syncStatementPayments, saveStatementLines, statementPaymentFor, refreshCardCycle, lineKey, ON_STATEMENT, SEEN } from '../services/cardPayments';
-import { syncCardsQuietly, statementBefore, CARD_OFF } from '../services/cardFeed';
+import { reconcileLines, pairReceipts } from '../lib/cardReconcile';
+import { FROM_BANK, syncCardsQuietly, statementBefore, CARD_OFF } from '../services/cardFeed';
 import { refreshBankLines } from '../services/bankLines';
 import { homeToday } from '../lib/rentDueState';
 import { z } from 'zod';
@@ -212,12 +213,93 @@ router.get('/monthly-payments', async (req, res, next) => {
         statements: { where: { dueDate: range }, orderBy: { dueDate: 'asc' },
           select: { dueDate: true, minimumPayment: true, closingDate: true, fromEmail: true } },
         payments: { where: { date: range }, orderBy: { date: 'asc' },
-          select: { date: true, amount: true, pending: true } },
+          select: { date: true, amount: true, pending: true, paidLineId:true, cardLineId:true, postedStatementId:true, confirmation:true } },
       },
     });
-    res.json(cards.filter(c => c.statements.length || c.payments.length ||
+    const key=(id:string)=>'card-notice:'+req.dbUserId!+':'+id+':'+month;
+    const notices=await db.appSetting.findMany({where:{key:{in:cards.map(c=>key(c.id))}}});
+    const reconciled=cards.map(c=>{
+      const saved=notices.find(n=>n.key===key(c.id));
+      const notice=saved?JSON.parse(saved.value):null;
+      return {...c,payments:reconcileLines(c.payments),notice:notice?{amount:notice.amount,date:notice.date,due:notice.due}:null};
+    });
+    res.json(reconciled.filter(c => c.statements.length || c.payments.length ||
       ((!c.openedDate || c.openedDate < end) && (!c.closedDate || c.closedDate >= start))));
   } catch (err) { next(err); }
+});
+
+// Import reviewed issuer evidence only. No screenshots, credentials, or full
+// card numbers. Re-read live records inside the transaction before writing.
+router.post('/reconcile', async (req,res,next)=>{
+  try {
+    const userId=req.dbUserId!;
+    const iso=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>Number.isFinite(Date.parse(v)) && new Date(v).toISOString().startsWith(v));
+    const params=z.object({
+      kind:z.enum(['statement','receipts','payment','notice']),
+      date:iso, bankDate:iso.optional(), due:iso.optional(),
+      amount:z.number().nonnegative().max(99999999).refine(v=>Math.abs(Math.round(v*100)-v*100)<0.00001),
+      balance:z.number().optional(), bank:z.string().regex(/^\d{4}$/).optional(),
+      targets:z.array(z.object({id:z.string().min(1),ref:z.string().trim().min(4).max(100)})).min(1).max(8),
+      apply:z.boolean().default(false),
+    }).parse(req.body);
+    const {targets,kind,amount,apply}=params;
+    const date=new Date(params.date);
+    const bankDate=new Date(params.bankDate??params.date);
+    const ids=targets.map(t=>t.id);
+    const result=await db.$transaction(async tx=>{
+      const cards=await tx.creditCard.findMany({where:{userId,id:{in:ids}},select:{id:true,memberId:true,name:true,last4:true}});
+      if(cards.length!==ids.length || new Set(cards.map(c=>c.memberId)).size!==1) return 'Review account selection and ownership.';
+      const cardId=ids[0];
+      const ref=targets[0].ref;
+      if(kind==='statement'||kind==='notice'){
+        if(!params.due || targets.length!==1 || params.date>params.due) return 'Check notice and due dates.';
+        const dueDate=new Date(params.due);
+        const existing=await tx.cardStatement.findFirst({where:{cardId,OR:[{dueDate},{closingDate:date}]}});
+        if(existing) return 'Statement or notice already on file. No change.';
+        if(kind==='notice'){
+          // A remaining amount is not an original minimum.
+          const key='card-notice:'+userId+':'+cardId+':'+params.due.slice(0,7);
+          const value=JSON.stringify({date:params.date,due:params.due,amount,ref});
+          if(await tx.appSetting.findUnique({where:{key}}))return 'Notice already recorded. No change.';
+          if(apply) await tx.appSetting.create({data:{key,value}});
+          return 'Save remaining amount separately from original minimum.';
+        }
+        if(params.balance==null)return 'Statement balance required.';
+        if(apply) await tx.appSetting.create({data:{key:"card-evidence:"+userId+":"+cardId+":"+params.due,value:JSON.stringify({ref,date:params.date,amount,balance:params.balance})}});
+        if(apply) await tx.cardStatement.create({data:{cardId,closingDate:date,dueDate,fromEmail:true,
+          minimumPayment:amount,newBalance:params.balance}});
+        return 'Add issuer summary using the statement notice date. A full statement takes precedence.';
+      }
+      if(amount<=0 || params.date>homeToday())return 'A completed positive payment is required.';
+      const already=await tx.cardPayment.findMany({where:{card:{userId},confirmation:{in:targets.map(t=>t.ref)}}});
+      if(already.length)return 'Reference already recorded. No change.';
+      const from=new Date(+date-7*86400000), to=new Date(+date+8*86400000);
+      const near=await tx.cardPayment.findMany({where:{card:{userId},amount,date:{gte:from,lt:to}},orderBy:{id:'asc'}});
+      const statementFor=async(id:string)=>(await tx.cardStatement.findFirst({where:{cardId:id,closingDate:{lt:date}},orderBy:{closingDate:'desc'}}))?.id??null;
+      if(kind==='payment'){
+        if(targets.length!==1 || near.length)return 'A payment of this amount is already near this date. Review before adding.';
+        if(apply)await tx.cardPayment.create({data:{cardId,date,amount,confirmation:ref,statementId:await statementFor(cardId),method:'Issuer receipt'}});
+        return 'Add one issuer-confirmed payment.';
+      }
+      if(!params.bank || +bankDate<+date || +bankDate>+date+6*86400000) return 'Check bank date and checking account.';
+      const accounts=await tx.bankAccount.findMany({where:{userId,last4:params.bank,accountType:{in:['CHECKING','SAVINGS']}}});
+      if(accounts.length!==1)return 'Bank account must be unique.';
+      const matches=near.filter(p=>p.fromBankAccountId===accounts[0].id && +p.date===+bankDate);
+      const pairs=pairReceipts(matches,targets.map(t=>({cardId:t.id,ref:t.ref})),FROM_BANK);
+      if(!pairs || near.some(p=>ids.includes(p.cardId) && !matches.some(m=>m.id===p.id)))return 'Review required. Bank rows, card entries or references do not match one-to-one.';
+      const lines=await tx.bankLine.findMany({where:{userId,bankAccountId:accounts[0].id,date:bankDate,pending:false,amount,
+        plaidTransactionId:{in:matches.map(p=>p.paidLineId!)}},select:{name:true}});
+      if(lines.length!==matches.length)return 'Missing posted bank evidence. No change.';
+      if(apply)for(const {receipt,payment} of pairs){
+        await tx.cardPayment.update({where:{id:payment.id},data:{
+          cardId:receipt.cardId,confirmation:receipt.ref,date,statementId:await statementFor(receipt.cardId),
+          notes:[payment.notes,'Issuer receipt matched to equal bank debits on '+params.bankDate+' (group allocation, individual order unknown). Previously '+cards.find(c=>c.id===payment.cardId)?.name].filter(Boolean).join(' · '),
+        }});
+      }
+      return 'Allocate '+pairs.length+' existing bank payments to the selected cards on the issuer date. Keep each bank link. Bank labels: '+lines.map(l=>l.name).join(' / ');
+    },{isolationLevel:'Serializable',timeout:15000});
+    res.json({result});
+  }catch(err){next(err);}
 });
 
 // Planning data stays separate from the historical ledger. Include pre-month
