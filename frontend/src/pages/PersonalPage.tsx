@@ -443,7 +443,10 @@ export default function PersonalPage() {
   const content = missingPerson ? <p>That household member is unavailable. Select another person.</p>
     : member && !hh ? <p>Waiting for household details…</p>
     : (tab as string) === 'bills' ? <Navigate to="/bills" replace />
-    : tab === 'payments' ? <MonthlyPayments positions={data?.cards ?? []} key={person} member={member} whose={whose} />
+    : tab === 'payments' ? <>
+      <p className="text-xs text-gray-400 mb-2" role="status">Showing payments for {member ? label(member === 'me' ? null : member) : 'everyone'}</p>
+      <MonthlyPayments positions={data?.cards ?? []} key={person} member={member} whose={whose} />
+    </>
     : tab === 'expenses' ? <PersonalExpensesPage embedded member={member} newFor={newFor} />
     : tab === 'loans' ? <LoansTab member={member} whose={whose} />
     : data == null && cardError ? <button onClick={()=>void reload()}>Cards unavailable · Retry</button>
