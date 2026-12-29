@@ -212,11 +212,66 @@ router.get('/monthly-payments', async (req, res, next) => {
         statements: { where: { dueDate: range }, orderBy: { dueDate: 'asc' },
           select: { dueDate: true, minimumPayment: true, closingDate: true, fromEmail: true } },
         payments: { where: { date: range }, orderBy: { date: 'asc' },
-          select: { date: true, amount: true } },
+          select: { date: true, amount: true, pending: true } },
       },
     });
     res.json(cards.filter(c => c.statements.length || c.payments.length ||
       ((!c.openedDate || c.openedDate < end) && (!c.closedDate || c.closedDate >= start))));
+  } catch (err) { next(err); }
+});
+
+// Planning data stays separate from the historical ledger. Include pre-month
+// payments and the next close so a payment can only reduce one cycle.
+router.get('/payment-plan-data', async (req, res, next) => {
+  try {
+    const month = z.string().regex(/^(19|20)\d{2}-(0[1-9]|1[0-2])$/).parse(req.query.month);
+    const start = new Date(month + '-01T00:00:00Z');
+    const before = new Date(start);
+    before.setUTCMonth(before.getUTCMonth() - 3);
+    const end = new Date(start);
+    end.setUTCMonth(end.getUTCMonth() + 3);
+    const range = { gte: before, lt: end };
+    const userId = req.dbUserId!;
+    const member = memberFilter(req.query.member);
+    const [cards, loans, bills, cash] = await Promise.all([
+      db.creditCard.findMany({
+        where: { userId, ...member },
+        select: {
+          id: true, introAprEndDate: true, introApr: true,
+          statements: { where: { OR: [{ closingDate: range }, { dueDate: range }] },
+            orderBy: { closingDate: 'asc' }, select: {
+              id: true, fromEmail: true, closingDate: true, dueDate: true, minimumPayment: true,
+              interestCharged: true, purchases: true, promotions: true,
+            } },
+          payments: { where: { date: range }, select: {
+            date: true, amount: true, pending: true, statementId: true, postedStatementId: true,
+          } },
+        },
+      }),
+      db.loan.findMany({
+        where: { userId, isPersonal: true, isActive: true, ...member },
+        select: {
+          id: true, lender: true, accountLast4: true, utilityAccountId: true, currentBalance: true,
+          dueDay: true, firstPaymentDate: true, originationDate: true, maturityDate: true, monthlyPayment: true,
+          loanPayments: { where: { OR: [{ date: range }, { periodDate: range }] },
+            select: { date: true, periodDate: true, status: true, amount: true, billAmount: true } },
+        },
+      }),
+      db.utilityAccount.findMany({
+        where: { property: { userId, status: { not: 'SOLD' } }, isPersonal: true, isActive: true, ...member },
+        select: { id: true, providerName: true, statements: { where: { dueDate: range },
+          select: { id: true, dueDate: true, amountDue: true, amountPaid: true, paidOverride: true,
+            pastDueCarried: true, trueUpDeferred: true, isScheduled: true, paymentPlanAmount: true } },
+          payments: { where: { paymentDate: range, status: { in: ['PAID','PARTIAL'] } },
+            select: { paymentDate: true, amount: true, statementId: true } } },
+      }),
+      db.bankAccount.findMany({
+        where: { userId, isActive: true, accountType: { in: ['CHECKING','SAVINGS','CASH_POOL'] } },
+        select: { id: true, name: true, last4: true, ownerLabel: true,
+          balances: { orderBy: { asOfDate: 'desc' }, take: 1, select: { balance: true, asOfDate: true } } },
+      }),
+    ]);
+    res.json({ cards, loans, bills, cash });
   } catch (err) { next(err); }
 });
 

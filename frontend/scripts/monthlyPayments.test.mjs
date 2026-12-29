@@ -32,3 +32,12 @@ test('a missing statement does not discard payments or imply a zero minimum', ()
   assert.equal(s.rows[0].due, null);
   assert.equal(s.net, 500);
 });
+
+test('one minimum per due date, prefer full statement and exclude pending', () => {
+  const email = {dueDate: '2026-12-01', minimumPayment: 45, fromEmail: true};
+  const card = { id:'x', statements:[email, email, {...email, fromEmail:false, minimumPayment:35}], payments:[{...payment(25),pending:true}] };
+  const s = summarize([card], null, today);
+  assert.deepEqual([s.minimum,s.net,s.pending],[3500,0,1]);
+  assert.equal(summarize([{...card, statements:[email,email]}],null,today).minimum,4500);
+  assert.equal(summarize([{...card, statements:[email,{...email,minimumPayment:50}]}],null,today).unknown,1);
+});
