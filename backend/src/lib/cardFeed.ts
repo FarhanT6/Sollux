@@ -95,6 +95,15 @@ export function cardsPaid(l: LineText & { name: string }, cards: CardName[], pla
   const text = `${l.merchant ?? ''} ${stripLocation(l.name)}`.trim();
   // A card's own name ("Quicksilver", "Home Depot"), without its bank's, says which; the bank's alone could be any of
   // the bank's cards, however well one card's whole name happens to fit.
+  // An issuer or store mentioned without an account number is shared
+  // evidence. Don't let punctuation or an issuer prefix win a tie.
+  const compact=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]/g,'');
+  const merchant=compact(text);
+  const store=['homedepot','lowes','macys','bestbuy'].find(s=>merchant.includes(s));
+  if (store) {
+    const family=cards.filter(c=>compact(c.name).includes(store));
+    if(family.length>1) return family;
+  }
   const own = (c: CardName) => {
     const bank = new Set((c.issuer ?? '').toLowerCase().match(/[a-z]{3,}/g) ?? []);
     const name = c.name.split(/\s+/).filter(w => !bank.has(w.toLowerCase().replace(/[^a-z]/g, ''))).join(' ');

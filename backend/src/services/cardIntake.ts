@@ -32,7 +32,19 @@ export const cardNameKey = (n: string) => n.toLowerCase().replace(/\(.*?\)/g, ' 
  * else the only card from this issuer.
  */
 export async function findCardFor(userId: string, w: { last4: string | null; cardName: string | null; issuer: string | null }) {
-  if (w.last4) return db.creditCard.findFirst({ where: { userId, last4: w.last4 } });
+  if (w.last4) {
+    const byNumber=await db.creditCard.findMany({where:{userId,last4:w.last4},take:2});
+    if(byNumber.length>1) throw new Error('Several cards share this ending. Select the card before importing.');
+    const found=byNumber[0]??null;
+    if(found && w.last4.length===3){
+      const alias=await db.appSetting.findUnique({where:{key:'card-alias:'+userId+':'+found.id}});
+      if(alias){
+        const canonical=await db.creditCard.findFirst({where:{userId,id:alias.value,memberId:found.memberId,last4:{endsWith:w.last4}}});
+        if(canonical) return canonical;
+      }
+    }
+    return found;
+  }
   const all = await db.creditCard.findMany({ where: { userId, status: { not: 'CLOSED' } }, orderBy: { createdAt: 'asc' } });
   const want = cardNameKey(w.cardName ?? '');
   const byName = want ? all.filter(c => !c.last4 && (cardNameKey(c.name) === want || cardNameKey(c.name).startsWith(want) || want.startsWith(cardNameKey(c.name)) || cardNameKey(c.name).endsWith(` ${want}`))) : [];
