@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import api from '../../api/client';
+import PersonalPlan from './PersonalPlan';
+import api, { type CreditCardT } from '../../api/client';
 import { useDataRefresh } from '../../lib/dataChanged';
 import { fmtMoney } from '../../lib/money';
 import { shiftMonth, summarize, type MonthCard } from '../../lib/monthlyPayments';
@@ -12,8 +13,8 @@ const day = (iso: string) => new Date(iso).toLocaleDateString('en-US', {
 const valid = /^(19|20)\d\d-(0[1-9]|1[0-2])$/;
 const button = 'rounded-lg border border-gray-500/30 px-3 py-2 text-xs hover:text-amber-400';
 
-export default function MonthlyPayments({ member, whose }: {
-  member?: string; whose: (id: string | null) => string | null;
+export default function MonthlyPayments({ member, whose, positions }: {
+  positions: CreditCardT[]; member?: string; whose: (id: string | null) => string | null;
 }) {
   const [params, setParams] = useSearchParams();
   const now = new Date();
@@ -60,7 +61,8 @@ export default function MonthlyPayments({ member, whose }: {
     </div>
     {result?.month !== month ? <p role="status">Loading payments…</p> :
       !cards ? <p role="alert">Couldn’t load payments. Try Refresh.</p> :
-      !cards.length ? <p>No cards for this person and month.</p> : <>
+      !cards.length ? <><p>No cards for this person and month.</p>
+        <PersonalPlan month={month} today={today} member={member} revision={revision} positions={positions} missing={0} labels={new Map()} /></> : <>
       <details className="card p-3">
         <summary className="cursor-pointer font-medium">Choose accounts · {s.rows.length} of {cards.length}</summary>
         <div className="flex gap-2 my-3">
@@ -91,12 +93,15 @@ export default function MonthlyPayments({ member, whose }: {
           </div>
         </div>
         <p className="text-xs text-gray-400">Minimums use the due date. Payments use the recorded payment date through today and may cover another cycle. Missing records can affect totals. Open a card to check what’s still due.</p>
+        <PersonalPlan month={month} today={today} member={member} revision={revision} positions={positions}
+          missing={s.unknown} labels={new Map(s.rows.map(r=>[r.card.id,title(r.card)]))} />
         <div className="card p-3 space-y-2 tabular-nums">
           <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-3 gap-y-3 items-start">
             <span>Account</span><span className="text-right">Minimum</span><span className="text-right">Net paid</span>
             {s.rows.map(({ card, due, incomplete, paid }) => <div className="contents" key={card.id}>
               <div className="break-words">
                 <Link className="font-medium hover:underline" to={'/personal/cards/' + card.id}>{title(card)} ↗</Link>
+                {card.payments.some((p,i,all)=>!p.pending && all.slice(0,i).some(q=>!q.pending && q.date.slice(0,10)===p.date.slice(0,10) && Number(q.amount)===Number(p.amount))) && <p className="text-xs text-amber-500">Same day and amount · review both payments</p>}
                 <div className="text-xs text-gray-400">{card.statements.map(st => 'Due ' + day(st.dueDate) + (st.fromEmail ? ' (email)' : '') + (st.conflict ? ' · conflicting minimums' : st.copies > 1 ? ' · counted once' : '')).join(', ') || 'No due date on file this month'}</div>
                 {card.payments.length > 0 && <details className="text-xs mt-1">
                   <summary className="cursor-pointer">Activity ({card.payments.length})</summary>

@@ -41,3 +41,33 @@ test('one minimum per due date, prefer full statement and exclude pending', () =
   assert.equal(summarize([{...card, statements:[email,email]}],null,today).minimum,4500);
   assert.equal(summarize([{...card, statements:[email,{...email,minimumPayment:50}]}],null,today).unknown,1);
 });
+
+import {calendar} from '../src/lib/personalCalendar.ts';
+const labels = new Map([['x','First'],['y','Second']]);
+const cycle = {id:'s',closingDate:'2026-11-22',dueDate:'2026-12-28',minimumPayment:100,fromEmail:false,interestCharged:21};
+const plan = {cards:[
+  {id:'x',statements:[cycle],payments:[payment(200,'2026-11-30'),payment(-10)]},
+  {id:'y',statements:[cycle],payments:[payment(20),{...payment(50),pending:true},payment(40,'2026-12-29')]}
+],loans:[],bills:[]};
+test('early payments apply per card without shifting recorded cash flow',()=>{
+  const r=calendar(plan,labels,'2026-12',today,false);
+  assert.equal(r.cardLeft,8000);
+  assert.equal(r.now.paid,1000);
+  assert.equal(r.previous.paid,20000);
+  assert.equal(r.previous.interest,4200);
+  assert.deepEqual(r.cash,[8000,8000,8000]);
+});
+test('upcoming loan period, linked bill, installment and cross-year forecasts',()=>{
+  const loan={lender:'Lender',monthlyPayment:120,dueDay:5,loanPayments:[{periodDate:'2027-01-01',date:today,status:'PAID',amount:20}]};
+  const bill={id:'b',providerName:'Phone',payments:[],statements:[{dueDate:'2026-12-30',amountDue:60,amountPaid:10}]};
+  const r=calendar({cards:[],loans:[loan,{...loan,utilityAccountId:'b'}],bills:[bill]},labels,'2026-12',today,true);
+  assert.deepEqual(r.cash,[5000,15000,15000]);
+  assert.equal(r.otherPaid,2000);
+  assert.equal(r.left,17000);
+});
+test('one payment cannot cover successive cycles or a missed prior deadline',()=>{
+  const z={...cycle,id:'next',closingDate:'2026-12-29',dueDate:'2027-01-20'};
+  const r=calendar({...plan,cards:[{id:'x',statements:[cycle,z],payments:[payment(100,'2026-12-30')]}]},labels,'2026-12','2026-12-31',false);
+  assert.equal(r.cardLeft,10000);
+  assert.equal(r.cash[2],0);
+});

@@ -422,7 +422,7 @@ export default function PersonalPage() {
   const dialog = managing && <PeopleDialog onClose={() => setManaging(false)} onChanged={() => { void loadPeople(); void reload(); }} />;
   // Personal bills moved to the Bills page's Personal section.
   const content = (tab as string) === 'bills' ? <Navigate to="/bills" replace />
-    : tab === 'payments' ? <MonthlyPayments key={person} member={member} whose={whose} />
+    : tab === 'payments' ? <MonthlyPayments positions={data?.cards ?? []} key={person} member={member} whose={whose} />
     : tab === 'expenses' ? <PersonalExpensesPage embedded member={member} newFor={newFor} />
     : tab === 'loans' ? <LoansTab member={member} whose={whose} />
     : data == null ? <p className="text-sm text-gray-500">Loading…</p>
