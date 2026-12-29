@@ -39,7 +39,7 @@ export default function MonthlyPayments({ member, whose }: {
   }, [month, member, revision]);
   const cards = result?.month === month ? result.cards : undefined;
   const s = summarize(cards ?? [], chosen, today);
-  const title = (c: MonthCard) => [c.name, c.last4 && '••' + c.last4, whose(c.memberId),
+  const title = (c: MonthCard) => [c.name, c.last4 && !c.name.includes(c.last4) && '••' + c.last4, whose(c.memberId),
     c.status === 'CLOSED' && 'Closed'].filter(Boolean).join(' · ');
   const toggle = (id: string) => {
     const ids = chosen ?? (cards ?? []).map(c => c.id);
@@ -86,7 +86,8 @@ export default function MonthlyPayments({ member, whose }: {
             <div className="text-xs text-gray-400">Net payments recorded</div>
             <div className="text-2xl font-semibold my-1">{money(s.net)}</div>
             <p className="text-xs text-gray-400">{s.count} payments · {money(s.gross)} less {money(s.reversed)} reversed</p>
-            {s.future > 0 && <p className="text-xs">Excluded {s.future} future entries</p>}
+            {s.pending > 0 && <p>Pending entries excluded · {s.pending}</p>}
+            {s.future > 0 && <p className="text-xs">Excluded {s.future} future payment(s)</p>}
           </div>
         </div>
         <p className="text-xs text-gray-400">Minimums use the due date. Payments use the recorded payment date through today and may cover another cycle. Missing records can affect totals. Open a card to check what’s still due.</p>
@@ -96,11 +97,11 @@ export default function MonthlyPayments({ member, whose }: {
             {s.rows.map(({ card, due, incomplete, paid }) => <div className="contents" key={card.id}>
               <div className="break-words">
                 <Link className="font-medium hover:underline" to={'/personal/cards/' + card.id}>{title(card)} ↗</Link>
-                <div className="text-xs text-gray-400">{card.statements.map(st => 'Due ' + day(st.dueDate) + (st.fromEmail ? ' (email)' : '')).join(', ') || 'No due date on file this month'}</div>
+                <div className="text-xs text-gray-400">{card.statements.map(st => 'Due ' + day(st.dueDate) + (st.fromEmail ? ' (email)' : '') + (st.conflict ? ' · conflicting minimums' : st.copies > 1 ? ' · counted once' : '')).join(', ') || 'No due date on file this month'}</div>
                 {card.payments.length > 0 && <details className="text-xs mt-1">
                   <summary className="cursor-pointer">Activity ({card.payments.length})</summary>
                   {card.payments.map((p, i) => <div key={i}>{day(p.date)} · {fmtMoney(p.amount)}
-                    {Number(p.amount) < 0 && ' reversal'}{p.date.slice(0, 10) > today && ' (excluded)'}</div>)}
+                    {Number(p.amount) < 0 && ' reversal'}{p.pending ? ' (pending, excluded)' : p.date.slice(0, 10) > today && ' (excluded)'}</div>)}
                 </details>}
               </div>
               <span className="text-right">{due === null ? '—' : money(due)}{incomplete && <small className="block text-amber-500">{due === null ? 'Missing' : 'Partial'}</small>}</span>
