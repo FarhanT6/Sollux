@@ -184,6 +184,9 @@ export async function syncCards(userId: string, opts: { from?: Date; now?: Date 
   let lines = 0;
   for (const c of cards) lines += await feedCard(c, now);
   const payments = await payFromBanks(userId, opts.from ?? back(now, 400));
+  // The bill payments logged without their account, now that the bank's lines and the cards' are in.
+  const { fillPaidFromQuietly } = await import('./paidFrom');
+  await fillPaidFromQuietly(userId);
   return { linked, lines, payments };
 }
 

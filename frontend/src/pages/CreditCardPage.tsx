@@ -317,6 +317,7 @@ export default function CreditCardPage() {
               <Row k="Authorized users" v={(card.authorizedUsers ?? []).length ? (card.authorizedUsers ?? []).map(u => `${u.name}${u.last4 ? ` ••${u.last4}` : ''}`).join(', ') : '—'} />
               <Row k="Customer service" v={card.phone ?? '—'} />
               <Row k="Pay online" v={card.loginUrl ? <a href={card.loginUrl} target="_blank" rel="noreferrer" className="text-amber-400 hover:underline">Open</a> : '—'} />
+              {card.bankAccountId && <Row k="Bills paid with it" v={<Link to={`/payments/made?account=${card.bankAccountId}`} className="text-amber-400 hover:underline">Show</Link>} />}
               {card.notes && <p className="text-xs text-gray-400 mt-2 whitespace-pre-line">{card.notes}</p>}
               <p className="section-label mt-4">Spending, last 12 months</p>
               {spendingCats.length === 0 ? <p className="text-xs text-gray-600">Upload statements to see where the money goes.</p> : (

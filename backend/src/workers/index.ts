@@ -13,6 +13,7 @@ import { runNoticeReminders, importEarlierNotices } from '../services/noticeTrac
 import { detachEmailPrintouts, detachCardEmailPrintouts } from '../services/emailPrintouts';
 import { backfillCardPayments } from '../services/cardPayments';
 import { syncEveryCard } from '../services/cardFeed';
+import { fillEveryPaidFrom } from '../services/paidFrom';
 import { redoUncheckedManagerStatements } from '../services/managerStatementRedo';
 import { runDailyBalanceSnapshot } from './balanceSnapshotWorker';
 import { syncAllWatchedAccounts } from '../services/transactionMatchService';
@@ -451,6 +452,8 @@ setTimeout(() => {
   // Then what the banks have shown since: a connected card's purchases, payments that left checking for a card.
   backfillCardPayments()
     .then(() => syncEveryCard())
+    // The accounts bills were paid from, for owners with no card on file too.
+    .then(() => fillEveryPaidFrom())
     .catch(err => console.warn('[Cards] payments not linked:', err instanceof Error ? err.message : err));
   // Manager statements fetched before each PDF was checked: lender letters from the manager's address set
   // aside, the rest recorded again in order (once; each statement is marked checked).

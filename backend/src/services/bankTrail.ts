@@ -118,7 +118,7 @@ async function directLinks(userId: string, lineIds: string[]): Promise<Map<strin
 
 type Names = Pick<Known, 'bills' | 'lenders' | 'cards' | 'places' | 'learned' | 'loans'>;
 
-async function namesOf(userId: string): Promise<Names> {
+export async function namesOf(userId: string): Promise<Names> {
   const [accounts, loans, cards, props, managers, said] = await Promise.all([
     db.utilityAccount.findMany({ where: { property: { userId } }, select: { providerName: true, category: true, isPersonal: true } }),
     db.loan.findMany({ where: { userId }, select: { id: true, lender: true, isActive: true, monthlyPayment: true, escrowAmount: true, property: { select: { nickname: true, address: true } } } }),

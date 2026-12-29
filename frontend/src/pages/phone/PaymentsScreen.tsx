@@ -44,6 +44,10 @@ export default function PaymentsScreen() {
         <div className="ios-chip"><div className="k">Already sent</div><div className="v">{plan ? fmtMoney(plan.totals.sent) : '—'}</div></div>
       </div>
 
+      <Section>
+        <Row to="/payments/made" title="Bills paid" subtitle="By bank account or card: lately, a week, a month, a year" />
+      </Section>
+
       {(plan?.warnings.length ?? 0) > 0 && (
         <Section header={<span className="ios-tint">Check first</span>}>
           {plan!.warnings.map((w, i) => <Row key={i} title={w} wrap chevron={false} />)}

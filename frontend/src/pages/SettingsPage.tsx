@@ -549,6 +549,7 @@ function SortablePlaidCard({
                   {bal?.source === 'plaid' && (
                     <span className="text-xs text-gray-600">· Auto-synced {fmtDate(bal.asOfDate)}</span>
                   )}
+                  <Link to={`/payments/made?account=${acct.id}`} className="text-xs text-gray-500 hover:text-amber-400">· Bills paid {acct.accountType === 'CREDIT_CARD' ? 'with' : 'from'} it</Link>
                 </div>
                 {acct.accountType !== 'CREDIT_CARD' && (
                   <div className="mt-1.5 space-y-1">
@@ -946,6 +947,7 @@ function BankingTab() {
                         {ACCOUNT_TYPE_LABELS[acct.accountType] ?? acct.accountType}
                         {acct.cardNetwork ? ` · ${acct.cardNetwork}` : ''}{acct.last4 ? ` ••${acct.last4}` : ''}{acct.bank ? ` · ${acct.bank}` : ''}{acct.ownerLabel ? ` · ${acct.ownerLabel}` : ''}{acct.cardExpiry ? ` · exp ${acct.cardExpiry}` : ''}
                       </span>
+                      <Link to={`/payments/made?account=${acct.id}`} className="text-xs text-gray-500 hover:text-amber-400"> · Bills paid {acct.accountType === 'CREDIT_CARD' || acct.accountType === 'DEBIT_CARD' ? 'with' : 'from'} it</Link>
                     </div>
                     <div className="flex items-center gap-2">
                       <button onClick={() => setEditingAcct(acct)} className="text-xs text-gray-500 hover:text-amber-400">Edit</button>
