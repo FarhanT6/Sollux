@@ -6,68 +6,38 @@ const router = Router();
 router.use(attachDbUser);
 
 export async function fetchSummary(userId: string) {
-    // In parallel, and without loading every statement: the newest bill on each account is
-    // summed by the database (DISTINCT ON), where every statement used to come back to be read here.
-    const sevenDaysFromNow = new Date();
-    sevenDaysFromNow.setDate(sevenDaysFromNow.getDate() + 7);
-    const [totalProperties, totalUtilityAccounts, latest, insightCounts, dueSoon] = await Promise.all([
-      db.property.count({ where: { userId } }),
-      db.utilityAccount.count({ where: { property: { userId } } }),
-      // Sum of the latest statement amounts: the "monthly total".
-      db.$queryRaw<{ total: number | null }[]>`
-        SELECT COALESCE(SUM(t."amountDue"), 0)::float8 AS total FROM (
-          SELECT DISTINCT ON (s."utilityAccountId") s."amountDue"
-          FROM statements s
-          JOIN utility_accounts ua ON ua.id = s."utilityAccountId"
-          JOIN properties p ON p.id = ua."propertyId"
-          WHERE p."userId" = ${userId}
-          ORDER BY s."utilityAccountId", s."statementDate" DESC
-        ) t`,
-      db.aIInsight.groupBy({
-        by: ['severity'], where: { property: { userId }, isRead: false, isDismissed: false },
-        _count: { _all: true },
-      }),
-      // Bills due within 7 days
-      db.statement.findMany({
-        where: {
-          utilityAccount: { property: { userId } },
-          dueDate: { gte: new Date(), lte: sevenDaysFromNow },
-          amountPaid: null,
-        },
-        select: {
-          id: true, dueDate: true, amountDue: true, pastDueCarried: true, billingPeriodEnd: true, statementDate: true,
-          utilityAccount: { select: { id: true, providerName: true, category: true, property: { select: { id: true, address: true, nickname: true } } } },
-        },
-        orderBy: { dueDate: 'asc' },
-      }),
-    ]);
-    const monthlyTotal = Number(latest[0]?.total ?? 0);
-
-    const billsDueSoon = dueSoon.length;
-    // The count alone sends the reader hunting; each bill named, with where it
-    // lives, lets them go straight to it.
-    const billsDueSoonList = dueSoon.map(s => ({
-      id: s.id,
-      dueDate: s.dueDate,
-      amountDue: s.amountDue != null ? Number(s.amountDue) : null,
-      pastDueCarried: s.pastDueCarried != null ? Number(s.pastDueCarried) : null,
-      periodEnd: s.billingPeriodEnd ?? s.statementDate,
-      accountId: s.utilityAccount.id,
-      providerName: s.utilityAccount.providerName,
-      category: s.utilityAccount.category,
-      propertyId: s.utilityAccount.property.id,
-      propertyLabel: s.utilityAccount.property.nickname || s.utilityAccount.property.address,
-    }));
-
-    return {
-      totalProperties,
-      totalUtilityAccounts,
-      monthlyTotal: Math.round(monthlyTotal * 100) / 100,
-      unreadInsights: insightCounts.reduce((sum, row) => sum + row._count._all, 0),
-      alertInsights: insightCounts.find(row => row.severity === 'ALERT')?._count._all ?? 0,
-      billsDueSoon,
-      billsDueSoonList,
-    };
+  // One database round trip, including the rows behind the due-soon count.
+  const now = new Date();
+  const end = new Date(now);
+  end.setDate(end.getDate() + 7);
+  const [row] = await db.$queryRaw<Array<{
+    totalProperties:number; totalUtilityAccounts:number; monthlyTotal:number;
+    unreadInsights:number; alertInsights:number; billsDueSoonList:unknown[];
+  }>>`
+    WITH owned AS (
+      SELECT id, COALESCE(NULLIF(nickname,''),address) AS label FROM properties WHERE "userId"=${userId}
+    ), accounts AS (
+      SELECT a.id,a."providerName",a.category,a."propertyId",p.label
+      FROM utility_accounts a JOIN owned p ON p.id=a."propertyId"
+    ), latest AS (
+      SELECT DISTINCT ON (s."utilityAccountId") s."amountDue"
+      FROM statements s JOIN accounts a ON a.id=s."utilityAccountId"
+      ORDER BY s."utilityAccountId",s."statementDate" DESC
+    ), due AS (
+      SELECT s.id,s."dueDate" AT TIME ZONE 'UTC' AS "dueDate",s."amountDue",s."pastDueCarried",
+        COALESCE(s."billingPeriodEnd",s."statementDate") AT TIME ZONE 'UTC' AS "periodEnd",
+        a.id AS "accountId",a."providerName",a.category,a."propertyId",a.label AS "propertyLabel"
+      FROM statements s JOIN accounts a ON a.id=s."utilityAccountId"
+      WHERE s."amountPaid" IS NULL AND s."dueDate" BETWEEN ${now} AND ${end}
+    )
+    SELECT (SELECT count(*)::int FROM owned) AS "totalProperties",
+      (SELECT count(*)::int FROM accounts) AS "totalUtilityAccounts",
+      (SELECT COALESCE(sum("amountDue"),0)::float8 FROM latest) AS "monthlyTotal",
+      count(*)::int AS "unreadInsights", (count(*) FILTER (WHERE severity='ALERT'))::int AS "alertInsights",
+      (SELECT COALESCE(json_agg(d ORDER BY d."dueDate"),'[]'::json) FROM due d) AS "billsDueSoonList"
+    FROM ai_insights i JOIN owned p ON p.id=i."propertyId"
+    WHERE NOT i."isRead" AND NOT i."isDismissed"`;
+  return { ...row, billsDueSoon: row.billsDueSoonList.length };
 }
 
 // Coalesce simultaneous dashboard reads across tabs, never across owners.

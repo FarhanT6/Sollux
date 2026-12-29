@@ -35,7 +35,7 @@ function verdicts(r: SpeedCheckResult & { totalMs: number; tokenMs: number }): V
   const paused = db.firstTripMs > 300 && db.firstTripMs > db.tripMs * 5;
   return [
     {
-      label: 'Server', value: `started ${ago(r.server.upSeconds)}`,
+      label: 'Server', value: `started ${ago(r.server.upSeconds)}${r.server.commit ? ` · ${r.server.commit}` : ''}`,
       tone: woke ? 'bad' : r.server.upSeconds < 180 ? 'warn' : 'good',
       note: woke
         ? 'It was asleep and started for this visit — that is the wait. On Render, a web service on the Free instance type sleeps after 15 minutes without visits. The background worker\'s ping keeps it awake (Kept awake, below); Starter keeps it running without one.'

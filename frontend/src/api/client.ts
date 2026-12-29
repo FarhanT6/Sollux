@@ -203,11 +203,11 @@ export const getSpeedCheck = () => api.get<SpeedCheckResult>('/speed').then(r =>
 export const getDashboardSummary = () => {
   const cached = valid(summaryCache, 10_000);
   if (cached) return Promise.resolve(cached);
-  const pending = valid(pendingSummary, 20_000);
+  const pending = valid(pendingSummary, 45_000);
   if (pending) return pending;
   const session = sessionKey();
   const generation = readGeneration();
-  const value: Promise<DashboardSummary> = api.get<DashboardSummary>('/dashboard/summary', { timeout: 20_000 })
+  const value: Promise<DashboardSummary> = api.get<DashboardSummary>('/dashboard/summary', { timeout: 45_000 })
     .then(r => {
       if (session && session === sessionKey() && generation === readGeneration() && pendingSummary?.value === value)
         summaryCache = { session, generation, at: Date.now(), value: r.data };
