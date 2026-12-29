@@ -21,3 +21,17 @@ test('report independent sources without exposing internal references',()=>{
  assert.equal(line.proof,'Bank + Statement + Reference');
  assert.equal(line.paidLineId,undefined);
 });
+
+import {readReceipt,compareReceipts} from '../src/lib/cardReconcile.ts';
+test('only scoped, posted notices are compared, and repeats stay ambiguous',()=>{
+ const auth='mx.google.com; dkim=pass; dmarc=pass header.from=wellsfargo.com';
+ const msg='Payment posted to your credit card account XXXX-XXXX-XXXX-9999: Payment amount: $25.00 Date posted: 01/02/2026';
+ const r=readReceipt(auth,'Payment posted',msg);
+ assert.equal(r.day,'2026-01-02');
+ assert.equal(readReceipt('', 'Payment posted',msg),null);
+ assert.equal(readReceipt(auth,'Payment scheduled',msg),null);
+ assert.equal(compareReceipts([p],[r])[0].state,'Matched');
+ assert.equal(compareReceipts(rows,[r])[0].state,'Review overlaps');
+ assert.equal(compareReceipts([p],[r,r])[0].state,'Review overlaps');
+ assert.equal(compareReceipts([{...p,pending:true}],[r])[0].state,'Not in this month');
+});

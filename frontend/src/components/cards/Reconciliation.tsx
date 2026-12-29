@@ -41,6 +41,8 @@ export default function Reconciliation({cards,title,refresh,month,today}:{
     <summary className="font-semibold cursor-pointer">Reconciliation · {needs.length} minimums to review</summary>
     <p>{payments.filter(p=>p.corroborated).length} of {payments.length} recorded payments have a checking debit plus other evidence. {payments.filter(p=>p.repeat).length} same-day entries share an amount on one card.</p>
     <p className="text-xs text-gray-400">Checks run when the month loads or refreshes. Expand Activity below for each payment’s sources. A single source or a repeated amount does not prove a duplicate.</p>
+    <p className="text-xs text-gray-400">On inbox sync, supported posted-payment emails from Wells Fargo, Synchrony and Capital One are compared with this month’s payments by card, amount and date (within three days). Overlaps stay open. No receipt does not imply nonpayment.</p>
+    {cards.flatMap(c=>(c.receipts??[]).map((r,i)=><p className="text-xs" key={c.id+i}>{title(c)} · {r.day} · ${r.amount.toFixed(2)} · {r.state}</p>))}
     {needs.map(c=><div key={c.id} className="text-xs">{title(c)} · {c.notice? 'Remaining due $'+Number(c.notice.amount).toFixed(2)+' as of '+c.notice.date+' · original minimum unknown':'Check issuer statement'}</div>)}
     <form className="space-y-3" onSubmit={e=>{e.preventDefault();void run(false);}}>
       <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2 text-xs">

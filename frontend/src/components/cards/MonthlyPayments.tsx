@@ -30,13 +30,13 @@ export default function MonthlyPayments({ member, whose, positions }: {
   const [revision, refresh] = useState(0);
   const reload = () => refresh(n => n + 1);
   useDataRefresh(reload);
-  const [result, setResult] = useState<{ month: string; cards?: MonthCard[] }>();
+  const [result, setResult] = useState<{ month: string; stale?:boolean; cards?: MonthCard[] }>();
   useEffect(() => {
     const controller = new AbortController();
     api.get<MonthCard[]>('/credit-cards/monthly-payments', { params: { month, member }, signal: controller.signal })
       .then(({ data }) => {
         if (!controller.signal.aborted) setResult({ month, cards: data });
-      }).catch(() => { if (!controller.signal.aborted) setResult({ month }); });
+      }).catch(() => { if (!controller.signal.aborted) setResult(old=>old?.month===month ? {...old,stale:true} : {month}); });
     return () => controller.abort();
   }, [month, member, revision]);
   const cards = result?.month === month ? result.cards : undefined;
@@ -60,6 +60,7 @@ export default function MonthlyPayments({ member, whose, positions }: {
         <button className={button} onClick={reload}>Refresh</button>
       </div>
     </div>
+    {result?.month===month && result.stale && cards && <p role="alert" className="text-amber-500">Refresh failed. Showing the last loaded records. Retry before relying on the totals.</p>}
     {result?.month !== month ? <p role="status">Loading payments…</p> :
       !cards ? <p role="alert">Couldn’t load payments. Try Refresh.</p> :
       !cards.length ? <><p>No cards for this person and month.</p>
