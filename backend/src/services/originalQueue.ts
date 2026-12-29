@@ -1,4 +1,5 @@
 import { openSync, closeSync, readFileSync } from 'node:fs';
+import { setPriority } from 'node:os';
 import { fork } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -42,6 +43,8 @@ export function inspectPdf(fd:number):Promise<Report>{
       stdio:[fd,'ignore','ignore','ipc'],env:{PATH:process.env.PATH,OMP_THREAD_LIMIT:'1',MALLOC_ARENA_MAX:'2',RAYON_NUM_THREADS:'1',UV_THREADPOOL_SIZE:'1'},
       execArgv:['--expose-gc','--max-old-space-size=128']
     });
+    // Keep CPU-heavy OCR behind interactive traffic on shared machines.
+    try { if(child.pid)setPriority(child.pid, 10); } catch { /* unsupported platform */ }
     const guard=setInterval(()=>{if(room()<96)child.kill('SIGKILL')},50);
     const timer=setTimeout(()=>child.kill('SIGKILL'),360000);
     child.on('error',reject);
@@ -161,6 +164,30 @@ export function originalQueue(source:Source){
   });
   router.get('/',async(req,res,next)=>{
     try{
+      const userId=req.dbUserId!;
+      if(req.query.view==='summary'){
+        const groups=await db.originalTask.groupBy({
+          by:['status'],where:{userId},_count:{_all:true,reason:true},_sum:{ocrPages:true},
+        });
+        const counts:Record<string,number>={};
+        let total=0,flags=0,pages=0;
+        for(const g of groups){
+          counts[g.status]=g._count._all;
+          total+=g._count._all;
+          flags+=g._count.reason;
+          pages+=g._sum.ocrPages??0;
+        }
+        return res.set('Cache-Control','no-store').json({counts,total,flags,pages});
+      }
+      if(req.query.view==='flags'){
+        const offset=Number(req.query.offset??0);
+        if(!Number.isSafeInteger(offset)||offset<0||offset>2147483647)return res.sendStatus(400);
+        const rows=await db.originalTask.findMany({
+          where:{userId,reason:{not:null}},orderBy:[{status:'desc'},{id:'asc'}],skip:offset,take:50,
+          select:{source:true,category:true,status:true,reason:true}
+        });
+        return res.set('Cache-Control','no-store').json(rows);
+      }
       const rows=await db.originalTask.findMany({where:{userId:req.dbUserId!},
         select:{source:true,propertyId:true,category:true,status:true,reason:true,ocrPages:true,documentId:true}});
       res.set('Cache-Control','no-store').json(rows);
@@ -181,20 +208,47 @@ export function originalQueue(source:Source){
       }}));
     }catch(e){next(e)}
   });
+  if(process.env.NODE_ENV!=='test')startArchiveLoop(source);
+  return router;
+}
+
+// An existing standalone worker may take extraction. The API remains the
+// fallback when no matching worker is online. Both use the same durable claim.
+export function startArchiveLoop(source:Source | null, occupied=()=>false){
   let busy=false;
+  let draining=false;
+  let workerUntil=0;
+  let nextCheck=0;
   async function tick(){
-    if(busy)return;
+    if(busy||draining)return;
     busy=true;
     let delay=15000;
     try{
       // Back off before claiming a job when the service is under pressure.
-      if(room()<80)return;
+      if(occupied()||room()<(source?80:220))return;
       const now=new Date();
-      const task=await db.originalTask.findFirst({where:{status:{in:['working','queued']},available:{lte:now}},
-        orderBy:[{priority:'asc'},{propertyId:'asc'},{createdAt:'asc'},{id:'asc'}]}) ?? await db.originalTask.findFirst({
+      let task=source ? await db.originalTask.findFirst({where:{status:{in:['working','queued']},available:{lte:now}},
+        orderBy:[{priority:'asc'},{propertyId:'asc'},{createdAt:'asc'},{id:'asc'}]}) : null;
+      if(!task){
+        if(source && Date.now()<workerUntil)return;
+        task=await db.originalTask.findFirst({
           where:{status:{in:['stored','extracting']},available:{lte:now}},
           orderBy:[{priority:'asc'},{createdAt:'asc'},{id:'asc'}]});
-      if(!task)return;
+        if(!task||draining||occupied())return;
+        if(Date.now()>nextCheck && process.env.RENDER_GIT_COMMIT){
+          nextCheck=Date.now()+30_000;
+          const key='archive-ready';
+          const value=process.env.RENDER_GIT_COMMIT;
+          if(!source){
+            await db.appSetting.upsert({where:{key},create:{key,value},update:{value,updatedAt:now}});
+          }else{
+            const beat=await db.appSetting.findUnique({where:{key}});
+            workerUntil=beat?.value===value ? beat.updatedAt.getTime()+65_000 : 0;
+            if(Date.now()<workerUntil)return;
+          }
+        }
+      }
+      if(draining||occupied())return;
       const extracting=task.status==='stored'||task.status==='extracting';
       const claim=randomUUID();
       const got=await db.originalTask.updateMany({where:{id:task.id,status:task.status,claim:task.claim,available:{lte:now}},
@@ -205,7 +259,7 @@ export function originalQueue(source:Source){
         const result=extracting
           ? task.attempts>=4?{status:'verified',reason:'Original saved. OCR needs retry'}:await extractStored(task)
           : task.attempts>=3 ? pause('Repeated interruption. Review before retry')
-          : await run({...task,claim},source);
+          : await run({...task,claim},source!);
         await db.originalTask.updateMany({where,data:{...result,claim:null,available:new Date(),attempts:0}});
       }catch{
         await db.originalTask.updateMany({where,data:{claim:null,status:task.attempts>=2?'review':extracting?'stored':'queued',
@@ -215,6 +269,7 @@ export function originalQueue(source:Source){
     }catch{console.warn('Original queue temporarily unavailable')}
     finally{busy=false;setTimeout(tick,delay).unref()}
   }
-  if(process.env.NODE_ENV!=='test')setTimeout(tick,8000).unref();
-  return router;
+  setTimeout(tick,8000).unref();
+  return { stop:()=>{draining=true;}, busy:()=>busy };
+
 }

@@ -5,16 +5,12 @@ import { attachDbUser } from '../middleware/requireAuth';
 const router = Router();
 router.use(attachDbUser);
 
-// GET /api/dashboard/summary
-router.get('/summary', async (req, res, next) => {
-  try {
-    const userId = req.dbUserId!;
-
+export async function fetchSummary(userId: string) {
     // In parallel, and without loading every statement: the newest bill on each account is
     // summed by the database (DISTINCT ON), where every statement used to come back to be read here.
     const sevenDaysFromNow = new Date();
     sevenDaysFromNow.setDate(sevenDaysFromNow.getDate() + 7);
-    const [totalProperties, totalUtilityAccounts, latest, unreadInsights, alertInsights, dueSoon] = await Promise.all([
+    const [totalProperties, totalUtilityAccounts, latest, insightCounts, dueSoon] = await Promise.all([
       db.property.count({ where: { userId } }),
       db.utilityAccount.count({ where: { property: { userId } } }),
       // Sum of the latest statement amounts: the "monthly total".
@@ -27,8 +23,10 @@ router.get('/summary', async (req, res, next) => {
           WHERE p."userId" = ${userId}
           ORDER BY s."utilityAccountId", s."statementDate" DESC
         ) t`,
-      db.aIInsight.count({ where: { property: { userId }, isRead: false, isDismissed: false } }),
-      db.aIInsight.count({ where: { property: { userId }, isRead: false, isDismissed: false, severity: 'ALERT' } }),
+      db.aIInsight.groupBy({
+        by: ['severity'], where: { property: { userId }, isRead: false, isDismissed: false },
+        _count: { _all: true },
+      }),
       // Bills due within 7 days
       db.statement.findMany({
         where: {
@@ -61,15 +59,32 @@ router.get('/summary', async (req, res, next) => {
       propertyLabel: s.utilityAccount.property.nickname || s.utilityAccount.property.address,
     }));
 
-    res.json({
+    return {
       totalProperties,
       totalUtilityAccounts,
       monthlyTotal: Math.round(monthlyTotal * 100) / 100,
-      unreadInsights,
-      alertInsights,
+      unreadInsights: insightCounts.reduce((sum, row) => sum + row._count._all, 0),
+      alertInsights: insightCounts.find(row => row.severity === 'ALERT')?._count._all ?? 0,
       billsDueSoon,
       billsDueSoonList,
-    });
+    };
+}
+
+// Coalesce simultaneous dashboard reads across tabs, never across owners.
+// No completed response survives here after the request settles.
+const summaries = new Map<string, ReturnType<typeof fetchSummary>>();
+router.get('/summary', async (req, res, next) => {
+  try {
+    const userId = req.dbUserId!;
+    const start = performance.now();
+    let task = summaries.get(userId);
+    if (!task) {
+      task = fetchSummary(userId).finally(() => summaries.delete(userId));
+      summaries.set(userId, task);
+    }
+    const summary = await task;
+    res.set('Server-Timing', 'overview;dur=' + Math.round(performance.now() - start));
+    res.set('Cache-Control', 'private, no-store').json(summary);
   } catch (err) {
     next(err);
   }

@@ -39,7 +39,12 @@ let prefetched = false;
 export function prefetchPages(): void {
   if (prefetched) return;
   prefetched = true;
-  const run = () => { for (const p of prefetchers) void p(); };
+  const run = async () => {
+    for (const load of prefetchers) {
+      if (document.hidden) { prefetched = false; document.addEventListener('visibilitychange', prefetchPages, { once: true }); return; }
+      await load();
+    }
+  };
   const idle = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback;
   window.setTimeout(() => (idle ? idle(run, { timeout: 5000 }) : run()), 3000);
 }
