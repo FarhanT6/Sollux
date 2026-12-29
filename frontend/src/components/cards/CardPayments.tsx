@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { CardPaymentT, CardStatementT } from '../../api/client';
 import { fmtMoney } from '../../lib/money';
 import { fmtDate } from '../../lib/date';
+import { usePhone } from '../../ios/usePhone';
 
 /**
  * A card's payments, with an overview first: for a period (the last 12 months,
@@ -13,10 +14,19 @@ const DAY = 86_400_000;
 const isoDay = (t: number) => new Date(t).toISOString().slice(0, 10);
 const n = (v: unknown) => Number(v ?? 0) || 0;
 
-export default function CardPayments({ payments, statements, onDelete }: {
-  payments: CardPaymentT[]; statements: CardStatementT[]; onDelete: (id: string) => void;
+/** What a payment's row says of where it was read. */
+const seenAt = (p: CardPaymentT) => [
+  p.pending ? 'pending' : null,
+  p.method === 'Seen at the bank' ? 'seen leaving the bank' : p.method === 'Seen on the card' ? 'seen on the card' : null,
+  p.postedStatementId ? 'on its statement' : null,
+].filter(Boolean).join(' · ');
+
+export default function CardPayments({ payments, statements, balanceNow, onEdit, onDelete }: {
+  payments: CardPaymentT[]; statements: CardStatementT[]; /** The balance today, for a period that runs to today. */ balanceNow: number;
+  onEdit: (p: CardPaymentT) => void; onDelete: (id: string) => void;
 }) {
   const today = isoDay(Date.now());
+  const phone = usePhone();
   const since12 = isoDay(Date.now() - 365 * DAY);
   const years = useMemo(() => [...new Set([...payments.map(p => p.date.slice(0, 4)), ...statements.map(s => s.closingDate.slice(0, 4))])].sort().reverse(), [payments, statements]);
   const [period, setPeriod] = useState('12m');
@@ -33,7 +43,8 @@ export default function CardPayments({ payments, statements, onDelete }: {
   // The balance over the period: before its first statement, and at its last.
   const first = sts[0], last = sts[sts.length - 1];
   const startBal = first ? (first.previousBalance != null ? n(first.previousBalance) : n(first.newBalance)) : null;
-  const endBal = last ? n(last.newBalance) : null;
+  const toToday = period === 'all' || period === '12m' || period === today.slice(0, 4);
+  const endBal = toToday ? balanceNow : last ? n(last.newBalance) : null;
 
   // Month by month: paid, and the interest and fees charged on that month's statement.
   const months = useMemo(() => {
@@ -63,7 +74,7 @@ export default function CardPayments({ payments, statements, onDelete }: {
         <div className="stat-card"><p className="text-xs text-gray-500">Paid</p><p className="text-lg font-semibold text-emerald-400">{fmtMoney(paid)}</p><p className="text-xs text-gray-500">{count} payment{count === 1 ? '' : 's'}{count ? ` · ${fmtMoney(paid / count)} average` : ''}{returned ? ` · ${fmtMoney(returned)} returned` : ''}</p></div>
         <div className="stat-card"><p className="text-xs text-gray-500">Interest & fees charged</p><p className={`text-lg font-semibold ${interest + fees ? 'text-red-400' : 'text-white'}`}>{fmtMoney(interest + fees)}</p><p className="text-xs text-gray-500">{paid > 0 ? `${Math.round(((interest + fees) / paid) * 100)}% of what was paid` : `${fmtMoney(interest)} interest · ${fmtMoney(fees)} fees`}</p></div>
         <div className="stat-card"><p className="text-xs text-gray-500">Went to the balance</p><p className={`text-lg font-semibold ${toBalance > 0 ? 'text-white' : 'text-amber-400'}`}>{fmtMoney(toBalance)}</p><p className="text-xs text-gray-500">paid less interest and fees</p></div>
-        <div className="stat-card"><p className="text-xs text-gray-500">Balance</p><p className="text-lg font-semibold text-white">{endBal != null ? fmtMoney(endBal) : '—'}</p><p className="text-xs text-gray-500">{startBal != null && endBal != null ? `${endBal <= startBal ? 'down' : 'up'} ${fmtMoney(Math.abs(endBal - startBal))} from ${fmtMoney(startBal)}` : 'no statements in this period'}</p></div>
+        <div className="stat-card"><p className="text-xs text-gray-500">{toToday ? 'Balance now' : `Balance at the end of ${period}`}</p><p className="text-lg font-semibold text-white">{endBal != null ? fmtMoney(endBal) : '—'}</p><p className="text-xs text-gray-500">{startBal != null && endBal != null ? `${endBal <= startBal ? 'down' : 'up'} ${fmtMoney(Math.abs(endBal - startBal))} from ${fmtMoney(startBal)}` : 'no statements in this period'}</p></div>
       </div>
 
       {months.length > 0 && (
@@ -87,7 +98,28 @@ export default function CardPayments({ payments, statements, onDelete }: {
         </div>
       )}
 
-      <div className="card overflow-x-auto">
+      {phone && (
+        <div className="card px-4 py-1">
+          {byYear.map(([y, rows]) => (
+            <div key={y}>
+              <div className="flex justify-between pt-3 pb-1 text-sm font-medium text-gray-300"><span>{y}</span><span>{fmtMoney(rows.reduce((t, p) => t + n(p.amount), 0))}</span></div>
+              {rows.map(pm => (
+                <button key={pm.id} onClick={() => onEdit(pm)} className="w-full flex items-center gap-3 py-2.5 text-left" style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm text-white">{fmtDate(pm.date, 'MMM d, yyyy')}</span>
+                    <span className="block text-xs text-gray-500 truncate">{[pm.fromBankAccountName, seenAt(pm), pm.confirmation ? `#${pm.confirmation}` : null].filter(Boolean).join(' · ') || 'No account set'}</span>
+                    {pm.notes && pm.method !== 'On statement' && <span className="block text-xs text-gray-500 truncate">{pm.notes}</span>}
+                  </span>
+                  <span className={`text-sm tabular-nums ${n(pm.amount) < 0 ? 'text-red-400' : 'text-emerald-400'}`}>{fmtMoney(pm.amount)}</span>
+                  <span className="text-xs text-amber-400">Edit</span>
+                </button>
+              ))}
+            </div>
+          ))}
+          {!pays.length && <p className="py-3 text-sm text-gray-500">{payments.length ? 'No payments in this period.' : 'No payments yet. Log payment above adds one.'}</p>}
+        </div>
+      )}
+      {!phone && <div className="card overflow-x-auto">
         <table className="table-base">
           <thead><tr><th className="pl-4">Date</th><th className="text-right">Amount</th><th>From</th><th>Confirmation</th><th className="pr-4"></th></tr></thead>
           <tbody>
@@ -101,16 +133,16 @@ export default function CardPayments({ payments, statements, onDelete }: {
                 <tr key={pm.id}>
                   <td className="pl-4 text-white">{fmtDate(pm.date, 'MMM d, yyyy')}</td>
                   <td className={`text-right ${n(pm.amount) < 0 ? 'text-red-400' : 'text-emerald-400'}`}>{fmtMoney(pm.amount)}{n(pm.amount) < 0 && <span className="block text-xs">returned</span>}</td>
-                  <td className="text-gray-400">{pm.fromBankAccountName ?? (pm.method === 'On statement' ? <span className="text-xs text-gray-500" title={pm.notes ?? ''}>On the statement — log it to add the bank account</span> : '—')}{pm.postedStatementId && pm.method !== 'On statement' && <span className="block text-xs text-gray-600">✓ on its statement</span>}</td>
-                  <td className="text-gray-400">{pm.confirmation ?? '—'}</td>
-                  <td className="pr-4 text-right"><button onClick={() => onDelete(pm.id)} className="text-xs text-gray-600 hover:text-red-400">✕</button></td>
+                  <td className="text-gray-400">{pm.fromBankAccountName ?? <button onClick={() => onEdit(pm)} className="text-xs text-gray-500 hover:text-amber-300">+ account</button>}{seenAt(pm) && <span className="block text-xs text-gray-600">{seenAt(pm)}</span>}</td>
+                  <td className="text-gray-400">{pm.confirmation ?? '—'}{pm.notes && pm.method !== 'On statement' && <span className="block text-xs text-gray-500 max-w-xs truncate" title={pm.notes}>{pm.notes}</span>}</td>
+                  <td className="pr-4 text-right whitespace-nowrap"><button onClick={() => onEdit(pm)} className="text-xs text-amber-400 hover:text-amber-300 mr-3">Edit</button><button aria-label="Delete" onClick={() => onDelete(pm.id)} className="text-xs text-gray-600 hover:text-red-400">✕</button></td>
                 </tr>
               )),
             ])}
-            {!pays.length && <tr><td colSpan={5} className="pl-4 text-sm text-gray-500">{payments.length ? 'No payments in this period.' : 'No payments logged. Use "Log payment" above; each one counts against the statement before it.'}</td></tr>}
+            {!pays.length && <tr><td colSpan={5} className="pl-4 text-sm text-gray-500">{payments.length ? 'No payments in this period.' : 'No payments yet. Log payment above adds one.'}</td></tr>}
           </tbody>
         </table>
-      </div>
+      </div>}
     </div>
   );
 }

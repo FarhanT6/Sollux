@@ -6,7 +6,7 @@
 import { db } from '../config/db';
 import { cardHealth, type HStatement } from '../lib/cardHealth';
 import { cardInsights, type InsightCard } from '../lib/cardInsights';
-import { cardPosition } from './creditCards';
+import { cardPosition, withLive } from './creditCards';
 
 const DAY = 86_400_000;
 
@@ -42,7 +42,7 @@ export async function oneCardHealth(userId: string, cardId: string, today = new 
 
 /** Every card's history, the credit snapshot and the insights — for one person's cards with `member`. */
 export async function creditHealth(userId: string, memberWhere: Record<string, unknown> = {}, today = new Date()) {
-  const cards = await load({ userId, ...memberWhere });
+  const cards = await withLive(await load({ userId, ...memberWhere }));
   const rows: (InsightCard & { last4: string | null })[] = cards.map(c => {
     const position = cardPosition(c);
     const health = healthOf(c, today);

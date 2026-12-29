@@ -10,9 +10,14 @@
  * Payments tab shows every payment, and logging it afterwards fills in that
  * one rather than adding a second.
  */
+import type { Prisma } from '@prisma/client';
 import { db } from '../config/db';
+import { pairUp, type OnFile } from '../lib/cardFeed';
+import { FROM_BANK, FROM_CARD } from './cardFeed';
 
 export const ON_STATEMENT = 'On statement';
+/** Logged by Sollux from what a statement or a bank showed: the owner logging the same payment fills it in. */
+export const SEEN = [ON_STATEMENT, FROM_BANK, FROM_CARD];
 const DAY = 86_400_000;
 
 /** A statement's payment line: amount positive for a payment, negative for a payment reversed (returned check). */
@@ -33,7 +38,8 @@ export function matchLines(lines: PayLine[], logged: LoggedPay[], statementId: s
   const fits = (l: PayLine, p: LoggedPay) => Math.abs(p.amount - l.amount) < 0.005
     && (sameReference(l.reference, p.confirmation)
       ? Math.abs(p.date.getTime() - l.date.getTime()) <= 31 * DAY
-      : p.date.getTime() >= l.date.getTime() - 10 * DAY && p.date.getTime() <= l.date.getTime() + 3 * DAY);
+      // One seen leaving the bank can leave it days after the card counted it.
+      : p.date.getTime() >= l.date.getTime() - 10 * DAY && p.date.getTime() <= l.date.getTime() + (p.method === FROM_BANK ? 6 : 3) * DAY);
   return lines.map(l => {
     const cands = logged.filter(p => !used.has(p.id) && (p.postedStatementId == null || p.postedStatementId === statementId) && fits(l, p))
       // Already this statement's first, then the owner's own, then the nearest date.
@@ -57,8 +63,9 @@ export async function syncStatementPayments(statementId: string): Promise<{ link
   // A payment line takes the balance down (negative on the statement); a reversed one is a payment taken back.
   const lines = rows.map(r => ({ date: r.date, amount: -Number(r.amount), reference: r.reference }));
   const from = new Date(st.closingDate.getTime() - 75 * DAY), to = new Date(st.closingDate.getTime() + 10 * DAY);
-  const logged = (await db.cardPayment.findMany({ where: { cardId: st.cardId, date: { gte: from, lte: to } }, select: { id: true, date: true, amount: true, postedStatementId: true, method: true, confirmation: true } }))
-    .map(p => ({ ...p, amount: Number(p.amount) }));
+  const logged = (await db.cardPayment.findMany({ where: { cardId: st.cardId, date: { gte: from, lte: to } }, select: { id: true, date: true, amount: true, postedStatementId: true, method: true, confirmation: true, printedDate: true, printedAmount: true } }))
+    // One the owner changed is found by what the statement prints for it.
+    .map(p => ({ ...p, date: p.printedDate ?? p.date, amount: Number(p.printedAmount ?? p.amount) }));
   const hits = matchLines(lines, logged, st.id);
   let linked = 0, created = 0;
   const keep = new Set<string>();
@@ -71,7 +78,7 @@ export async function syncStatementPayments(statementId: string): Promise<{ link
       // The statement's reference fills in a confirmation the owner didn't type.
       const confirmation = !p.confirmation && lines[i].reference ? { confirmation: lines[i].reference } : {};
       if (p.postedStatementId !== st.id || Object.keys(confirmation).length) {
-        await db.cardPayment.update({ where: { id }, data: { postedStatementId: st.id, ...confirmation } });
+        await db.cardPayment.update({ where: { id }, data: { postedStatementId: st.id, pending: false, ...confirmation } });
         if (p.postedStatementId !== st.id) linked++;
       }
       continue;
@@ -96,13 +103,80 @@ export async function syncStatementPayments(statementId: string): Promise<{ link
   return { linked, created };
 }
 
+/** A line as a statement prints it. */
+export interface StatementLine {
+  date: string; postDate?: string | null; description: string; merchant?: string | null; amount: number; kind: string;
+  category?: string | null; cardholder?: string | null; reference?: string | null;
+}
+const iso = (d: Date) => d.toISOString().slice(0, 10);
+const at = (s: string) => new Date(`${s.slice(0, 10)}T00:00:00Z`);
+export const lineKey = (t: { date: Date | string; amount: unknown; description: string }) =>
+  `${typeof t.date === 'string' ? t.date.slice(0, 10) : iso(t.date)}|${Number(t.amount).toFixed(2)}|${t.description}`;
+
 /**
- * A payment the owner logs that a statement already listed: the statement's
+ * A statement's lines, saved. Read again, a line already there stays the same record with what the owner said of it
+ * (its category, its property, a figure they changed) — they were deleted and made again, and every edit went with
+ * them. A purchase the owner typed in since the last statement, or one the card's own account showed, becomes the
+ * statement's line instead of a second one.
+ */
+export async function saveStatementLines(statementId: string, lines: StatementLine[]): Promise<number> {
+  const st = await db.cardStatement.findUnique({ where: { id: statementId }, select: { id: true, cardId: true, closingDate: true, card: { select: { isBusiness: true } } } });
+  if (!st) return 0;
+  const [mine, loose] = await Promise.all([
+    db.cardTransaction.findMany({ where: { statementId } }),
+    db.cardTransaction.findMany({ where: { cardId: st.cardId, statementId: null, date: { gte: new Date(st.closingDate.getTime() - 75 * DAY), lte: new Date(st.closingDate.getTime() + 5 * DAY) } } }),
+  ]);
+  const byKey = new Map<string, typeof mine>();
+  for (const t of mine) { const k = t.printedKey ?? lineKey(t); byKey.set(k, [...(byKey.get(k) ?? []), t]); }
+  const fresh: { i: number; line: StatementLine }[] = [];
+  const kept = new Set<string>();
+  const updates: Prisma.PrismaPromise<unknown>[] = [];
+  lines.forEach((line, i) => {
+    const same = byKey.get(lineKey(line))?.shift();
+    if (!same) { fresh.push({ i, line }); return; }
+    kept.add(same.id);
+    updates.push(db.cardTransaction.update({
+      where: { id: same.id },
+      data: { postDate: line.postDate ? at(line.postDate) : same.postDate, reference: same.reference ?? line.reference ?? null, category: same.category ?? line.category ?? null, merchant: same.merchant ?? line.merchant ?? null, ...(same.ownerEdited ? {} : { kind: line.kind }) },
+    }));
+  });
+  // The new lines that are something already on the card with no statement: a purchase made up to five days off, either way.
+  const asFile = ({ i, line }: { i: number; line: StatementLine }): OnFile => ({ id: String(i), day: line.date.slice(0, 10), postDay: line.postDate?.slice(0, 10) ?? null, amount: line.amount, what: `${line.merchant ?? ''} ${line.description}` });
+  const free = loose.filter(t => t.kind !== 'PAYMENT').map((t): OnFile => ({ id: t.id, day: iso(t.date), amount: Number(t.amount), what: `${t.merchant ?? ''} ${t.description}` }));
+  const taken = pairUp(fresh.filter(f => f.line.kind !== 'PAYMENT').map(asFile), free, 5, 5);
+  const create: Prisma.CardTransactionCreateManyInput[] = [];
+  for (const f of fresh) {
+    const { line } = f, id = taken.get(String(f.i));
+    const t = id ? loose.find(x => x.id === id)! : null;
+    if (t) {
+      updates.push(db.cardTransaction.update({
+        where: { id: t.id },
+        data: {
+          statementId, pending: false, postDate: line.postDate ? at(line.postDate) : t.postDate, reference: line.reference ?? t.reference, printedKey: lineKey(line),
+          // The statement's words for it, unless the owner put theirs right.
+          ...(t.ownerEdited ? {} : { date: at(line.date), description: line.description, kind: line.kind }), merchant: t.merchant ?? line.merchant ?? null, category: t.category ?? line.category ?? null,
+        },
+      }));
+    } else create.push({
+      cardId: st.cardId, statementId, date: at(line.date), postDate: line.postDate ? at(line.postDate) : null, description: line.description, merchant: line.merchant ?? null,
+      amount: line.amount, kind: line.kind, category: line.category ?? null, cardholder: line.cardholder ?? null, reference: line.reference ?? null, isBusiness: st.card.isBusiness,
+    });
+  }
+  // Lines the statement no longer reads go, except one filed as an expense, changed by the owner or known to the card's own account.
+  const stale = mine.filter(t => !kept.has(t.id) && !t.expenseId && !t.ownerEdited && !t.cardLineId).map(t => t.id);
+  if (updates.length) await db.$transaction(updates);
+  if (stale.length) await db.cardTransaction.deleteMany({ where: { id: { in: stale } } });
+  if (create.length) await db.cardTransaction.createMany({ data: create });
+  return create.length + taken.size;
+}
+
+/**
+ * A payment the owner logs that a statement or a bank already showed: that
  * one is filled in (bank account, confirmation) instead of a second added.
  */
 export async function statementPaymentFor(cardId: string, date: Date, amount: number, confirmation?: string | null) {
   const near = await db.cardPayment.findMany({
-    where: { cardId, method: ON_STATEMENT, amount, date: { gte: new Date(date.getTime() - 31 * DAY), lte: new Date(date.getTime() + 31 * DAY) } },
+    where: { cardId, method: { in: SEEN }, amount, date: { gte: new Date(date.getTime() - 31 * DAY), lte: new Date(date.getTime() + 31 * DAY) } },
     orderBy: { date: 'asc' },
   });
   // The same confirmation number settles it; otherwise the statement's line from up to 3 days before to 10 after.

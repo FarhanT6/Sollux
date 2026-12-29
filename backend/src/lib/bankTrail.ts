@@ -16,6 +16,7 @@ import { walletLineOf } from './walletLines';
 import { BETWEEN, TO_CASH, FROM_CASH, TO_LEFT_OUT, FROM_LEFT_OUT, MOVES, OUT_CATEGORIES, categoryOf, insuranceSub, isChoice, subOf } from './spendCategories';
 import {
   isCheckLine, isPerson, isPurchase, mixedPayee, payeeKey, payeeName, saysNothing, sharesName, stripLocation, telling, whatItIs, TRANSFER,
+  type LineText,
 } from './lineWords';
 
 export { BETWEEN, TO_CASH, FROM_CASH } from './spendCategories';
@@ -213,7 +214,7 @@ const placeSet = (places?: string[]) => new Set((places ?? []).flatMap(tokens).f
 /** Who was paid: Plaid's own merchant name and the bank's words without the shop's place and date. */
 const whoOf = (l: BankLineIn) => `${l.merchant ?? ''} ${stripLocation(l.name)}`.trim();
 /** The card a line paid ("…TO REWARDS VISA CARD XXXXXXXXXXXX7228"). */
-const cardLast4 = (l: BankLineIn) => /\bcard\s+x*(\d{4})\b/i.exec(isPurchase(l) ? '' : l.name)?.[1] ?? null;
+export const cardLast4 = (l: LineText) => /\bcard\s+x*(\d{4})\b/i.exec(isPurchase(l) ? '' : l.name)?.[1] ?? null;
 
 type Names = Pick<Known, 'bills' | 'lenders' | 'cards' | 'places' | 'loans' | 'drafts'>;
 interface Said { group: string; what: string; note?: string | null; link?: string | null }

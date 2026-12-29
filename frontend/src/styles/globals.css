@@ -175,6 +175,9 @@
   }
   .table-base td:first-child { padding-left: 0; }
   .table-base td:last-child { padding-right: 0; }
+  /* A table filling a card keeps the padding it asks for: flush to the card's edge, its first letters were cut by the corner. */
+  .table-base th.pl-4:first-child, .table-base td.pl-4:first-child { padding-left: 1rem; }
+  .table-base th.pr-4:last-child, .table-base td.pr-4:last-child { padding-right: 1rem; }
   .table-base tr:last-child td { border-bottom: none; }
   .table-base tr:hover td { background: rgba(255,255,255,0.03); }
 }

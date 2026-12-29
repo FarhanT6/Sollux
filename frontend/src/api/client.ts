@@ -1170,8 +1170,23 @@ export const createTaxPayment = (data: Record<string, any>) => api.post<TaxPay>(
 export const deleteTaxPayment = (id: string) => api.delete(`/tax-documents/payments/${id}`);
 
 // Personal finance: credit cards
+/** A purchase, credit or payment on no statement yet. */
+export interface CardNowLineT {
+  id: string; type: 'CHARGE' | 'PAYMENT'; day: string; /** Positive raises the balance. */ amount: number; kind: string; what: string;
+  pending: boolean; /** On the connected card's own list. */ fed: boolean; /** In the balance shown. */ counted: boolean;
+  /** Logged here and not on the card's own list yet: on its way, or so old it is not coming. */ seen: 'yes' | 'coming' | 'no';
+}
+/** The balance now, from the last statement on (backend lib/cardBalance.ts). */
+export interface CardNowT {
+  balance: number; source: 'BANK' | 'ENTERED' | 'STATEMENT' | 'NONE'; asOf: string | null; at: number | null; from: number; bankName: string | null;
+  statement: { day: string; balance: number } | null; charges: { amount: number; count: number }; credits: { amount: number; count: number }; payments: { amount: number; count: number };
+  pending: { amount: number; count: number; inBalance: boolean }; notItemized: number; /** More was paid than everything listed: purchases are missing. */ purchasesMissing: boolean; lines: CardNowLineT[];
+  /** What the card is usually charged a month, and about how much more may be on it by now. */ usual: { aMonth: number; more: number } | null;
+  /** The newest statement closed over a month ago. */ statementLate: boolean;
+}
 export interface CardPosition {
-  balance: number; balanceSource: 'ENTERED' | 'STATEMENT' | 'NONE'; limit: number | null; available: number | null; utilization: number | null;
+  now: CardNowT;
+  balance: number; balanceSource: 'BANK' | 'ENTERED' | 'STATEMENT' | 'NONE'; limit: number | null; available: number | null; utilization: number | null;
   apr: number | null; introActive: boolean; promoEndsInDays: number | null; monthlyInterest: number;
   statementStatus: 'PAID_IN_FULL' | 'MINIMUM_MET' | 'DUE' | 'PAST_DUE' | 'NO_BALANCE' | null; statementRemaining: number; minimumRemaining: number; minimumPayment: number;
   paidSinceClose: number; latestStatementId: string | null; latestClosingDate: string | null; nextDueDate: string | null; nextClosingDate: string | null;
@@ -1191,6 +1206,8 @@ export interface CreditCardT {
   autopay: string; autopayAmount?: number | string | null; autopayFromBankAccountId?: string | null; autopayFromName?: string | null;
   authorizedUsers?: { name: string; last4?: string | null }[] | null; loginUrl?: string | null; phone?: string | null; notes?: string | null;
   position: CardPosition; statementCount?: number;
+  /** Its account in Settings → Banking when connected, else the connected cards it could be. */
+  connection?: { bank: string | null; lastSyncedAt: string | null; options: { id: string; name: string; bank: string | null }[] };
   statements?: CardStatementT[]; payments?: CardPaymentT[]; spending?: { byCategory: Record<string, number>; byMonth: Record<string, number> };
 }
 export interface CardStatementT {
@@ -1203,9 +1220,11 @@ export interface CardStatementT {
   minPayoffMonths?: number | null; minPayoffTotal?: number | string | null; transactionCount?: number; lineKinds?: Record<string, number>; hasDocument?: boolean;
   /** Figures from a "your statement is ready" email; no statement PDF yet. */
   fromEmail?: boolean;
+  /** The owner put its figures right: reading it again leaves them. */
+  ownerEdited?: boolean;
 }
-export interface CardPaymentT { id: string; date: string; amount: number | string; fromBankAccountId?: string | null; fromBankAccountName?: string | null; confirmation?: string | null; method?: string | null; notes?: string | null; statementId?: string | null; postedStatementId?: string | null }
-export interface CardTxnT { id: string; date: string; postDate?: string | null; description: string; merchant?: string | null; amount: number | string; kind: string; category?: string | null; cardholder?: string | null; reference?: string | null; isBusiness: boolean; propertyId?: string | null; expenseId?: string | null; notes?: string | null; statementId?: string | null }
+export interface CardPaymentT { id: string; date: string; amount: number | string; fromBankAccountId?: string | null; fromBankAccountName?: string | null; confirmation?: string | null; method?: string | null; notes?: string | null; statementId?: string | null; postedStatementId?: string | null; pending?: boolean; paidLineId?: string | null; cardLineId?: string | null }
+export interface CardTxnT { cardLineId?: string | null; pending?: boolean; ownerEdited?: boolean; id: string; date: string; postDate?: string | null; description: string; merchant?: string | null; amount: number | string; kind: string; category?: string | null; cardholder?: string | null; reference?: string | null; isBusiness: boolean; propertyId?: string | null; expenseId?: string | null; notes?: string | null; statementId?: string | null }
 export interface CardsSummary { cards: number; debt: number; limits: number; available: number; utilization: number | null; monthlyInterest: number; minimumsDue30d: number; pastDue: number; promosEnding60d: number; annualFees: number; rewardsValue: number; interestYtd: number }
 /** `member`: one person's cards ('me' = the owner's own, an id = that household member's); omitted = everyone's. */
 export const getCreditCards = (member?: string) =>
@@ -1259,6 +1278,10 @@ export const updateCardTransaction = (tid: string, data: Record<string, any>) =>
 export const deleteCardTransaction = (tid: string) => api.delete(`/credit-cards/transactions/${tid}`);
 export const cardTransactionToExpense = (tid: string, data: { propertyId: string; category: string }) => api.post(`/credit-cards/transactions/${tid}/expense`, data).then(r => r.data);
 export const createCardPayment = (cardId: string, data: Record<string, any>) => api.post<CardPaymentT>(`/credit-cards/${cardId}/payments`, data).then(r => r.data);
+export const updateCardPayment = (pid: string, data: Record<string, any>) => api.patch<CardPaymentT>(`/credit-cards/payments/${pid}`, data).then(r => r.data);
+export const updateCardStatement = (sid: string, data: Record<string, any>) => api.patch<CardStatementT>(`/credit-cards/statements/${sid}`, data).then(r => r.data);
+/** A connected card's balance and purchases, asked of the bank now. */
+export const refreshCard = (cardId: string) => api.post<{ ok: boolean; message: string | null }>(`/credit-cards/${cardId}/refresh`).then(r => r.data);
 export const deleteCardPayment = (pid: string) => api.delete(`/credit-cards/payments/${pid}`);
 
 // Compliance: citations, orders to comply, permits, inspections

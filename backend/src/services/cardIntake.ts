@@ -13,7 +13,8 @@
 import { db } from '../config/db';
 import { isEmailPrintout } from './emailPrintouts';
 import { uploadDocument } from './s3Service';
-import { refreshCardCycle, syncStatementPayments } from './cardPayments';
+import { refreshCardCycle, saveStatementLines, syncStatementPayments } from './cardPayments';
+import { syncCardsQuietly } from './cardFeed';
 import type { ExtractedBillData } from './pdfImportService';
 
 export interface CardIntakeResult { cardId: string; cardName: string; created: boolean; statementId: string | null }
@@ -104,23 +105,17 @@ export async function fileCardStatement(userId: string, ex: ExtractedBillData, p
         promotions: (cc.promotions ?? undefined) as any,
       } : {}),
     };
+    const onFile = await db.cardStatement.findUnique({ where: { cardId_closingDate: { cardId: card.id, closingDate: closing } }, select: { ownerEdited: true } });
     const st = await db.cardStatement.upsert({
       where: { cardId_closingDate: { cardId: card.id, closingDate: closing } },
       create: { cardId: card.id, closingDate: closing, ...fields, fromEmail, ...(documents.length ? { documents } : {}) },
-      // An email does not overwrite the statement's own figures.
-      update: fromEmail ? {} : { ...fields, fromEmail: false, ...(documents.length ? { documents } : {}) },
+      // An email does not overwrite the statement's own figures, nor a second reading the ones the owner put right.
+      update: fromEmail ? {} : { ...(onFile?.ownerEdited ? {} : fields), fromEmail: false, ...(documents.length ? { documents } : {}) },
     });
     statementId = st.id;
-    // Its lines, as the card page's upload keeps them: re-reading a statement replaces them, a line moved to a property's expenses stays.
+    // Its lines, as the card page's upload keeps them: read again, a line keeps what the owner said of it; one they typed in is the statement's.
     if (!fromEmail && Array.isArray(cc.transactions)) {
-      await db.cardTransaction.deleteMany({ where: { statementId: st.id, expenseId: null } });
-      const kept = await db.cardTransaction.findMany({ where: { statementId: st.id }, select: { date: true, amount: true, description: true } });
-      const seen = new Set(kept.map(t => `${t.date.toISOString().slice(0, 10)}|${Number(t.amount).toFixed(2)}|${t.description}`));
-      const rows = cc.transactions.filter(t => !seen.has(`${t.date}|${t.amount.toFixed(2)}|${t.description}`)).map(t => ({
-        cardId: card!.id, statementId: st.id, date: new Date(`${t.date}T00:00:00Z`), postDate: t.postDate ? new Date(`${t.postDate}T00:00:00Z`) : null,
-        description: t.description, merchant: t.merchant, amount: t.amount, kind: t.kind, category: t.category, reference: t.reference ?? null, isBusiness: card!.isBusiness,
-      }));
-      if (rows.length) await db.cardTransaction.createMany({ data: rows });
+      await saveStatementLines(st.id, cc.transactions);
       await syncStatementPayments(st.id);
     }
     // The newest statement sets the card's cycle and terms; an older one only fills blanks.
@@ -134,12 +129,13 @@ export async function fileCardStatement(userId: string, ex: ExtractedBillData, p
         // The card's terms the statement prints: the newest statement sets them, an older one fills blanks.
         ...Object.fromEntries(Object.entries(cc.terms ?? {}).filter(([k, v]) => v != null && (isNewest || (card as any)[k] == null))
           .map(([k, v]) => [k, k === 'introAprEndDate' ? new Date(`${v}T00:00:00Z`) : v])),
-        ...(isNewest && card.balanceAsOf && card.balanceAsOf < closing ? { currentBalance: null, balanceAsOf: null } : {}),
+        ...(isNewest && card.balanceAsOf && card.balanceAsOf < closing ? { currentBalance: null, balanceAsOf: null, balanceSetAt: null } : {}),
         // An email's date is not a closing date: only its due day is kept, when none is known.
         ...(fromEmail && due && card.paymentDueDay == null ? { paymentDueDay: due.getUTCDate() } : {}),
       },
     });
     await refreshCardCycle(card.id);
+    if (!fromEmail) await syncCardsQuietly(userId, { from: new Date(closing.getTime() - 45 * DAY) });
   } else if (due) {
     // A payment-due alert with no statement behind it: the due day is still worth keeping.
     await db.creditCard.update({ where: { id: card.id }, data: { paymentDueDay: card.paymentDueDay ?? due.getUTCDate() } });

@@ -25,7 +25,7 @@ import { reviewInsurance } from '../services/insuranceReview';
 import { opexFacts, rangeFor } from '../services/operatingExpenses';
 import { buildStatement } from '../lib/opexStatement';
 import { creditHealth } from '../services/cardHealthReport';
-import { cardPosition } from '../services/creditCards';
+import { cardPosition, withLive } from '../services/creditCards';
 import { buildForecast, forecastSummary } from '../services/forecast';
 
 /** A file the owner attached in the chat: stored under their own chat folder (routes/ai.ts). */
@@ -302,11 +302,15 @@ export async function runReadTool(userId: string, name: string, input: any, toda
       if (input.cardId) {
         const c = await db.creditCard.findFirst({ where: { id: String(input.cardId), userId }, include: {
           statements: { orderBy: { closingDate: 'desc' }, take: 24, include: { transactions: { orderBy: { date: 'asc' }, select: { date: true, description: true, amount: true, kind: true, category: true, reference: true } } } },
-          payments: { orderBy: { date: 'desc' }, take: 60, select: { date: true, amount: true, method: true, confirmation: true, notes: true } },
+          payments: { orderBy: { date: 'desc' }, take: 60 },
         } });
         if (!c) return { error: 'Card not found' };
         const { statements, payments, ...card } = c;
-        return { card: { ...card, position: cardPosition(c) }, statements: statements.map(({ documents: _d, ...s }) => s), payments };
+        // position.now: the balance today — the statement, and every purchase, credit and payment since.
+        return {
+          card: { ...card, position: cardPosition((await withLive([c]))[0]) }, statements: statements.map(({ documents: _d, ...s }) => s),
+          payments: payments.map(p => ({ date: p.date, amount: p.amount, method: p.method, confirmation: p.confirmation, notes: p.notes, onStatement: !!p.postedStatementId })),
+        };
       }
       const h = await creditHealth(userId);
       return { snapshot: h.snapshot, insights: h.insights, cards: h.cards.map(c => ({ ...c, health: { ...c.health, history: c.health.history.slice(0, 12), costs: c.health.costs.slice(0, 12) } })) };
