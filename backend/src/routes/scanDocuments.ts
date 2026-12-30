@@ -1,3 +1,4 @@
+import { archiveHeader } from '../services/streamOriginal';
 import { archiveId, reviewPdf } from '../services/archiveReview';
 import { PDFDocument } from 'pdf-lib';
 import { Router } from 'express';
@@ -163,7 +164,7 @@ router.get('/:id/original', async (req,res,next)=>{
     const doc=await db.document.findFirst({where:{id:req.params.id,userId,propertyId,property:{userId},sourceType:{in:['ARCHIVE','DRIVE_ARCHIVE']}}});
     if(!doc)return res.status(404).json({error:'Archive not found'});
     const bytes=await downloadDocument(doc.s3Key);
-    if(bytes.subarray(0,5).toString()!=='%PDF-' || archiveId(userId,propertyId,bytes)!==doc.id)
+    if(!archiveHeader(bytes) || archiveId(userId,propertyId,bytes)!==doc.id)
       return res.status(409).json({error:'Stored PDF failed integrity check'});
     res.set({'Cache-Control':'private, no-store','Content-Type':'application/pdf','Content-Disposition':'attachment; filename="original.pdf"'}).send(bytes);
   } catch(e){next(e)}

@@ -105,7 +105,7 @@ async function run(t:OriginalTask,source:Source){
     if(await storedDigest(await streamStored(path))!==fingerprint)return pause('Stored copy differs from Drive');
     cache.set(userId+'|'+path,fingerprint);
     if(!existing)await db.document.create({data:{id,userId,propertyId,category:t.category as DocumentCategory,
-      title:name,s3Key:path,s3Url:path,sourceType:'ARCHIVE',notes:'Archive · Original verified · https://drive.google.com/open?id='+t.source}});
+      title:staged.wrapped?name.replace(/\.pdf$/i,"")+" (embedded PDF).pdf":name,s3Key:path,s3Url:path,sourceType:'ARCHIVE',notes:'Archive · Original verified · https://drive.google.com/open?id='+t.source}});
     if(existing&&!existing.notes?.endsWith('open?id='+t.source))return {status:'duplicate',documentId:id,reason:'Identical stored bytes'};
     return {status:'stored',documentId:id,reason:null};
   }finally{await staged.clean()}
@@ -249,7 +249,17 @@ export function startArchiveLoop(source:Source | null, occupied=()=>false){
         }
       }
       if(draining||occupied())return;
+      // A retry of a saved original already has an immutable document ID.
+      // extractStored checks property scope and re-hashes the private copy.
       const extracting=task.status==='stored'||task.status==='extracting';
+      if(task.status==='queued' && task.documentId){
+        await db.originalTask.updateMany({
+          where:{id:task.id,status:'queued',claim:task.claim,documentId:task.documentId},
+          data:{status:'stored',available:now}
+        });
+        delay=1500;
+        return;
+      }
       const claim=randomUUID();
       const got=await db.originalTask.updateMany({where:{id:task.id,status:task.status,claim:task.claim,available:{lte:now}},
         data:{claim,status:extracting?'extracting':'working',available:new Date(Date.now()+900000),attempts:{increment:1}}});

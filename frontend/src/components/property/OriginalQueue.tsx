@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import api, { getDriveStatus } from '../../api/client';
+import api, { getDriveStatus, getProperties } from '../../api/client';
 
 type Item={source:string;propertyId:string;status:string;reason:string|null;ocrPages:number;category:string};
 type Totals={counts:Record<string,number>;total:number;flags:number;pages:number};
@@ -89,7 +89,8 @@ export default function OriginalQueue(){
         <button className="btn text-xs" onClick={()=>void load().catch(()=>setNote('Refresh failed.'))}>Refresh progress</button>
       </div>
       {note&&<p role="status">{note}</p>}
-      <details onToggle={e=>setShowFlags(e.currentTarget.open)}><summary className="cursor-pointer">Review flags ({stats?.flags??0})</summary>
+      <ImportFinder />
+      <details onToggle={e=>setShowFlags(e.currentTarget.open)}><summary className="cursor-pointer">All flags including duplicates ({stats?.flags??0})</summary>
         {showFlags&&stats&&stats.flags>50&&<div className="flex gap-2 items-center">
           <button className="btn text-xs" disabled={!offset} onClick={()=>{setItems([]);setOffset(offset-50)}}>Previous</button>
           {offset+1}–{Math.min(offset+50,stats.flags)} of {stats.flags}
@@ -105,4 +106,78 @@ export default function OriginalQueue(){
       </details>
     </div>}
   </details>;
+}
+
+type Entry=Item & {documentId?:string|null};
+function bucket(i:Entry){
+  if(i.status==='review')return 'Storage review';
+  if(i.status==='duplicate')return 'Exact duplicates';
+  if(i.status!=='verified')return 'In progress or paused';
+  if(i.reason?.includes('OCR needs retry'))return 'OCR retry';
+  if(i.reason?.includes('Page count'))return 'Page count unknown';
+  return i.reason?'Extraction warnings':'Verified without warnings';
+}
+
+function ImportFinder(){
+  const [rows,setRows]=useState<Entry[]>([]);
+  const [names,setNames]=useState<Map<string,string>>(new Map());
+  const [property,setProperty]=useState('');
+  const [category,setCategory]=useState('');
+  const [status,setStatus]=useState('Storage review');
+  const [query,setQuery]=useState('');
+  const [limit,setLimit]=useState(50);
+  const [message,setMessage]=useState('');
+  const [busy,setBusy]=useState(false);
+  async function refresh(){
+    setBusy(true);
+    try{
+      const [response,properties]=await Promise.all([api.get<Entry[]>(base,{timeout:30000}),getProperties()]);
+      setNames(new Map(properties.map(p=>[p.id,p.nickname||p.address])));
+      setRows(response.data);
+      setMessage('Snapshot at '+new Date().toLocaleTimeString());
+    }catch{setMessage('Could not refresh the index. Try again.')}
+    finally{setBusy(false)}
+  }
+  useEffect(()=>{setLimit(50)},[property,category,status,query]);
+  const counts=new Map<string,number>();
+  const terms=query.trim().toLowerCase().split(/\s+/);
+  const matches=rows.filter(i=>{
+    if((property&&i.propertyId!==property)||(category&&i.category!==category))return false;
+    const text=[names.get(i.propertyId),i.category,i.source,i.reason,i.status].join(' ').toLowerCase();
+    if(!terms.every(t=>text.includes(t)))return false;
+    const label=bucket(i);
+    counts.set(label,(counts.get(label)||0)+1);
+    return !status||label===status;
+  });
+  return <div className="space-y-2">
+    <button className="btn text-xs" disabled={busy} onClick={()=>void refresh()}>{busy?'Loading…':rows.length?'Refresh import index':'Filter imports across all properties'}</button>
+    <span className="text-xs ml-2" role="status">{message}</span>
+    {!!rows.length&&<>
+      <div className="flex gap-2 flex-wrap">
+        <select aria-label="Import status" className="input-dark text-xs" value={status} onChange={e=>setStatus(e.target.value)}>
+          <option value="">All statuses</option>
+          {['Storage review','OCR retry','Page count unknown','Extraction warnings','In progress or paused','Verified without warnings','Exact duplicates'].map(s=><option key={s} value={s}>{s} ({counts.get(s)||0})</option>)}
+        </select>
+        <select aria-label="Import property" className="input-dark text-xs" value={property} onChange={e=>setProperty(e.target.value)}>
+          <option value="">All properties</option>
+          {Array.from(names.entries()).sort((a,b)=>a[1].localeCompare(b[1])).map(([id,name])=><option key={id} value={id}>{name}</option>)}
+        </select>
+        <select aria-label="Import category" className="input-dark text-xs" value={category} onChange={e=>setCategory(e.target.value)}>
+          <option value="">All categories</option>
+          {Array.from(new Set(rows.map(i=>i.category))).sort().map(c=><option key={c}>{c}</option>)}
+        </select>
+        <input className="input-dark text-xs" aria-label="Search imports" placeholder="Property, reason, source ID…" value={query} onChange={e=>setQuery(e.target.value)}/>
+        <button className="btn text-xs" onClick={()=>{setProperty('');setCategory('');setStatus('');setQuery('')}}>Clear filters</button>
+      </div>
+      <p>{matches.length} of {rows.length} imports</p>
+      <div className="max-h-80 overflow-auto text-xs">
+        {matches.slice(0,limit).map(i=><div className="py-2" key={i.source}>
+          <a className="text-amber-400" href={'/portfolio/'+i.propertyId+'?tab=Documents'} target="_blank" rel="noreferrer">{names.get(i.propertyId)||'Property'}</a>
+          {' · '+i.category+' · '+i.status+' · '+(i.reason||bucket(i))+' · '}
+          <a className="underline" target="_blank" rel="noreferrer" href={'https://drive.google.com/open?id='+i.source}>Source {i.source.slice(-7)}</a>
+        </div>)}
+        {matches.length>limit&&<button className="btn text-xs" onClick={()=>setLimit(limit+50)}>Load more</button>}
+      </div>
+    </>}
+  </div>;
 }
