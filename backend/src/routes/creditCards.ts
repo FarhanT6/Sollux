@@ -631,6 +631,30 @@ router.delete('/:id', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// A line backfill reconciles its own payments before responding. Coalesce the
+// best-effort bank sweep per owner so concurrent statement imports do not
+// repeatedly scan years of bank activity. Always include the earliest date.
+const backfills = new Map<string, { from: number; timer?: NodeJS.Timeout; running: boolean }>();
+function queueBankSweep(user: string, from: number) {
+  const work = backfills.get(user) ?? { from, running: false, timer: undefined };
+  backfills.set(user, work);
+  work.from = Math.min(work.from, from);
+  if (work.running || work.timer) return;
+  work.timer = setTimeout(async () => {
+    work.running = true;
+    work.timer = undefined;
+    const since = new Date(work.from);
+    work.from = Infinity;
+    try {
+      await syncCardsQuietly(user, { from: since });
+    } finally {
+      work.running = false;
+      if (Number.isFinite(work.from)) queueBankSweep(user, work.from);
+      else backfills.delete(user);
+    }
+  }, 15000);
+}
+
 // POST /:id/statements — save a statement (and its transactions), newest one updates the card's terms.
 router.post('/:id/statements', async (req, res, next) => {
   try {
@@ -683,7 +707,11 @@ router.post('/:id/statements', async (req, res, next) => {
     // Its payment lines and the payments logged: one payment each, not two.
     const paid = await syncStatementPayments(statement.id);
     // And the accounts those payments came from, by the bank's lines around them.
-    await syncCardsQuietly(req.dbUserId!, { from: new Date(s.closingDate.getTime() - 45 * DAY) });
+    const since = s.closingDate.getTime() - 45 * DAY;
+    const linesOnly = body.transactions?.length && !body.files?.length && !body.terms &&
+      Object.keys(s).every(k => k === 'closingDate' || k === 'newBalance');
+    if (linesOnly) queueBankSweep(req.dbUserId!, since);
+    else await syncCardsQuietly(req.dbUserId!, { from: new Date(since) });
 
     res.status(201).json({ statement, transactionsAdded: added, paymentsLinked: paid.linked, paymentsAdded: paid.created });
   } catch (err) { next(err); }
