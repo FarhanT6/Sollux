@@ -249,7 +249,17 @@ export function startArchiveLoop(source:Source | null, occupied=()=>false){
         }
       }
       if(draining||occupied())return;
+      // A retry of a saved original already has an immutable document ID.
+      // extractStored checks property scope and re-hashes the private copy.
       const extracting=task.status==='stored'||task.status==='extracting';
+      if(task.status==='queued' && task.documentId){
+        await db.originalTask.updateMany({
+          where:{id:task.id,status:'queued',claim:task.claim,documentId:task.documentId},
+          data:{status:'stored',available:now}
+        });
+        delay=1500;
+        return;
+      }
       const claim=randomUUID();
       const got=await db.originalTask.updateMany({where:{id:task.id,status:task.status,claim:task.claim,available:{lte:now}},
         data:{claim,status:extracting?'extracting':'working',available:new Date(Date.now()+900000),attempts:{increment:1}}});
