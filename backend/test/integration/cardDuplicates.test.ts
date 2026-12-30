@@ -20,6 +20,7 @@ before(async () => {
   ids.a = await mk('PayPal Credit (Synchrony Bank)', [['2026-10-12', 1101.09]]);
   ids.b = await mk('PayPal Credit', [['2026-10-12', 1101.09]]);
   ids.c = await mk('PayPal Credit', [['2026-11-12', 1684.73]]);
+  ids.conflict = await mk('Apple Card', [['2026-10-31', 101]]);
   ids.other = await mk('Apple Card', [['2026-10-31', 100]]);
 });
 after(async () => { if (!skip) await api.stop(); });
@@ -38,4 +39,12 @@ test('three copies of one account become one card with both statements', { skip 
   assert.deepEqual(paypal[0].statements.map(s => s.closingDate.toISOString().slice(0, 10)), ['2026-10-12', '2026-11-12']);
   assert.equal(paypal[0].statementClosingDay, 12);
   assert.deepEqual(await (await send('GET', '/credit-cards/duplicates')).json(), []);
+});
+
+test('reject a stale group with conflicting balances before moving statements', { skip }, async () => {
+  const cardIds = [ids.other, ids.conflict];
+  const r = await send('POST', '/credit-cards/merge-group', { keepId: ids.other, cardIds });
+  assert.equal(r.status, 409);
+  assert.equal(await api.db.creditCard.count({ where: { id: { in: cardIds } } }), 2);
+  assert.equal(await api.db.cardStatement.count({ where: { cardId: { in: cardIds } } }), 2);
 });

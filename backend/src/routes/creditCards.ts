@@ -178,6 +178,14 @@ router.get('/duplicates', async (req, res, next) => {
 router.post('/merge-group', async (req, res, next) => {
   try {
     const { keepId, cardIds } = z.object({ keepId: z.string(), cardIds: z.array(z.string()).min(2).max(20) }).parse(req.body);
+    const selected = await db.creditCard.findMany({
+      where: { userId: req.dbUserId!, id: { in: cardIds } },
+      select: { id: true, name: true, last4: true, status: true, memberId: true, createdAt: true, statements: { select: { closingDate: true, newBalance: true, fromEmail: true } } },
+    });
+    if (!cardIds.includes(keepId) || selected.length !== cardIds.length ||
+        !duplicateGroups(selected).some(g => g.cardIds.length === cardIds.length)) {
+      return res.status(409).json({ error: 'Card group changed or statements conflict. Refresh and review the cards.' });
+    }
     let moved = 0;
     for (const id of cardIds.filter(x => x !== keepId)) { const r = await mergeCards(req.dbUserId!, id, keepId); moved += r.statements; }
     // The kept card's cycle and its statements' payments, from what it has now.

@@ -24,7 +24,8 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : n
 const sanitize = (s: string) => s.replace(/[^\w.\- ]+/g, '').slice(0, 120) || 'statement.pdf';
 
 /** A card's name for matching: "PayPal Credit (Synchrony Bank)" and "PayPal Credit" are one. */
-export const cardNameKey = (n: string) => n.toLowerCase().replace(/\(.*?\)/g, ' ').replace(/[•·]+\s*\d{3,4}/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+import { cardNameKey, conflictingStatements } from '../lib/cardDuplicates';
+export { cardNameKey };
 
 /**
  * The card a statement belongs to: by its last four; else, for a statement
@@ -169,6 +170,9 @@ export async function mergeCards(userId: string, fromId: string, intoId: string)
     db.creditCard.findFirst({ where: { id: intoId, userId }, include: { statements: true, transactions: true, payments: true } }),
   ]);
   if (!from || !into || from.id === into.id) throw Object.assign(new Error('Card not found'), { status: 404 });
+  if (conflictingStatements(from, into)) {
+    throw Object.assign(new Error('These cards have different balances for the same statement date. Review both statements before merging.'), { status: 409 });
+  }
   const dayKey = (d: Date) => d.toISOString().slice(0, 10);
   const moved = { statements: 0, transactions: 0, payments: 0 };
   await db.$transaction(async tx => {
