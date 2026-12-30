@@ -79,3 +79,17 @@ export function compareReceipts(rows:PaymentProof[], receipts:Receipt[]){
     return {amount:r.amount,day:r.day,state};
   });
 }
+
+// Keep the index local to one owner/month query. Preserve source order and
+// every receipt, including identical amounts awaiting manual review.
+export function indexReceipts(rows: (Receipt & { cardId: string })[]) {
+  const byCard = new Map<string, Receipt[]>();
+  for (const row of rows) {
+    const id = row.cardId;
+    const bucket = byCard.get(id);
+    if (bucket) bucket.push(row);
+    else byCard.set(id, [row]);
+  }
+  return (id: string, suffix: string | null) =>
+    (byCard.get(id) ?? []).filter(row => row.suffix === suffix);
+}

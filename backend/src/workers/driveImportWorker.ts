@@ -95,7 +95,7 @@ const worker = new Worker<DriveImportJobData>(
     console.log(`[DriveImportWorker] Received job ${job.id}`);
 
     const { jobId, tokenId, folderId, fileIds, userId, method } = job.data;
-    console.log(`[DriveImportWorker] Starting job ${jobId} for user ${userId}`);
+    console.log(`[DriveImportWorker] Starting job ${jobId}`);
 
     const needsReview: any[] = [];
     let autoImported = 0;
@@ -154,7 +154,7 @@ const worker = new Worker<DriveImportJobData>(
 
       console.log(`[DriveImportWorker] Job ${jobId} done: ${autoImported} auto-imported, ${needsReview.length} need review, ${errors.length} errors`);
     } catch (err) {
-      console.error(`[DriveImportWorker] Job ${jobId} failed:`, err);
+      console.error(`[DriveImportWorker] Job ${jobId} failed`);
       await db.driveImportJob.update({
         where: { id: jobId },
         data: { status: 'FAILED', errorLog: err instanceof Error ? err.message : 'unknown error', finishedAt: new Date() },
@@ -165,7 +165,7 @@ const worker = new Worker<DriveImportJobData>(
 );
 
 worker.on('completed', job => console.log(`[DriveImportWorker] Job ${job.id} completed`));
-worker.on('failed', (job, err) => console.error(`[DriveImportWorker] Job ${job?.id} failed:`, err.message));
+worker.on('failed', job => console.error(`[DriveImportWorker] Job ${job?.id} failed`));
 guardWorker('DriveImportWorker', worker);
 
 export default worker;

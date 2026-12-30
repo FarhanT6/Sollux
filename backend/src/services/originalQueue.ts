@@ -1,3 +1,4 @@
+import { archiveConsumer, inlineDrain } from '../workers/inlineDrain';
 import { openSync, closeSync, readFileSync } from 'node:fs';
 import { setPriority } from 'node:os';
 import { fork } from 'node:child_process';
@@ -294,7 +295,7 @@ export function originalQueue(source:Source){
       }}));
     }catch(e){next(e)}
   });
-  if(process.env.NODE_ENV!=='test')startArchiveLoop(source);
+  if (process.env.NODE_ENV !== 'test') inlineDrain.register(archiveConsumer(startArchiveLoop(source)));
   return router;
 }
 

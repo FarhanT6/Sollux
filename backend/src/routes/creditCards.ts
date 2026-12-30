@@ -12,7 +12,7 @@ import { mergeCards, findCardFor } from '../services/cardIntake';
 import { duplicateGroups } from '../lib/cardDuplicates';
 import { creditHealth, oneCardHealth } from '../services/cardHealthReport';
 import { syncStatementPayments, saveStatementLines, statementPaymentFor, refreshCardCycle, lineKey, ON_STATEMENT, SEEN } from '../services/cardPayments';
-import { compareReceipts, reconcileLines, pairReceipts } from '../lib/cardReconcile';
+import { indexReceipts, compareReceipts, reconcileLines, pairReceipts } from '../lib/cardReconcile';
 import { FROM_BANK, syncCardsQuietly, statementBefore, CARD_OFF } from '../services/cardFeed';
 import { refreshBankLines } from '../services/bankLines';
 import { homeToday } from '../lib/rentDueState';
@@ -217,13 +217,20 @@ router.get('/monthly-payments', async (req, res, next) => {
       },
     });
     const key=(id:string)=>'card-notice:'+req.dbUserId!+':'+id+':'+month;
-    const notices=await db.appSetting.findMany({where:{key:{in:cards.map(c=>key(c.id))}}});
-    const receipts=await db.appSetting.findMany({where:{key:{startsWith:'issuer-receipt:'+req.dbUserId!+':'+month+':'}}});
-    const evidence=receipts.map(r=>JSON.parse(r.value));
+    if (!cards.length) { res.json([]); return; }
+    const notices = await db.appSetting.findMany({
+      where: { key: { in: cards.map(c => key(c.id)) } }, select: { key: true, value: true },
+    });
+    const byKey = new Map(notices.map(n => [n.key, n.value] as const));
+    const receipts = await db.appSetting.findMany({
+      where: { key: { startsWith: 'issuer-receipt:' + req.dbUserId! + ':' + month + ':' } },
+      select: { value: true },
+    });
+    const evidence = indexReceipts(receipts.map(r => JSON.parse(r.value)));
     const reconciled=cards.map(c=>{
-      const saved=notices.find(n=>n.key===key(c.id));
-      const notice=saved?JSON.parse(saved.value):null;
-      return {...c,receipts:compareReceipts(c.payments,evidence.filter(r=>r.cardId===c.id && r.suffix===c.last4)),payments:reconcileLines(c.payments),notice:notice?{amount:notice.amount,date:notice.date,due:notice.due}:null};
+      const saved = byKey.get(key(c.id));
+      const notice = saved === undefined ? null : JSON.parse(saved);
+      return {...c,receipts:compareReceipts(c.payments,evidence(c.id, c.last4)),payments:reconcileLines(c.payments),notice:notice?{amount:notice.amount,date:notice.date,due:notice.due}:null};
     });
     res.json(reconciled.filter(c => c.statements.length || c.payments.length ||
       ((!c.openedDate || c.openedDate < end) && (!c.closedDate || c.closedDate >= start))));

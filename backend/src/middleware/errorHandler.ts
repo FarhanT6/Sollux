@@ -1,4 +1,5 @@
-import { Request, Response, NextFunction } from 'express';
+import { randomUUID } from 'node:crypto';
+import type { Request, Response, NextFunction } from 'express';
 
 // Prisma error codes worth translating into something the caller can act on.
 // Everything else stays a 500 — an unrecognised database fault is a server
@@ -30,42 +31,40 @@ export function errorHandler(
   err: Error,
   req: Request,
   res: Response,
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  _next: NextFunction
+  next: NextFunction
 ) {
+  if (res.headersSent) return next(err);
   const code = (err as any).code;
-  // Log the route with it. "Error: Invalid invocation" on its own says nothing
-  // about which request produced it, which makes production faults very hard
-  // to place.
-  console.error(
-    `[${new Date().toISOString()}] ${req.method} ${req.originalUrl} → ${err.name}` +
-    `${code ? ` (${code})` : ''}: ${err.message}`
-  );
-  if (process.env.NODE_ENV === 'development') console.error(err.stack);
+  const development = process.env.NODE_ENV === 'development';
+  const requestId = randomUUID();
+  res.setHeader('X-Error-Id', requestId);
+  const dbCode = typeof code === 'string' && /^P\d{4}$/.test(code) ? code : undefined;
+  // Route templates only. URLs and exception messages can contain private data.
+  console.error('[API]', { requestId, method: req.method, route: req.route?.path, dbCode });
+  if (development) console.error(err.stack);
 
   if (err.name === 'ZodError') {
-    return res.status(400).json({ error: 'Validation error', details: JSON.parse(err.message) });
+    return res.status(400).json({ error: 'Validation error', details: (err as any).issues ?? [] });
+  }
+
+  if ((err as any).type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Invalid JSON body' });
   }
 
   // Routes can throw with an explicit status (see assertOwnership in legal.ts).
   const explicit = (err as any).status;
-  if (typeof explicit === 'number' && explicit >= 400 && explicit < 600) {
-    return res.status(explicit).json({ error: err.message });
+  if (Number.isInteger(explicit) && explicit >= 400 && explicit < 600) {
+    return res.status(explicit).json({ error: explicit >= 500 && !development ? 'Internal server error' : err.message });
   }
 
   // findFirstOrThrow / findUniqueOrThrow throw "NotFoundError" (P2025), not
   // a PrismaClient* error, so a missing record answered 500 instead of 404.
   if (err.name?.startsWith('PrismaClient') || err.name === 'NotFoundError') {
-    const mapped = PRISMA_STATUS[code];
-    if (mapped) return res.status(mapped.status).json({ error: mapped.error, code });
-    // Previously every Prisma fault became a 400 "Database error" with the
-    // message dropped, so a server-side problem looked like a bad request and
-    // gave the client nothing to go on. Unknown faults are 500s, and the
-    // message travels — these are the owner's own errors, not a public API's.
+    const mapped = dbCode && PRISMA_STATUS[dbCode];
+    if (mapped) return res.status(mapped.status).json({ error: mapped.error, code: dbCode });
     return res.status(500).json({
-      error: 'Database error',
-      code: code ?? null,
-      message: err.message.split('\n').filter(Boolean).slice(-3).join(' ').slice(0, 500),
+      error: 'Database error', code: dbCode ?? null,
+      ...(development ? { message: err.message } : {}),
     });
   }
 

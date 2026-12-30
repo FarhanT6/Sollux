@@ -16,14 +16,14 @@ const worker = new Worker<GmailJobData>(
   async (job: Job<GmailJobData>) => {
     if (job.name === 'inbox-all') return runInboxAgentForEveryone();
     if (!job.data.userId) return;
-    console.log(`[GmailWorker] Inbox agent for user ${job.data.userId}`);
+    console.log(`[GmailWorker] Starting job ${job.id}`);
     return withAiContext({ userId: job.data.userId }, () => runInboxAgent(job.data.userId!, { tokenId: job.data.tokenId }));
   },
   { connection: createWorkerConnection(), concurrency: 1, ...workerTuning }
 );
 
 worker.on('completed', job => console.log(`[GmailWorker] Job ${job.id} completed`));
-worker.on('failed', (job, err) => console.error(`[GmailWorker] Job ${job?.id} failed:`, err.message));
+worker.on('failed', job => console.error(`[GmailWorker] Job ${job?.id} failed`));
 guardWorker('GmailWorker', worker);
 
 export default worker;

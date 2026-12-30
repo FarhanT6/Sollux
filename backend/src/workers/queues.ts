@@ -1,3 +1,4 @@
+import { redisTransport } from './redisTransport';
 import { Queue } from 'bullmq';
 import IORedis from 'ioredis';
 
@@ -30,9 +31,7 @@ function makeConnection() {
 
   const conn = new IORedis(url, {
     maxRetriesPerRequest: null,
-    // Upstash uses rediss:// (TLS); explicitly enable on those URLs so the
-    // connection works on Render even when the cert chain isn't cached yet.
-    ...(url.startsWith('rediss://') ? { tls: { rejectUnauthorized: false } } : {}),
+    ...redisTransport(url, process.env.REDIS_CA_PEM),
     /**
      * ioredis retries about every 50ms by default. Against a provider that
      * rejects every command and bills each attempt, that is thousands of
