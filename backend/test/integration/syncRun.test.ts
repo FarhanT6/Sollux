@@ -11,6 +11,10 @@ import { encrypt } from '../../src/crypto/encrypt';
 
 let api: TestApi;
 const ids: Record<string, string> = {};
+// The first two bills have come due. The latest carries them both, but
+// its own autopay date is still ahead. Keep that true every day of the year.
+const anchor = Date.now();
+const onDay = (offset: number) => new Date(anchor + offset * 86400000).toISOString().slice(0, 10);
 const d = (s: string) => new Date(`${s}T12:00:00.000Z`);
 const send = (method: string, path: string, body?: unknown) =>
   fetch(`${api.url}/api${path}`, { method, headers: { 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -30,9 +34,9 @@ before(async () => {
 
   // Autopay: the Dec bill carries Oct and Nov as past due.
   ids.wireless = (await db.utilityAccount.create({ data: { propertyId: p.id, providerName: 'Sample Mobile', providerSlug: 'sample-mobile', category: 'PHONE', accountNumber: '****9876' } })).id;
-  ids.oct = (await db.statement.create({ data: { utilityAccountId: ids.wireless, statementDate: d('2026-10-06'), dueDate: d('2026-10-24'), amountDue: 194.4 } })).id;
-  ids.nov = (await db.statement.create({ data: { utilityAccountId: ids.wireless, statementDate: d('2026-11-06'), dueDate: d('2026-11-24'), amountDue: 171.4, pastDueCarried: 194.4 } })).id;
-  ids.dec = (await db.statement.create({ data: { utilityAccountId: ids.wireless, statementDate: d('2026-12-06'), dueDate: d('2026-12-24'), amountDue: 171.6, pastDueCarried: 365.8 } })).id;
+  ids.oct = (await db.statement.create({ data: { utilityAccountId: ids.wireless, statementDate: d(onDay(-67)), dueDate: d(onDay(-49)), amountDue: 194.4 } })).id;
+  ids.nov = (await db.statement.create({ data: { utilityAccountId: ids.wireless, statementDate: d(onDay(-36)), dueDate: d(onDay(-18)), amountDue: 171.4, pastDueCarried: 194.4 } })).id;
+  ids.dec = (await db.statement.create({ data: { utilityAccountId: ids.wireless, statementDate: d(onDay(-6)), dueDate: d(onDay(12)), amountDue: 171.6, pastDueCarried: 365.8 } })).id;
 });
 after(async () => { if (!skip) await api.stop(); });
 
@@ -66,7 +70,7 @@ test("another owner's account has no sync status to read", { skip }, async () =>
 });
 
 test("autopay leaves the bills the provider's next bill still carries, and says why", { skip }, async () => {
-  const r = await send('PUT', `/utilities/${ids.wireless}/autopay`, { autopay: true, since: '2026-10-01', preview: true });
+  const r = await send('PUT', `/utilities/${ids.wireless}/autopay`, { autopay: true, since: onDay(-72), preview: true });
   assert.equal(r.status, 200, await r.clone().text());
   const body = await r.json() as { recorded: any[]; skipped: any[] };
   assert.deepEqual(body.recorded, []);
@@ -76,9 +80,9 @@ test("autopay leaves the bills the provider's next bill still carries, and says 
   // Marked unpaid by the owner, without a later bill carrying it: "Autopay paid it" records it.
   await api.db.statement.update({ where: { id: ids.dec }, data: { pastDueCarried: 0 } });
   await api.db.statement.update({ where: { id: ids.nov }, data: { paidOverride: 'UNPAID' } });
-  const marked = await (await send('PUT', `/utilities/${ids.wireless}/autopay`, { autopay: true, since: '2026-11-01', preview: true })).json() as { recorded: any[]; skipped: any[] };
+  const marked = await (await send('PUT', `/utilities/${ids.wireless}/autopay`, { autopay: true, since: onDay(-41), preview: true })).json() as { recorded: any[]; skipped: any[] };
   assert.deepEqual(marked.skipped.map(k => [k.statementId, k.reason]), [[ids.nov, 'marked-unpaid']]);
-  const saved = await (await send('PUT', `/utilities/${ids.wireless}/autopay`, { autopay: true, since: '2026-11-01', force: [ids.nov] })).json() as { recorded: any[] };
+  const saved = await (await send('PUT', `/utilities/${ids.wireless}/autopay`, { autopay: true, since: onDay(-41), force: [ids.nov] })).json() as { recorded: any[] };
   assert.deepEqual(saved.recorded.map(l => [l.statementId, l.amount]), [[ids.nov, 171.4]]);
   const nov = await api.db.statement.findUniqueOrThrow({ where: { id: ids.nov } });
   assert.equal(nov.paidOverride, null);

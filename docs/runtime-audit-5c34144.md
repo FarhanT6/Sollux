@@ -42,3 +42,26 @@ The first pass ran 24 checks above plus 261 tests from 47 dependency-free unit f
 Before rollout, confirm Redis trust with the target provider. For a private root, provision REDIS_CA_PEM in both services before starting them. Test invalid trust failure and verified connection success. Validate X-Error-Id on a controlled staging error. Send SIGTERM during idle, short and over-deadline staging jobs. Inspect the durable queue after restart. Shutdown is bounded and long work can still be interrupted.
 
 Wait for a safe migration checkpoint with no active writes before a production restart. Record queue counts, artifact counts and current release IDs. Stop rollout on unexpected TLS failures, repeated claims, missing originals or latency regression. Restore the last known working service release after checking database compatibility. Preserve storage, leases and queued jobs. Reconcile outstanding claims before retrying work. This patch changes no schema, queue names, job payloads or worker placement.
+
+## Release rehearsal
+
+The follow-up review covered the compiled server, the web type check and hook lint, household and archive scope, deployment ordering, and restarts with synthetic workloads.
+
+- A local PostgreSQL 16 and Redis 6.2 environment used test authentication and local object storage. A stopped database copy restored into another directory retained 4,500 archive tasks, 120 cards and 120 payments. This validates the fixture restore only. A provider backup restore remains a separate operations exercise.
+- Two archive loops competed for an expired claim while a second claim was still valid. The active claim stayed unchanged, the expired task recovered, and the two-page report included one OCR page. The stored PDF bytes were identical and only one document existed.
+- With a short active task, both the normal API and combined worker configuration exited cleanly after waiting. A 32-second synthetic job hit the API cutoff at roughly 25 seconds and exited with a failure signal. Schedule releases between jobs.
+- The Redis certificate check passed with a trusted local root and refused both an untrusted root and a mismatched host. It sent no application data. The Render build now compiles first and verifies the configured TLS endpoint before the migration command. Plain Redis URLs skip this check.
+- The administrator speed check reports the latest 512 completed or interrupted requests within 15 minutes on the responding API instance. Median and p95 use completed requests only. The memory value covers the API process, excluding its OCR child. The sample clears on restart.
+
+### Performance comparison
+
+An initial sequential comparison overlapped other test workloads and showed higher tail latency. To control for machine load, the paired runs below used two warmed local API processes against the same restored data, alternating request order and then reversing startup order. Each build handled 120 measured requests per row, split between monthly cards and archive summaries. All returned the expected record counts.
+
+| Run | Concurrent requests | Baseline p95 | Candidate p95 |
+| --- | ---: | ---: | ---: |
+| A | 1 | 44.5 ms | 40.9 ms |
+| A | 2 | 61.2 ms | 54.6 ms |
+| B | 1 | 30.3 ms | 26.5 ms |
+| B | 2 | 49.2 ms | 37.0 ms |
+
+These are local comparisons. Production capacity, the effects of multiple simultaneous organizations and restart behavior during a provider incident remain unmeasured. Use the in-app sample alongside hosting metrics and queue age for decisions about scaling.
