@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises';
 import { archiveConsumer, inlineDrain } from '../workers/inlineDrain';
 import { openSync, closeSync, readFileSync } from 'node:fs';
 import { setPriority } from 'node:os';
@@ -200,6 +201,75 @@ async function indexReports(userId:string,rows:{id:string;documentId:string|null
   }finally{indexing.delete(userId)}
 }
 
+// Keep comparison results separate from immutable PDFs, reports and billing data.
+// A changed source or warning set gets its own comparison.
+const checkPrefix='pdf-check-v1:';
+const checkKey=(r:{id:string;documentId:string|null;reason:string|null})=>
+  checkPrefix+r.id+':'+digest(JSON.stringify([r.documentId,r.reason]));
+function readCheck(value?:string){
+  if(!value)return null;
+  if(value==='waiting'||value.startsWith('running:'))return {label:value==='waiting'?'Waiting':'Running'};
+  try{return JSON.parse(value)}catch{return {label:'Check unavailable'}}
+}
+
+async function compareTask(key:string){
+  const id=key.slice(checkPrefix.length).split(':')[0];
+  const task=await db.originalTask.findFirst({where:{id,status:'verified'}});
+  if(!task?.documentId||!task.reason||checkKey(task)!==key)return {label:'Record changed'};
+  const {userId,propertyId,documentId}=task;
+  const doc=await db.document.findFirst({where:{id:documentId,userId,propertyId,property:{userId}},select:{s3Key:true}});
+  if(!doc)return {label:'Original unavailable'};
+  const staged=await stageLarge(await streamStored(doc.s3Key),null,userId,propertyId);
+  try{
+    if(staged.id!==documentId)return {label:'Original mismatch'};
+    const parts:Buffer[]=[];
+    let length=0;
+    for await(const part of await streamStored(doc.s3Key+'.review.json')){
+      length+=part.length;
+      if(length>12*1024*1024)return {label:'Report size limit'};
+      parts.push(part);
+    }
+    const path=staged.path+'.report';
+    await writeFile(path,Buffer.concat(parts),{mode:0o600,flag:'wx'});
+    const fd=openSync(staged.path,'r');
+    try{
+      const report=openSync(path,'r');
+      try{
+        return await new Promise<object>((resolve,reject)=>{
+          const child=fork(join(__dirname,'compareOriginal.js'),[],{
+            stdio:[fd,'ignore','ignore','ipc',report],
+            env:{PATH:process.env.PATH,OMP_THREAD_LIMIT:'1',MALLOC_ARENA_MAX:'2',RAYON_NUM_THREADS:'1',UV_THREADPOOL_SIZE:'1'},
+            execArgv:['--expose-gc','--max-old-space-size=144']
+          });
+          try{if(child.pid)setPriority(child.pid,12)}catch{}
+          const guard=setInterval(()=>{if(room()<96)child.kill('SIGKILL')},100);
+          const timer=setTimeout(()=>child.kill('SIGKILL'),480000);
+          child.on('message',resolve);
+          child.on('error',reject);
+          child.on('close',()=>{clearInterval(guard);clearTimeout(timer);reject(Error('Comparison incomplete'))});
+        });
+      }finally{closeSync(report)}
+    }finally{closeSync(fd)}
+  }finally{await staged.clean()}
+}
+
+async function compareNext(){
+  if(room()<235)return false;
+  const stale=new Date(Date.now()-12*60*1000);
+  const job=await db.appSetting.findFirst({
+    where:{key:{startsWith:checkPrefix},OR:[{value:'waiting'},{value:{startsWith:'running:'},updatedAt:{lt:stale}}]},
+    orderBy:[{updatedAt:'asc'},{key:'asc'}]
+  });
+  if(!job)return false;
+  const key=job.key;
+  const value='running:'+randomUUID();
+  const got=await db.appSetting.updateMany({where:{key,value:job.value},data:{value,updatedAt:new Date()}});
+  if(!got.count)return false;
+  const result=await compareTask(key).catch(()=>({label:'Check incomplete'}));
+  await db.appSetting.updateMany({where:{key,value},data:{value:JSON.stringify(result),updatedAt:new Date()}});
+  return true;
+}
+
 export function originalQueue(source:Source){
   const router=Router();
   router.use(attachDbUser);
@@ -250,14 +320,16 @@ export function originalQueue(source:Source){
         return res.set('Cache-Control','no-store').json(rows);
       }
       const rows=await db.originalTask.findMany({where:{userId:req.dbUserId!},
-        select:{source:true,propertyId:true,category:true,status:true,reason:true,ocrPages:true,documentId:true}});
+        select:{id:true,source:true,propertyId:true,category:true,status:true,reason:true,ocrPages:true,documentId:true}});
       if(req.query.view==='index'){
         const ids=rows.flatMap(r=>r.documentId?[r.documentId]:[]);
         const docs=await db.document.findMany({where:{userId,id:{in:ids}},select:{id:true,title:true,propertyId:true}});
+        const keys=rows.filter(r=>r.reason&&r.status==='verified').map(checkKey);
+        const checks=new Map((await db.appSetting.findMany({where:{key:{in:keys}},select:{key:true,value:true}})).map(c=>[c.key,c.value]));
         const names=new Map(docs.map(d=>[d.id,d]));
         return res.set('Cache-Control','no-store').json(rows.map(r=>{
           const doc=r.documentId?names.get(r.documentId):null;
-          return {...r,title:doc?.propertyId===r.propertyId?doc.title:null};
+          return {...r,comparison:r.reason&&r.status==='verified'?readCheck(checks.get(checkKey(r))):null,title:doc?.propertyId===r.propertyId?doc.title:null};
         }));
       }
       res.set('Cache-Control','no-store').json(rows);
@@ -266,6 +338,12 @@ export function originalQueue(source:Source){
   router.post('/control',async(req,res,next)=>{
     try{
       const userId=req.dbUserId!;
+      if(req.body.action==='compare'){
+        const rows=await db.originalTask.findMany({where:{userId,status:'verified',documentId:{not:null},reason:{contains:' review flags'}},
+          select:{id:true,documentId:true,reason:true}});
+        const result=await db.appSetting.createMany({data:rows.map(r=>({key:checkKey(r),value:'waiting'})),skipDuplicates:true});
+        return res.json({count:result.count,note:result.count+' comparisons queued. Refresh the import index for results.'});
+      }
       if(req.body.action==='recover'){
         const result=await db.originalTask.updateMany({
           where:{userId,status:'verified',documentId:{not:null},reason:{in:['Original saved. OCR needs retry','Original saved. Page count unavailable, inspect manually.']}},
@@ -321,7 +399,12 @@ export function startArchiveLoop(source:Source | null, occupied=()=>false){
         task=await db.originalTask.findFirst({
           where:{status:{in:['stored','extracting']},available:{lte:now}},
           orderBy:[{priority:'asc'},{createdAt:'asc'},{id:'asc'}]});
-        if(!task||draining||occupied())return;
+        if(draining||occupied())return;
+        if(!task){
+          // Give ordinary imports priority. Allow inline work only on single-service installations.
+          if((!source || process.env.RUN_WORKERS_IN_API==='true') && await compareNext())delay=500;
+          return;
+        }
         if(Date.now()>nextCheck && process.env.RENDER_GIT_COMMIT){
           nextCheck=Date.now()+30_000;
           const key='archive-ready';
