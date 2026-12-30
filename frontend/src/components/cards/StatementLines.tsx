@@ -10,10 +10,13 @@ export function readLines(text: string, card: CreditCardT) {
   const groups = new Map<string, Line[]>();
   for (const [i, row] of text.trim().split(/\r?\n/).entries()) {
     const [close, date, kind, value, description, ...extra] = row.split('\t');
-    if (!validDay(close) || !validDay(date) || date > close || Date.parse(close) - Date.parse(date) > 62 * 86400000 ||
+    // Adjustments can carry the original transaction date across several cycles.
+    const adjustment = ['CREDIT','PURCHASE'].includes(kind) && /\b(?:adjustment|account transfer|acct bal transfer)\b/i.test(description);
+    const reversal = kind === 'PAYMENT' && /\b(?:returned (?:internet |phone |online )?(?:payment|pmt)|payment reversal)\b/i.test(description);
+    if (!validDay(close) || !validDay(date) || date > close || Date.parse(close) - Date.parse(date) > (adjustment ? 180 : 62) * 86400000 ||
         !['PAYMENT','PURCHASE','CREDIT','INTEREST','FEE'].includes(kind) ||
         !/^-?\d{1,9}\.\d{2}$/.test(value) || !Number(value) || !description?.trim() || extra.length ||
-        (Number(value) < 0) !== ['PAYMENT','CREDIT'].includes(kind)) throw new Error('Check row ' + (i + 1));
+        (Number(value) < 0) !== (kind === 'CREDIT' || (kind === 'PAYMENT' && !reversal))) throw new Error('Check row ' + (i + 1));
     const group = groups.get(close) ?? [];
     group.push({ date, kind, amount: Number(value), description: description.trim() });
     groups.set(close, group);
@@ -69,7 +72,7 @@ export default function StatementLines({ card, reload }: { card: CreditCardT; re
   }
   return <details className="my-3 text-xs text-gray-400">
     <summary className="cursor-pointer">Add missing statement lines</summary>
-    <p className="my-2">Paste tab-separated rows without a header. Use closing date, transaction date (both YYYY-MM-DD), kind (PURCHASE, PAYMENT, CREDIT, INTEREST or FEE), signed amount with two decimals, and description. Payments and credits are negative. Only empty statements can be filled.</p>
+    <p className="my-2">Paste tab-separated rows without a header. Use closing date, transaction date (both YYYY-MM-DD), kind (PURCHASE, PAYMENT, CREDIT, INTEREST or FEE), signed amount with two decimals, and description. Payments and credits are negative. Use PAYMENT with a positive amount for a returned payment or payment reversal. Only empty statements can be filled.</p>
     <textarea className="input-dark w-full" aria-label="Statement lines" rows={5} value={text} disabled={busy}
       onChange={e => { setText(e.target.value); setReady(false); setMessage(''); }} />
     <button className="btn my-2" disabled={busy || !text.trim()} onClick={() => void run()}>{ready ? 'Save reconciled lines' : 'Check lines'}</button>
