@@ -105,7 +105,7 @@ async function run(t:OriginalTask,source:Source){
     if(await storedDigest(await streamStored(path))!==fingerprint)return pause('Stored copy differs from Drive');
     cache.set(userId+'|'+path,fingerprint);
     if(!existing)await db.document.create({data:{id,userId,propertyId,category:t.category as DocumentCategory,
-      title:name,s3Key:path,s3Url:path,sourceType:'ARCHIVE',notes:'Archive · Original verified · https://drive.google.com/open?id='+t.source}});
+      title:staged.wrapped?name.replace(/\.pdf$/i,"")+" (embedded PDF).pdf":name,s3Key:path,s3Url:path,sourceType:'ARCHIVE',notes:'Archive · Original verified · https://drive.google.com/open?id='+t.source}});
     if(existing&&!existing.notes?.endsWith('open?id='+t.source))return {status:'duplicate',documentId:id,reason:'Identical stored bytes'};
     return {status:'stored',documentId:id,reason:null};
   }finally{await staged.clean()}
