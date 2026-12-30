@@ -165,3 +165,15 @@ test('a payment that leaves checking for a card: on file it gets its account, ot
   await syncCards(ids.user);
   assert.equal(await db.cardPayment.count({ where: { cardId: ids.card, amount: 75 } }), 0);
 });
+
+
+test('frozen cards retain utilization but do not add spendable credit', { skip }, async () => {
+  const { cardPosition, portfolio } = await import('../../src/services/creditCards');
+  const cards = ['ACTIVE', 'FROZEN', 'CLOSED'].map(status => ({
+    status, position: cardPosition({ status, currentBalance: 150, creditLimit: 500, balanceAsOf: today, balanceSetAt: today }),
+  }));
+  assert.deepEqual(cards.map(c => c.position.available), [350, 0, 0]);
+  assert.equal(cards[1].position.utilization, 30);
+  const totals = portfolio(cards);
+  assert.deepEqual([totals.available, totals.limits, totals.debt], [350, 1000, 300]);
+});

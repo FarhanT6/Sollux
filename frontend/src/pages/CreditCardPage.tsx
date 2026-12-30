@@ -1,3 +1,4 @@
+import StatementLines from '../components/cards/StatementLines';
 import { useEffect, useMemo, useState } from 'react';
 import BelongsTo from '../components/household/BelongsTo';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -253,7 +254,7 @@ export default function CreditCardPage() {
             <button onClick={() => setSettingBalance(true)} className="text-lg font-semibold text-white hover:underline" title="Set it from the card's app">{fmtMoney(p.balance)}</button>
             <p className="text-xs text-gray-600">{p.balanceSource === 'BANK' ? `now, from ${p.now.bankName ?? 'the bank'}` : p.balanceSource === 'ENTERED' ? `now, from what you set ${fmtDate(p.now.asOf, 'MMM d')}` : p.now.statement ? (p.now.lines.length ? `now, since the ${fmtDate(p.now.statement.day, 'MMM d')} statement` : `on the ${fmtDate(p.now.statement.day, 'MMM d')} statement`) : 'tap to set it'}</p>
           </div>
-          <div className="stat-card"><p className="text-xs text-gray-500">Utilization</p><p className={`text-lg font-semibold ${utilTone(p.utilization)}`}>{p.utilization != null ? `${p.utilization}%` : '—'}</p><p className="text-xs text-gray-600">{fmtMoney(p.available)} available of {m(p.limit)}</p></div>
+          <div className="stat-card"><p className="text-xs text-gray-500">Utilization</p><p className={`text-lg font-semibold ${utilTone(p.utilization)}`}>{p.utilization != null ? `${p.utilization}%` : '—'}</p><p className="text-xs text-gray-600">{fmtMoney(card.status === 'ACTIVE' ? p.available : 0)} available of {m(p.limit)}</p></div>
           <div className="stat-card"><p className="text-xs text-gray-500">Next payment</p><p className="text-lg font-semibold text-white">{p.nextDueDate ? fmtDate(p.nextDueDate, 'MMM d') : '—'}</p><p className="text-xs text-gray-600">{p.minimumRemaining > 0 ? `min ${fmtMoney(p.minimumRemaining)} · statement ${fmtMoney(p.statementRemaining)}` : st?.label ?? ''}</p></div>
           <div className="stat-card"><p className="text-xs text-gray-500">Interest</p><p className={`text-lg font-semibold ${p.monthlyInterest > 0 ? 'text-red-400' : 'text-white'}`}>{fmtMoney(p.monthlyInterest)}/mo</p><p className="text-xs text-gray-600">{fmtMoney(p.interestYtd)} this year · {fmtMoney(p.feesYtd)} fees</p></div>
           <div className="stat-card"><p className="text-xs text-gray-500">Rewards</p><p className="text-lg font-semibold text-emerald-400">{p.rewardsValue != null ? fmtMoney(p.rewardsValue) : '—'}</p><p className="text-xs text-gray-600">{p.rewardsBalance != null ? `${Number(p.rewardsBalance).toLocaleString()} ${card.rewardsType === 'CASHBACK' ? 'cash back' : (card.rewardsType ?? 'points').toLowerCase()}` : ''}</p></div>
@@ -332,6 +333,7 @@ export default function CreditCardPage() {
 
         {tab === 'history' && (history ? <CardHistory h={history.h} insights={history.insights} /> : <p className="text-sm text-gray-500">Loading…</p>)}
 
+        {tab === 'statements' && <StatementLines key={card.id} card={card} reload={load} />}
         {tab === 'statements' && phone && (
           <div className="card px-4 py-1">
             {(card.statements ?? []).map(s => (

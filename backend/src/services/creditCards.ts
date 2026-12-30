@@ -127,7 +127,8 @@ export function cardPosition(card: any) {
 
   const limit = n(card.creditLimit) ?? n(latest?.creditLimit) ?? live.bank?.limit ?? null;
   const utilization = limit && limit > 0 ? r2((Math.max(balance, 0) / limit) * 100) : null;
-  const available = limit != null ? r2(limit - Math.max(balance, 0)) : n(latest?.availableCredit);
+  const available = card.status === 'FROZEN' || card.status === 'CLOSED' ? 0
+    : limit != null ? Math.max(0, r2(limit - Math.max(balance, 0))) : n(latest?.availableCredit);
 
   const introActive = card.introApr != null && card.introAprEndDate && new Date(card.introAprEndDate) >= today;
   const apr = introActive ? Number(card.introApr) : n(card.purchaseApr) ?? n(latest?.purchaseApr);
@@ -172,7 +173,7 @@ export function portfolio(cards: { status: string; position: ReturnType<typeof c
   const in30 = new Date(Date.now() + 30 * 86400000);
   return {
     cards: open.length,
-    debt, limits, available: r2(limits - debt),
+    debt, limits, available: r2(open.reduce((sum, c) => sum + (c.position.available ?? 0), 0)),
     utilization: limits > 0 ? r2((debt / limits) * 100) : null,
     monthlyInterest: r2(open.reduce((t, c) => t + c.position.monthlyInterest, 0)),
     minimumsDue30d: r2(open.filter(c => c.position.nextDueDate && c.position.nextDueDate <= in30).reduce((t, c) => t + (c.position.minimumRemaining || 0), 0)),
