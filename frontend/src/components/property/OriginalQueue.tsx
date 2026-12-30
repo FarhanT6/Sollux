@@ -16,6 +16,19 @@ export default function OriginalQueue(){
   const [text,setText]=useState('');
   const [note,setNote]=useState('');
   const [busy,setBusy]=useState(false);
+  const [progress,setProgress]=useState('');
+  const [checking,setChecking]=useState(false);
+  async function compareStatus(){
+    setChecking(true);
+    try{
+      const {data}=await api.get<{counts:Record<string,number>;pages:number;numeric:number;unread:number;total:number}>(base,{params:{view:'comparisons'},timeout:20000});
+      if(!data.counts)throw Error();
+      const left=(data.counts.Waiting||0)+(data.counts.Running||0);
+      const labels=Object.entries(data.counts).map(([name,n])=>n+' '+name).join(' · ');
+      setProgress(data.total?new Date().toLocaleTimeString()+' · '+(data.total-left)+' of '+data.total+' finished · '+data.pages+' pages in returned reports · '+data.numeric+' pages with numeric differences · '+data.unread+' unread pages · '+labels:'No PDF comparisons queued.');
+    }catch{setProgress('Could not load comparison progress. Try again.')}
+    finally{setChecking(false)}
+  }
   const load=useCallback(async()=>{
     const request=++version.current;
     const {data}=await api.get<Totals|Item[]>(base,{params:{view:'summary'},timeout:15000});
@@ -91,6 +104,8 @@ export default function OriginalQueue(){
         <button className="btn text-xs" disabled={busy} onClick={()=>void submit('compare')}>Compare flagged reports with PDFs</button>
         <button className="btn text-xs" onClick={()=>void load().catch(()=>setNote('Refresh failed.'))}>Refresh progress</button>
       </div>
+      <button className="btn text-xs" disabled={checking} onClick={()=>void compareStatus()}>{checking?'Checking comparisons…':'Check comparison progress'}</button>
+      {progress&&<p className="text-xs" role="status">{progress}</p>}
       {note&&<p role="status">{note}</p>}
       <ImportFinder />
       <details onToggle={e=>setShowFlags(e.currentTarget.open)}><summary className="cursor-pointer">All flags including duplicates ({stats?.flags??0})</summary>
@@ -142,7 +157,7 @@ function ImportFinder(){
   async function refresh(){
     setBusy(true);
     try{
-      const [response,properties]=await Promise.all([api.get<Entry[]>(base,{params:{view:'index'},timeout:30000}),getProperties()]);
+      const [response,properties]=await Promise.all([api.get<Entry[]>(base,{params:{view:'index',compact:1},timeout:30000}),getProperties()]);
       setNames(new Map(properties.map(p=>[p.id,p.nickname||p.address])));
       setRows(response.data);
       setMessage('Snapshot at '+new Date().toLocaleTimeString());
