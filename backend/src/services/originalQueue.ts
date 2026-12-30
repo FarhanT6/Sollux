@@ -36,17 +36,17 @@ function room(){
   }catch{}
   return typeof process.availableMemory==='function'?process.availableMemory()/1048576:Infinity;
 }
-export function inspectPdf(fd:number):Promise<Report>{
+export function inspectPdf(fd:number,mode:"normal"|"recover"|"text-only"="normal"):Promise<Report>{
   return new Promise((resolve,reject)=>{
     if(room()<170)return reject(Error('Low memory'));
-    const child=fork(join(__dirname,'localOcr.js'),[],{
+    const child=fork(join(__dirname,'localOcr.js'),mode==='normal'?[]:['--'+mode],{
       stdio:[fd,'ignore','ignore','ipc'],env:{PATH:process.env.PATH,OMP_THREAD_LIMIT:'1',MALLOC_ARENA_MAX:'2',RAYON_NUM_THREADS:'1',UV_THREADPOOL_SIZE:'1'},
       execArgv:['--expose-gc','--max-old-space-size=128']
     });
     // Keep CPU-heavy OCR behind interactive traffic on shared machines.
     try { if(child.pid)setPriority(child.pid, 10); } catch { /* unsupported platform */ }
     const guard=setInterval(()=>{if(room()<96)child.kill('SIGKILL')},50);
-    const timer=setTimeout(()=>child.kill('SIGKILL'),360000);
+    const timer=setTimeout(()=>child.kill('SIGKILL'),mode==='normal'?360000:75000);
     child.on('error',reject);
     child.on('message',(r:Report)=>resolve(r));
     child.on('close',()=>{clearInterval(guard);clearTimeout(timer);reject(Error('OCR failed'))});
@@ -126,17 +126,77 @@ async function extractStored(t:OriginalTask){
   try{
     if(staged.id!==id)return pause('Check stored copy');
     if(room()<170+staged.size/1048576)return {status,documentId,reason:'Original saved. OCR needs retry'};
-    const fd=openSync(staged.path,'r');
+    const inspect=async(mode:'normal'|'recover'|'text-only')=>{
+      const fd=openSync(staged.path,'r');
+      try{return await inspectPdf(fd,mode)}finally{closeSync(fd)}
+    };
     let report:Report;
-    try{report=await inspectPdf(fd)}finally{closeSync(fd)}
+    try{report=await inspect(t.reason?.startsWith('Recovering')?'recover':'normal')}
+    catch{
+      // Reopen at offset zero. A failed rasterizer must not lose native text.
+      if(room()<180)throw Error('Low memory');
+      report=await inspect('text-only');
+    }
     await uploadDocument(path+'.review.json',Buffer.from(JSON.stringify(report)),'application/json');
-    const reason=report.issues.length?report.issues.length+' review flags':null;
+    const reason=reviewSummary(report.issues);
     if(!doc.notes?.includes("Archive •"))await db.document.updateMany({where:{id,userId,propertyId},data:{pageCount:report.pageCount,
       notes:'Archive · Original verified · '+report.lines.length+' lines · '+report.ocr.length+' OCR pages'+(reason?' · '+reason:'')+' · https://drive.google.com/open?id='+t.source
     }});
     return {status,documentId,reason,ocrPages:report.ocr.length};
   }catch{return {status,documentId,reason:'Original saved. OCR needs retry'}}
   finally{await staged.clean()}
+}
+
+// Retain every issue in the private report. The index only contains short,
+// searchable labels and page numbers, never extracted content or bill amounts.
+export function reviewSummary(issues:string[]){
+  if(!issues.length)return null;
+  const groups=new Map<string,Set<number>>();
+  for(const issue of issues){
+    const label=/reading|meter/i.test(issue)?'Meter check'
+      :/charges|summary|billed/i.test(issue)?'Amount check'
+      :/Partial|limit|first 250/i.test(issue)?'Partial review'
+      :/Check OCR/i.test(issue)?'Low confidence'
+      :/OCR or visual/i.test(issue)?'Visual check'
+      :/render|read page/i.test(issue)?'Page error':'Manual check';
+    let pages=groups.get(label);
+    if(!pages){pages=new Set<number>();groups.set(label,pages)}
+    const pageList=issue.match(/\bpages?\s+(\d+(?:,\s*\d+)*)/i)?.[1];
+    if(pageList)for(const page of pageList.split(','))pages.add(Number(page));
+  }
+  return issues.length+' review flags · '+Array.from(groups,([name,pages])=>
+    name+(pages.size?' p. '+[...pages].sort((a,b)=>a-b).slice(0,6).join(', ')+(pages.size>6?'…':''):'')
+  ).join(' · ');
+}
+
+// Walk a snapshot one private report at a time. Only enrich an unchanged
+// warning. An interrupted pass can resume by skipping already indexed rows.
+const indexing=new Set<string>();
+async function indexReports(userId:string,rows:{id:string;documentId:string|null;propertyId:string;reason:string|null}[]){
+  try{
+    for(const row of rows){
+      if(!row.documentId || room()<120)continue;
+      try{
+        const doc=await db.document.findFirst({where:{id:row.documentId,userId,propertyId:row.propertyId},select:{s3Key:true}});
+        if(!doc)continue;
+        const stream=await streamStored(doc.s3Key+'.review.json');
+        const parts:Buffer[]=[];
+        let bytes=0;
+        for await(const part of stream){
+          bytes+=part.length;
+          if(bytes>6*1024*1024)throw Error('Report too large');
+          parts.push(part);
+        }
+        const {issues}=JSON.parse(Buffer.concat(parts).toString('utf8'));
+        if(!Array.isArray(issues)||!issues.length||issues.some(i=>typeof i!=='string')||issues.length+' review flags'!==row.reason)continue;
+        await db.originalTask.updateMany({
+          where:{id:row.id,userId,propertyId:row.propertyId,status:'verified',documentId:row.documentId,reason:row.reason},
+          data:{reason:reviewSummary(issues)}
+        });
+      }catch{/* Keep the original warning if a report is unavailable. */}
+      await new Promise(resolve=>setTimeout(resolve,150));
+    }
+  }finally{indexing.delete(userId)}
 }
 
 export function originalQueue(source:Source){
@@ -190,12 +250,38 @@ export function originalQueue(source:Source){
       }
       const rows=await db.originalTask.findMany({where:{userId:req.dbUserId!},
         select:{source:true,propertyId:true,category:true,status:true,reason:true,ocrPages:true,documentId:true}});
+      if(req.query.view==='index'){
+        const ids=rows.flatMap(r=>r.documentId?[r.documentId]:[]);
+        const docs=await db.document.findMany({where:{userId,id:{in:ids}},select:{id:true,title:true,propertyId:true}});
+        const names=new Map(docs.map(d=>[d.id,d]));
+        return res.set('Cache-Control','no-store').json(rows.map(r=>{
+          const doc=r.documentId?names.get(r.documentId):null;
+          return {...r,title:doc?.propertyId===r.propertyId?doc.title:null};
+        }));
+      }
       res.set('Cache-Control','no-store').json(rows);
     }catch(e){next(e)}
   });
   router.post('/control',async(req,res,next)=>{
     try{
       const userId=req.dbUserId!;
+      if(req.body.action==='recover'){
+        const result=await db.originalTask.updateMany({
+          where:{userId,status:'verified',documentId:{not:null},reason:{in:['Original saved. OCR needs retry','Original saved. Page count unavailable, inspect manually.']}},
+          data:{status:'stored',attempts:0,available:new Date(),reason:'Recovering stored text and page count'}
+        });
+        return res.json({count:result.count});
+      }
+      if(req.body.action==='index'){
+        if(indexing.has(userId))return res.json({count:0,note:'Report indexing already running.'});
+        const rows=await db.originalTask.findMany({where:{userId,status:'verified',documentId:{not:null},reason:{endsWith:' review flags'}},
+          select:{id:true,propertyId:true,documentId:true,reason:true},take:1500});
+        if(!indexing.has(userId)){
+          indexing.add(userId);
+          void indexReports(userId,rows).catch(()=>indexing.delete(userId));
+        }
+        return res.json({count:rows.length,note:rows.length+' saved reports selected. Refresh the import index to see page warnings.'});
+      }
       const action=z.enum(['pause','resume','retry']).parse(req.body.action);
       const where=action==='retry'?{OR:[{status:'review'},{reason:'Original saved. OCR needs retry'}]}:{status:action==='pause'?{in:['queued','stored']}:'paused'};
       if(action==='resume') {
