@@ -1,3 +1,4 @@
+import { apiWindow } from '../lib/runtimeWindow';
 import { fetchSummary } from './dashboard';
 /**
  * Settings → Account → Speed check: where the time goes when the app is slow
@@ -47,7 +48,8 @@ router.get('/', attachDbUser, async (req, res, next) => {
     const summaryMs = Math.round(performance.now() - t);
     // The worker's pings that keep this server awake (services/apiAwake.ts): no address in it.
     const awake = await readAwake();
-    res.json({
+    res.set('Cache-Control', 'private, no-store').json({
+      ...(req.isPlatformAdmin ? { runtime: apiWindow.snapshot() } : {}),
       server: { startedAt: new Date(STARTED_AT).toISOString(), upSeconds: Math.round((Date.now() - STARTED_AT) / 1000), commit: process.env.RENDER_GIT_COMMIT?.slice(0, 7) ?? null },
       database: {
         // The first of the five: a database that paused while idle wakes on it.

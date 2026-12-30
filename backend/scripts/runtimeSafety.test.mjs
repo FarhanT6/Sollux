@@ -42,9 +42,10 @@ test('one failing consumer cannot prevent the archive loop from draining', async
 
 test('Redis TLS verifies certificates with system or custom trust roots', () => {
   assert.deepEqual(redisTransport('redis://localhost'), {});
-  assert.deepEqual(redisTransport('rediss://example.test'), {tls:{rejectUnauthorized:true}});
+  assert.deepEqual(redisTransport('rediss://127.0.0.1'), {tls:{rejectUnauthorized:true}});
+  assert.deepEqual(redisTransport('rediss://example.test'), {tls:{servername:'example.test',rejectUnauthorized:true}});
   assert.deepEqual(redisTransport('rediss://example.test', 'a\\nb'),
-    {tls:{rejectUnauthorized:true, ca:'a\nb'}});
+    {tls:{servername:'example.test',rejectUnauthorized:true, ca:'a\nb'}});
 });
 
 test('production errors correlate with logs without query, body or database details', t => {

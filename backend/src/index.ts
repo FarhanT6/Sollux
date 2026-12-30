@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import './config/playwrightPath';
 import express from 'express';
+import { apiWindow } from './lib/runtimeWindow';
 import { stripDataUrls } from './lib/dataUrl';
 import { repairLeaseUploadsOnce } from './services/repairUploads';
 import cors from 'cors';
@@ -110,6 +111,13 @@ if (process.env.RUN_WORKERS_IN_API === 'true') {
 }
 
 const app = express();
+app.use('/api', (req, res, next) => {
+  if (req.path === '/speed' || req.path === '/health') return next();
+  const end = apiWindow.begin();
+  res.once('finish', () => end(res.statusCode));
+  res.once('close', () => end(res.statusCode, !res.writableFinished));
+  next();
+});
 // When each request arrived, for the speed check's sign-in timing (routes/speed.ts).
 app.use((req, _res, next) => { (req as unknown as { receivedAt: number }).receivedAt = performance.now(); next(); });
 const PORT = process.env.PORT || 3001;
@@ -216,7 +224,9 @@ app.use((req, res, next) => {
   const started = Date.now();
   res.on('finish', () => {
     const ms = Date.now() - started;
-    if (ms >= 1500 && req.path.startsWith('/api/')) console.warn(`[Slow] ${req.method} ${req.baseUrl}${req.path} ${res.statusCode} ${ms}ms`);
+    if (ms >= 1500 && req.originalUrl.startsWith('/api/')) {
+      console.warn('[Slow]', { method: req.method, route: req.route?.path, status: res.statusCode, ms });
+    }
   });
   next();
 });

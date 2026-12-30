@@ -120,6 +120,7 @@ export default function SpeedCheck() {
     finally { setRunning(false); }
   }
 
+  const stats = result?.runtime;
   const list = result ? verdicts(result) : [];
   const worst = list.find(v => v.tone === 'bad') ?? list.find(v => v.tone === 'warn');
   return (
@@ -134,8 +135,21 @@ export default function SpeedCheck() {
       {result && (
         <div className="mt-3 space-y-2">
           <p className={`text-xs ${worst ? TONE[worst.tone] : TONE.good}`}>
-            {worst ? `Slowest part: ${worst.label.toLowerCase()}.` : 'Everything measured is quick.'} This check took {ms(result.totalMs + result.tokenMs)} in all.
+            {worst ? `Slowest part: ${worst.label.toLowerCase()}.` : 'The current speed checks look good.'} This check took {ms(result.totalMs + result.tokenMs)} in all.
           </p>
+          {stats && (
+            <section className="border-t border-white/5 pt-2 text-xs">
+              <h3 className="font-medium">API activity on this server</h3>
+              <p className="mt-1 text-gray-400">Up to 512 recent requests in the past 15 minutes. Restarts clear the sample.</p>
+              <p className="mt-1">{stats.active} active · {stats.completed} completed · {stats.rssMiB} MiB process memory</p>
+              {stats.p50Ms !== null && stats.p95Ms !== null && (
+                <p className="mt-1">Median {ms(stats.p50Ms)} · 95th percentile {ms(stats.p95Ms)}</p>
+              )}
+              <p className={stats.serverErrors || stats.aborted ? 'mt-1 text-amber-400' : 'mt-1 text-gray-400'}>
+                {stats.serverErrors} server errors · {stats.aborted} interrupted requests
+              </p>
+            </section>
+          )}
           {list.map(v => (
             <div key={v.label} className="text-xs border-t border-white/5 pt-2">
               <div className="flex justify-between gap-3">

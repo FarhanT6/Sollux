@@ -11,7 +11,10 @@ let api: TestApi;
 const ids: Record<string, string> = {};
 const DAY = 86_400_000;
 const json = { 'content-type': 'application/json' };
+// This scenario asserts the current period. The 25th onward is an advance
+// under periodFor(), so keep the fixture inside the current rent period.
 const today = new Date();
+today.setUTCDate(Math.min(today.getUTCDate(), 12));
 const thisMonth = today.toISOString().slice(0, 7);
 const first = (m: string) => new Date(`${m}-01T00:00:00.000Z`);
 const lastMonth = (() => { const d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1)); return d.toISOString().slice(0, 7); })();
