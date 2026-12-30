@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { inlineDrain } from './inlineDrain';
 import { startHeartbeat } from './heartbeat';
 import { startKeepAwake } from '../services/apiAwake';
 import { runAutopay } from '../services/rentCollection';
@@ -40,6 +41,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     if (stopping) return;
     stopping = true;
     archive?.stop();
+    const drained = inlineDrain.stop();
     console.log(`[Workers] ${signal}: no new fetches; ${runningCount()} running${SHUTDOWN_GRACE_MS ? `, given up to ${Math.round(SHUTDOWN_GRACE_MS / 1000)} s to finish` : ''}`);
     void (async () => {
       await stopTakingJobs();
@@ -47,7 +49,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
       while ((runningCount() > 0 || archive?.busy()) && Date.now() < until) await new Promise(r => setTimeout(r, 2000));
       const n = await handOffActiveJobs();
       console.log(`[Workers] ${n} job(s) handed off`);
-    })().finally(() => process.exit(0));
+    })().finally(async () => { await drained; process.exit(0); });
     setTimeout(() => process.exit(0), SHUTDOWN_GRACE_MS + 20_000).unref();
   });
 }

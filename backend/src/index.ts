@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import './config/playwrightPath';
 import express from 'express';
+import { apiWindow } from './lib/runtimeWindow';
 import { stripDataUrls } from './lib/dataUrl';
 import { repairLeaseUploadsOnce } from './services/repairUploads';
 import cors from 'cors';
@@ -94,14 +95,12 @@ import financedRouter from './routes/financed';
 import todosRouter from './routes/todos';
 import timelineRouter from './routes/timeline';
 
-// Run the Drive-import and Gmail workers in the API process. Ideally these
-// live in a separate Render service, but a Background Worker costs extra —
-// and these two workers only need Redis (no Playwright, no browser profiles),
-// so co-hosting is safe. Importing the file starts the BullMQ Worker instance
-// that consumes the queue and processes jobs. Without this, POST /drive/import
-// enqueues a job that no one ever consumes.
-import './workers/driveImportWorker';
-import './workers/gmailWorker';
+// Keep the current queue ownership during rollout. The API must drain both
+// consumers on shutdown, including when the other workers run separately.
+import driveImport from './workers/driveImportWorker';
+import gmail from './workers/gmailWorker';
+import { inlineDrain } from './workers/inlineDrain';
+inlineDrain.register(driveImport, gmail);
 console.log('🔧 Inline workers started: driveImport, gmail');
 // Without a separate sollux-workers service on Render, statement fetching,
 // insights, the nightly bookkeeper, autopay and the other scheduled jobs never
@@ -112,6 +111,13 @@ if (process.env.RUN_WORKERS_IN_API === 'true') {
 }
 
 const app = express();
+app.use('/api', (req, res, next) => {
+  if (req.path === '/speed' || req.path === '/health') return next();
+  const end = apiWindow.begin();
+  res.once('finish', () => end(res.statusCode));
+  res.once('close', () => end(res.statusCode, !res.writableFinished));
+  next();
+});
 // When each request arrived, for the speed check's sign-in timing (routes/speed.ts).
 app.use((req, _res, next) => { (req as unknown as { receivedAt: number }).receivedAt = performance.now(); next(); });
 const PORT = process.env.PORT || 3001;
@@ -157,7 +163,7 @@ app.use(cors({
       callback(new Error('Not allowed by CORS'));
     }
   },
-  exposedHeaders: ['Retry-After', 'RateLimit-Reset', 'Server-Timing'],
+  exposedHeaders: ['Retry-After', 'RateLimit-Reset', 'Server-Timing', 'X-Error-Id'],
   credentials: true,
 }));
 
@@ -218,7 +224,9 @@ app.use((req, res, next) => {
   const started = Date.now();
   res.on('finish', () => {
     const ms = Date.now() - started;
-    if (ms >= 1500 && req.path.startsWith('/api/')) console.warn(`[Slow] ${req.method} ${req.baseUrl}${req.path} ${res.statusCode} ${ms}ms`);
+    if (ms >= 1500 && req.originalUrl.startsWith('/api/')) {
+      console.warn('[Slow]', { method: req.method, route: req.route?.path, status: res.statusCode, ms });
+    }
   });
   next();
 });
@@ -367,7 +375,17 @@ process.once('SIGTERM', () => {
   console.log('[API] SIGTERM: telling connected computers to reconnect');
   closeTunnelsForRestart();
   // With the workers inside the API their own handler exits once their fetches are handed off.
-  if (process.env.RUN_WORKERS_IN_API !== 'true') setTimeout(() => process.exit(0), 1500).unref();
+  const drained = inlineDrain.stop();
+  if (process.env.RUN_WORKERS_IN_API !== 'true') {
+    // Leave headroom before the platform's 30s cutoff. Keep the reconnect window.
+    const cutoff = setTimeout(() => {
+      console.warn('[API] Shutdown deadline reached with work outstanding');
+      process.exit(1);
+    }, 25_000);
+    const requests = new Promise<void>(resolve => server.close(() => resolve()));
+    void Promise.all([drained, requests, new Promise(resolve => setTimeout(resolve, 1500))])
+      .then(() => { clearTimeout(cutoff); process.exit(0); });
+  }
 });
 
 export default app;

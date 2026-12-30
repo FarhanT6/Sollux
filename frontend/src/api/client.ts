@@ -193,6 +193,10 @@ export const ignoreWaitingDeposit = (id: string) => api.post(`/deposits/waiting/
 
 /** Settings → Account → Speed check (routes/speed.ts). The database's region shows to the person who runs Sollux only. */
 export interface SpeedCheckResult {
+  runtime?: {
+    active: number; completed: number; p50Ms: number | null; p95Ms: number | null;
+    serverErrors: number; aborted: number; rssMiB: number;
+  };
   server: { startedAt: string; upSeconds: number; commit: string | null };
   database: { tripMs: number; bestMs: number; firstTripMs: number; region?: string | null; pooled?: boolean; provider?: string | null };
   /** The worker's pings that keep the server awake (services/apiAwake.ts); absent from an older server. */
