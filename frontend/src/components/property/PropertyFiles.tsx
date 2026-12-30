@@ -118,7 +118,7 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
     setNote(null);
     try {
       const {data}=await api.get<Blob>('/scanned-documents/'+encodeURIComponent(f.ref.split(':')[1])+'/original',{params:{propertyId},responseType:'blob'});
-      if(await data.slice(0,5).text()!=='%PDF-') throw Error('Invalid PDF');
+      if(!/^(?:%PDF-|(?:[ \t\r\n]{1,32}|%%BILLID : [A-Za-z0-9]{1,80}\r?\n)%PDF-\d\.\d(?:\r|\n))/.test(await data.slice(0,128).text())) throw Error('Invalid PDF');
       const link=document.createElement('a');
       link.href=URL.createObjectURL(data);
       link.download=/\.pdf$/i.test(f.title)?f.title:f.title+'.pdf';
@@ -172,10 +172,52 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
     for (const f of files ?? []) c[f.category] = (c[f.category] ?? 0) + 1;
     return c;
   }, [files]);
-  const drawers = ORDER.filter(c => counts[c]);
+  const [kind,setKind] = useState('');
+  const [state,setState] = useState('');
+  const [group,setGroup] = useState('');
+  const [year,setYear] = useState('');
+  const [order,setOrder] = useState('');
+  const reset = () => {
+    setSearch(''); setFilter(''); setKind(''); setState(''); setGroup(''); setYear(''); setOrder('');
+    setLimits({}); setOpen({});
+  };
+  useEffect(() => { reset(); }, [propertyId]);
+  const index = useMemo(() => (files ?? []).map(f => {
+    const detail = (f.detail || '').split('https://drive.google.com/')[0];
+    const years = Array.from(new Set((f.title + ' ' + (f.date || '')).match(/(?<!\d)(?:19|20)\d{2}(?!\d)/g) || []));
+    const tags = [f.uploaded ? 'Uploads' : 'Linked records'];
+    if (f.ref.startsWith('document:arc')) tags.push('Archive PDFs');
+    if (/Original verified/i.test(detail)) tags.push('Original verified');
+    if (/review flag|needs retry|inspect manually/i.test(detail)) tags.push('Review mentioned');
+    if (/\b[1-9]\d* OCR pages/i.test(detail)) tags.push('OCR used');
+    const haystack = [f.title, detail, f.group, f.tab, f.date, LABEL[f.category], KIND[f.kind], ...tags].join(' ').toLowerCase();
+    return { f, years, tags, haystack };
+  }), [files]);
+  const options = useMemo(() => {
+    const unique = (values:string[]) => Array.from(new Set(values.filter(Boolean))).sort();
+    return {
+      years:unique(index.flatMap(i => i.years)).reverse(),
+      groups:unique(index.map(i => i.f.group || '')),
+      kinds:unique(index.map(i => i.f.kind)) as PropertyFile['kind'][],
+      tags:unique(index.flatMap(i => i.tags)),
+    };
+  },[index]);
+  const drawers = [...ORDER, ...Object.keys(counts).filter(c => !ORDER.includes(c))].filter(c => counts[c]);
   const q = search.trim().toLowerCase();
-  const shown = (files ?? []).filter(f => (!filter || f.category === filter)
-    && (!q || `${f.title} ${f.detail ?? ''} ${f.group ?? ''} ${KIND[f.kind]}`.toLowerCase().includes(q)));
+  const shown = useMemo(() => {
+    const terms = q.split(/\s+/);
+    const rows = index.filter(({f,years,tags,haystack}) =>
+      (!filter || f.category === filter) && (!year || years.includes(year)) &&
+      (!kind || f.kind === kind) && (!group || f.group === group) &&
+      (!state || tags.includes(state)) && terms.every(term => haystack.includes(term))
+    ).map(i => i.f);
+    if (order === 'name') rows.sort((a,b) => a.title.localeCompare(b.title,undefined,{numeric:true}));
+    else if (order) rows.sort((a,b) => !a.date || !b.date ? Number(!!b.date)-Number(!!a.date)
+      : a.date.localeCompare(b.date) * (order === 'old' ? 1 : -1));
+    return rows;
+  },[index,q,filter,year,kind,group,state,order]);
+  const active = !!(q || filter || year || kind || group || state || order);
+  useEffect(() => { setLimits({}); },[q,filter,year,kind,group,state,order]);
 
   // One drawer: its loose files, then each group (an account, the tax bills) with its newest few.
   const drawer = (cat: string, list: PropertyFile[]) => {
@@ -183,7 +225,7 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
     const groups = new Map<string, PropertyFile[]>();
     const loose: PropertyFile[] = [];
     for (const f of list.slice(0,limit)) {
-      if (f.group) { if (!groups.has(f.group)) groups.set(f.group, []); groups.get(f.group)!.push(f); } else loose.push(f);
+      if (f.group && !order) { if (!groups.has(f.group)) groups.set(f.group, []); groups.get(f.group)!.push(f); } else loose.push(f);
     }
     return (
       <div key={cat} className="mb-5">
@@ -192,7 +234,7 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
           {list.length > limit && <button className="btn text-xs" onClick={() => setLimits(old => ({ ...old, [cat]: limit + 50 }))}>
             Load {Math.min(50, list.length-limit)} more · {list.length-limit} remaining
           </button>}
-          {loose.map(row)}
+          {loose.map(f => f.group ? line(f) : row(f))}
           {[...groups.entries()].map(([g, fs]) => {
             const key = `${cat}|${g}`;
             const all = open[key] || !!q || fs.length <= FEW + 1;
@@ -285,11 +327,32 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
         <span className="text-xs text-gray-600">or scan from the <Link to="/scan" className="text-amber-400 hover:text-amber-300">Scan</Link> page</span>
       </div>
       <div className="flex items-center gap-2 mb-4 flex-wrap">
-        <select value={filter} onChange={e => setFilter(e.target.value)} className="input-dark text-xs">
+        <select aria-label="Category" value={filter} onChange={e => setFilter(e.target.value)} className="input-dark text-xs">
           <option value="">All files ({files?.length ?? 0})</option>
           {drawers.map(c => <option key={c} value={c}>{LABEL[c] ?? c} ({counts[c]})</option>)}
         </select>
-        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search: SDG&E, 2024, lease…" className="input-dark text-xs flex-1 min-w-[10rem]" />
+        <input aria-label="Search property files" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search names, accounts, dates…" className="input-dark text-xs flex-1 min-w-[10rem]" />
+        <select aria-label="File type" value={kind} onChange={e=>setKind(e.target.value)} className="input-dark text-xs">
+          <option value="">All file types</option>
+          {options.kinds.map(k=><option key={k} value={k}>{KIND[k]}</option>)}
+        </select>
+        <select aria-label="Year in title or file date" value={year} onChange={e=>setYear(e.target.value)} className="input-dark text-xs">
+          <option value="">Year in title or date</option>
+          {options.years.map(y=><option key={y}>{y}</option>)}
+        </select>
+        <select aria-label="Account or group" value={group} onChange={e=>setGroup(e.target.value)} className="input-dark text-xs max-w-full">
+          <option value="">All accounts &amp; groups</option>
+          {options.groups.map(g=><option key={g}>{g}</option>)}
+        </select>
+        <select aria-label="Source or archive note" value={state} onChange={e=>setState(e.target.value)} className="input-dark text-xs">
+          <option value="">Source or archive note</option>
+          {options.tags.map(t=><option key={t}>{t}</option>)}
+        </select>
+        <select aria-label="Sort within category" value={order} onChange={e=>setOrder(e.target.value)} className="input-dark text-xs">
+          <option value="">Grouped</option><option value="new">Newest first</option><option value="old">Oldest first</option><option value="name">Name A–Z</option>
+        </select>
+        <span className="text-xs" role="status">{shown.length} of {files?.length ?? 0} files</span>
+        {active && <button className="btn text-xs" onClick={reset}>Clear filters</button>}
       </div>
       {result && <p role="status" className="text-xs mb-3">{result}</p>}
       {note && <p className="text-xs text-red-400 mb-3">{note}</p>}
@@ -309,8 +372,7 @@ export default function PropertyFiles({ propertyId, onGoTab }: { propertyId: str
       ) : files == null ? <p className="text-sm text-gray-500">Loading…</p>
       : shown.length === 0 ? (
         <div className="text-center py-12 text-gray-500 text-sm">
-          {q ? `Nothing matches "${search.trim()}".` : filter ? `No ${(LABEL[filter] ?? filter).toLowerCase()} files.`
-            : 'No files for this property yet. Bills, tax bills, leases and receipts show here once they are in Sollux; or import one above.'}
+          {active ? 'No files match these filters.' : 'No files for this property yet. Bills, tax bills, leases and receipts show here once they are in Sollux; or import one above.'}
         </div>
       ) : (filter ? [filter] : drawers).map(c => {
         const list = shown.filter(f => f.category === c);
