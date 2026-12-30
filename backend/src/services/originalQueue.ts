@@ -1,3 +1,5 @@
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { writeFile } from 'node:fs/promises';
 import { archiveConsumer, inlineDrain } from '../workers/inlineDrain';
 import { openSync, closeSync, readFileSync } from 'node:fs';
@@ -296,6 +298,22 @@ export function originalQueue(source:Source){
   router.get('/',async(req,res,next)=>{
     try{
       const userId=req.dbUserId!;
+      if(req.query.view==='comparisons'){
+        const rows=await db.originalTask.findMany({where:{userId,status:'verified',reason:{contains:' review flags'},documentId:{not:null}},
+          select:{id:true,documentId:true,reason:true}});
+        const jobs=await db.appSetting.findMany({where:{key:{in:rows.map(checkKey)}},select:{value:true}});
+        const counts:Record<string,number>={};
+        let pages=0,numeric=0,unread=0;
+        for(const job of jobs){
+          const c=readCheck(job.value);
+          const label=c?.label||'Check incomplete';
+          counts[label]=(counts[label]||0)+1;
+          pages+=c?.count||0;
+          numeric+=c?.pages?.numbers?.length||0;
+          unread+=c?.pages?.unread?.length||0;
+        }
+        return res.set('Cache-Control','no-store').json({counts,pages,numeric,unread,total:jobs.length});
+      }
       if(req.query.view==='summary'){
         const groups=await db.originalTask.groupBy({
           by:['status'],where:{userId},_count:{_all:true,reason:true},_sum:{ocrPages:true},
@@ -322,15 +340,25 @@ export function originalQueue(source:Source){
       const rows=await db.originalTask.findMany({where:{userId:req.dbUserId!},
         select:{id:true,source:true,propertyId:true,category:true,status:true,reason:true,ocrPages:true,documentId:true}});
       if(req.query.view==='index'){
-        const ids=rows.flatMap(r=>r.documentId?[r.documentId]:[]);
-        const docs=await db.document.findMany({where:{userId,id:{in:ids}},select:{id:true,title:true,propertyId:true}});
+        const ids=[...new Set(rows.flatMap(r=>r.documentId?[r.documentId]:[]))];
         const keys=rows.filter(r=>r.reason&&r.status==='verified').map(checkKey);
-        const checks=new Map((await db.appSetting.findMany({where:{key:{in:keys}},select:{key:true,value:true}})).map(c=>[c.key,c.value]));
+        const [docs,states]=await Promise.all([
+          db.document.findMany({where:{userId,id:{in:ids}},select:{id:true,title:true,propertyId:true}}),
+          db.appSetting.findMany({where:{key:{in:keys}},select:{key:true,value:true}})
+        ]);
+        const checks=new Map(states.map(c=>[c.key,c.value]));
         const names=new Map(docs.map(d=>[d.id,d]));
-        return res.set('Cache-Control','no-store').json(rows.map(r=>{
+        const index=rows.map(r=>{
           const doc=r.documentId?names.get(r.documentId):null;
-          return {...r,comparison:r.reason&&r.status==='verified'?readCheck(checks.get(checkKey(r))):null,title:doc?.propertyId===r.propertyId?doc.title:null};
-        }));
+          const item=req.query.compact==='1'?{source:r.source,propertyId:r.propertyId,category:r.category,status:r.status,reason:r.reason,ocrPages:r.ocrPages}:r;
+          return {...item,comparison:r.reason&&r.status==='verified'?readCheck(checks.get(checkKey(r))):null,title:doc?.propertyId===r.propertyId?doc.title:null};
+        });
+        res.set('Cache-Control','private, no-store').vary('Accept-Encoding');
+        if(req.query.compact==='1'&&req.acceptsEncodings('gzip')==='gzip'){
+          const bytes=await promisify(gzip)(JSON.stringify(index),{level:2});
+          return res.type('application/json').set('Content-Encoding','gzip').send(bytes);
+        }
+        return res.json(index);
       }
       res.set('Cache-Control','no-store').json(rows);
     }catch(e){next(e)}
