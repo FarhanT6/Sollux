@@ -1010,6 +1010,10 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
     scn('todos', 'A to-do list for each property',
       'Home → To do lists every property’s to-dos; each property’s page has a To do tab and an account’s page its own. Read from emails (a backflow test to schedule, a tenant’s leak, a W-9 with no property), made from Sollux’s records (notices, tax installments, renewals, leases ending, repairs, bills past due), and added by you. Sollux closes the ones its records show done (the water bill) and asks about the ones it cannot confirm: the HOA’s email says the violation is closed, and a call to the county is past its date — Yes, it’s done / No, still to do.',
       'Home → To do; a property → To do; Overview');
+    // A payment checks its to-do off as it is logged: it waited for the list's next check, up to ten minutes.
+    scn('todo-payment', 'A payment logged checks its to-do off',
+      'Coastal Hauling at Mesquite Cottage has $105.25 past due and a to-do to pay it. Log a payment of $105.25 and the to-do leaves the list with what settled it ("Checked off …"). Log part of it and the to-do says what is left; delete the payment and it opens again.',
+      'Bills → Coastal Hauling (Mesquite Cottage) → Log payment; To do for this account');
   }
 
   // ── 29d. Finding the provider as you type ───────────────────────────────────────────────────────

@@ -209,7 +209,8 @@ export async function runReadTool(userId: string, name: string, input: any, toda
       return p ?? { error: 'No such property' };
     }
     case 'todos': {
-      const { listTodos } = await import('../services/todos');
+      const { listTodos, refreshTodos } = await import('../services/todos');
+      await refreshTodos(userId, { ifChanged: true }).catch(() => {});
       const rows = await listTodos(userId, { propertyId: input.propertyId ? String(input.propertyId) : undefined, status: ['open', 'review', 'done', 'all'].includes(String(input.status)) ? input.status as 'open' : 'open' });
       return rows.slice(0, 80).map(t => ({
         id: t.id, property: t.propertyName ?? 'Personal / no property', title: t.title, detail: t.detail, status: t.status, priority: t.priority, category: t.category,

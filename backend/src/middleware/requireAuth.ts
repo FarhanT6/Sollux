@@ -3,6 +3,7 @@ import { clerkClient, clerkMiddleware, getAuth } from '@clerk/express';
 import { db } from '../config/db';
 import { TRIAL_DAYS, canWrite, isPlatformAdmin, accessOf } from '../lib/plans';
 import { withAiContext } from '../ai/meter';
+import { recordsChanged } from '../lib/recordChanges';
 
 const WRITE = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 // demo: loading the demo portfolio sets the plan itself (routes/demo.ts, DEMO_LOGINS only).
@@ -202,6 +203,11 @@ export async function attachDbUser(req: Request, res: Response, next: NextFuncti
           : 'Your free trial has ended.';
         return res.status(402).json({ error: `${why} Choose a plan to keep adding and changing things — everything you have is still here.`, code: 'PLAN_REQUIRED' });
       }
+    }
+    // A save that went through: what is worked out from the records is worked out again on the next read.
+    if (write && !/^\/api\/telemetry/.test(req.originalUrl)) {
+      const account = req.dbUserId;
+      res.once('finish', () => { if (res.statusCode < 400) recordsChanged(account); });
     }
     // Any Claude call this request makes is filed under this account's spend.
     void withAiContext({ userId: req.dbUserId }, async () => next());

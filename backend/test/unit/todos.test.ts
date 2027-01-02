@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { askOwnerNow, checkWords, cleanCheck, cleanEmailTodos, DUE_PASSED, sameTodo, type KnownIds } from '../../src/lib/todoChecks';
+import { askOwnerNow, checkWords, cleanCheck, cleanEmailTodos, DUE_PASSED, sameTodo, saysNotDone, type KnownIds } from '../../src/lib/todoChecks';
 import { todoPrompt, worthReading, type MailContext } from '../../src/lib/todoMail';
 
 const known: KnownIds = {
@@ -57,7 +57,12 @@ test("the email reader's answer is made safe", () => {
       { email: 9, title: 'From an email that was not sent' },
       { email: 2, propertyId: 'someone-elses', title: 'Pay the HOA fine', check: { kind: 'document_added', propertyId: 'p1', words: ['receipt'] } },
     ],
-    done: [{ email: 2, taskId: 'open-1', evidence: 'Payment received, thank you' }, { email: 1, taskId: 'not-open', evidence: 'x' }],
+    done: [
+      { email: 2, taskId: 'open-1', evidence: 'Payment received, thank you', finished: true }, { email: 1, taskId: 'not-open', evidence: 'x', finished: true },
+      // Listed as done, and not: its own answer says so, or its evidence does.
+      { email: 1, taskId: 'open-1', evidence: 'A second alert about the same leak', finished: false },
+      { email: 1, taskId: 'open-1', evidence: 'The same use as before, no closure shown, kept open instead', finished: true },
+    ],
   };
   const r = cleanEmailTodos(raw, 2, known, new Set(['open-1']), TODAY);
   assert.equal(r.tasks.length, 2);
@@ -84,4 +89,13 @@ test("only emails that touch the owner's things or ask for something are read", 
   assert.match(prompt, /a1: Sample Water District \(water, ending 4321\) at p1/);
   assert.match(prompt, /t1: Fix the gate/);
   assert.match(prompt, /--- email 1 ---/);
+});
+
+test('evidence that says a thing is not done is not evidence that it is', () => {
+  for (const e of [
+    'A continuation, not new evidence of resolution — no closure shown, kept open instead', 'The leak has not been repaired yet', 'The permit is still pending',
+    'The balance remains unpaid', 'No confirmation that the payment was received', 'The city says it isn’t resolved',
+  ]) assert.ok(saysNotDone(e), e);
+  for (const e of ['Thank you, the violation is closed', 'Payment received Dec 3, confirmation 1042', 'The plumber writes that the leak is fixed and nothing else is leaking', 'Your permit was approved'])
+    assert.ok(!saysNotDone(e), e);
 });

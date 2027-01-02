@@ -119,6 +119,20 @@ export function askOwnerNow(t: { status: string; checkJson: unknown; dueDate: Da
 /** The evidence recorded when Sollux asks because the date passed. */
 export const DUE_PASSED = 'due date passed';
 
+/**
+ * Words that say a thing is not done. The email reader once listed a to-do as done and gave as its evidence that
+ * another alert "is a continuation, not new evidence of resolution — no closure shown, kept open": the owner was
+ * asked "An email says it is done — is it?". When in doubt the to-do simply stays open.
+ */
+const NOT_DONE = [
+  /\b(?:not|never|isn['’]?t|wasn['’]?t|hasn['’]?t been|has not been|yet to be) (?:yet |been |fully |actually |currently )*(?:done|resolved|completed?|closed|finished|settled|fixed|repaired|approved|paid)\b/i,
+  /\b(?:no|not|without|lacks?) (?:any |a |new |clear |real |further )*(?:evidence|proof|sign|indication|confirmation|mention) (?:of|that)\b.{0,60}\b(?:resol|clos|complet|done|finish|fix|paid|payment|settl)/i,
+  /\bno (?:closure|resolution|completion)\b/i,
+  /\b(?:still|remains?|stays?|stay(?:ing)?|kept|keep(?:ing)?|left|leave) (?:it |this |the (?:task|to-?do|item) |as )?(?:open|ongoing|unresolved|outstanding|unpaid|pending|overdue|needed|required)\b/i,
+  /\bunresolved\b/i,
+];
+export function saysNotDone(evidence: string): boolean { return NOT_DONE.some(r => r.test(evidence)); }
+
 export interface EmailTodo {
   email: number; propertyId: string | null; title: string; detail: string | null; dueDate: string | null;
   priority: TodoPriority; category: TodoCategory; check: TodoCheck | null;
@@ -126,7 +140,10 @@ export interface EmailTodo {
 }
 export interface EmailDone { email: number; taskId: string; evidence: string }
 
-/** The email reader's answer, made safe: the email it names exists, ids are the owner's, words are trimmed. */
+/**
+ * The email reader's answer, made safe: the email it names exists, ids are the owner's, words are trimmed; one
+ * listed as done only when it says the thing is finished and its evidence does not say otherwise.
+ */
 export function cleanEmailTodos(raw: unknown, emails: number, known: KnownIds, openTasks: Set<string>, today: string): { tasks: EmailTodo[]; done: EmailDone[] } {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const n = (v: unknown) => (Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= emails ? Number(v) : null);
@@ -156,6 +173,7 @@ export function cleanEmailTodos(raw: unknown, emails: number, known: KnownIds, o
     if (!d || typeof d !== 'object') continue;
     const o = d as Record<string, unknown>;
     const email = n(o.email), evidence = str(o.evidence, 300);
+    if (o.finished !== true || (evidence && saysNotDone(evidence))) continue;
     if (email && evidence && typeof o.taskId === 'string' && openTasks.has(o.taskId)) done.push({ email, taskId: o.taskId, evidence });
   }
   return { tasks, done };
