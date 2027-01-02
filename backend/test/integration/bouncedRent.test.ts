@@ -92,7 +92,8 @@ test('Bounced…: off the rent, pending deposit gone, fees recorded, listed and 
   // Not among the payments; on the ledger as paid then returned.
   const pays = await (await get(`/rent-payments?leaseId=${ids.a}`)).json() as any[];
   assert.equal(pays.length, 0);
-  const ledger = await (await get(`/leases/${ids.a}/ledger`)).json() as any;
+  // From the payment's day on: this year's ledger alone starts after it in the first days of January.
+  const ledger = await (await get(`/leases/${ids.a}/ledger?from=${daysAgo(40).toISOString().slice(0, 10)}`)).json() as any;
   const kinds = ledger.ledger?.rows ?? ledger.rows;
   assert.ok(kinds.some((x: any) => x.kind === 'RETURNED' && x.charge === 1200));
   assert.ok(kinds.some((x: any) => x.kind === 'PAYMENT' && /bounced/.test(x.description)));

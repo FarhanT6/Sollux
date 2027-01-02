@@ -10,6 +10,7 @@
  */
 
 export interface BillFigures {
+  id?: string;
   statementDate: Date;
   amountDue: unknown;
   pastDueCarried: unknown;
@@ -55,13 +56,18 @@ export function countedByBill(latest: BillFigures, prior?: (BillFigures & { id?:
   return before == null ? null : Math.max(0, r2(before - num(latest.pastDueCarried)));
 }
 
-/** Money paid from the bill before up to the newest bill that the newest bill did not count: paid since it. */
+const day = (d: Date) => Math.floor(d.getTime() / 86_400_000);
+
+/**
+ * Money paid from the bill before up to the newest bill — its own day included — that the newest bill did not
+ * count: paid since it. One of the bill's own day filed on that bill is its own money, not the cycle's.
+ */
 export function notOnBill(latest: BillFigures, prior: (BillFigures & { id?: string }) | null | undefined, payments: PaidLine[]): number {
-  const at = latest.statementDate.getTime();
-  const from = prior ? prior.statementDate.getTime() : at - 35 * 86_400_000;
+  const at = day(latest.statementDate);
+  const from = prior ? day(prior.statementDate) : at - 35;
   const logged = payments
     .filter(p => p.status !== 'FAILED' && p.status !== 'PENDING')
-    .filter(p => { const t = p.paymentDate.getTime(); return t >= from && t < at; })
+    .filter(p => { const t = day(p.paymentDate); return t >= from && (t < at || (t === at && !(latest.id && p.statementId === latest.id))); })
     .reduce((t, p) => t + towardBills(p), 0);
   if (logged <= 0.005) return 0;
   const counted = countedByBill(latest, prior, payments);

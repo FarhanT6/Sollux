@@ -208,14 +208,21 @@ export default function TodoList({ propertyId, accountId, showProperty = false, 
   const [editing, setEditing] = useState<Todo | 'new' | null>(null);
   const [propFilter, setPropFilter] = useState<string>('');
 
+  const wasOpen = useRef(new Set<string>());
   const load = () => getTodos({ propertyId, accountId, status: compact ? 'all' : filter === 'open' ? 'open' : filter === 'done' ? 'done' : 'all' })
-    .then(r => { setTodos(r.todos); setCounts(r.counts); setErr(null); })
+    .then(r => {
+      // One open here that Sollux has since seen done (its payment just logged): say so as it leaves the list.
+      for (const t of r.todos) if (t.status === 'DONE' && t.doneBy === 'SOLLUX' && wasOpen.current.has(t.id)) toast(`Checked off “${t.title}”${t.doneNote ? `. ${t.doneNote}` : ''}.`);
+      wasOpen.current = new Set(r.todos.filter(t => t.status === 'OPEN' || t.status === 'REVIEW').map(t => t.id));
+      setTodos(r.todos); setCounts(r.counts); setErr(null);
+    })
     .catch(e => setErr(describeApiError(e, "Couldn't load the to-dos.")));
   useEffect(() => { void load(); }, [propertyId, accountId, filter]); // eslint-disable-line react-hooks/exhaustive-deps
   useDataRefresh(load);
 
   // One whose check the records already meet is closed as it is added: say so, rather than have it vanish.
   const saved = (t: Todo) => {
+    wasOpen.current.delete(t.id);
     if (t.status === 'DONE') toast(`Sollux already sees it done${t.doneNote ? `: ${t.doneNote}` : ''} — it is under Done.`);
     void load();
   };

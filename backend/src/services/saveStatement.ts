@@ -204,5 +204,8 @@ export async function saveStatement(o: SaveStatementInput): Promise<{ id: string
   await import('./promisedCredits').then(m => m.checkPromisedCredits(accountId)).catch(e => console.warn('[PromisedCredits] check failed:', e?.message ?? e));
   // An installment missed or dropped from the bill: the provider may have cancelled the arrangement (services/planCheck.ts).
   await import('./planCheck').then(m => m.settlePlanCheck(accountId)).catch(e => console.warn('[PlanCheck] failed:', e?.message ?? e));
+  // A to-do waiting on this bill, or on what it says is past due: checked the next time a list is opened (services/todos.ts).
+  await db.utilityAccount.findUnique({ where: { id: accountId }, select: { property: { select: { userId: true } } } })
+    .then(async a => { if (a) await import('./todos').then(m => m.todosToCheck(a.property.userId)); }).catch(() => {});
   return { id, outcome };
 }

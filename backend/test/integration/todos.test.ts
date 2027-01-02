@@ -136,7 +136,7 @@ test("an email reader's answer filed: to-dos on their property linked to the ema
       { email: 1, propertyId: ids.prop, title: 'Book the smoke detector inspection with the city by Dec 30', priority: 'NORMAL', category: 'LEGAL' },
       { email: 2, propertyId: ids.theirProp, title: 'Pay the plumber', check: { kind: 'account_paid', utilityAccountId: ids.acct, amount: 1 } },
     ],
-    done: [{ email: 2, taskId: open.id, evidence: 'The tenant writes that they got the signed renewal' }],
+    done: [{ email: 2, taskId: open.id, evidence: 'The tenant writes that they got the signed renewal', finished: true }],
   };
   const { fileEmailTodos } = await import('../../src/ai/todoReader');
   const r = await fileEmailTodos(ids.me, batch, answer, new Set([open.id]), '2026-12-11');

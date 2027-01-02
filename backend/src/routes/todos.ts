@@ -1,6 +1,6 @@
 /**
- * To-dos for each property (services/todos.ts): list (records' to-dos made and every to-do checked first, at
- * most every 10 minutes), add, edit, the owner's word on one (done, approve, deny, dismiss, reopen), remove.
+ * To-dos for each property (services/todos.ts): list (records' to-dos made and every to-do checked first: at once
+ * after anything is saved, else at most every 10 minutes), add, edit, the owner's word on one (done, approve, deny, dismiss, reopen), remove.
  */
 import { Router } from 'express';
 import { z } from 'zod';
@@ -50,7 +50,7 @@ router.get('/', async (req, res, next) => {
 
 // GET /api/todos/counts — for the menu and Needs you.
 router.get('/counts', async (req, res, next) => {
-  try { res.json(await todoCounts(req.dbUserId!)); } catch (err) { fail(res, next, err); }
+  try { await refreshTodos(req.dbUserId!, { ifChanged: true }); res.json(await todoCounts(req.dbUserId!)); } catch (err) { fail(res, next, err); }
 });
 
 router.post('/', async (req, res, next) => {

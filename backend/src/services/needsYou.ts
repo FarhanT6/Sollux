@@ -155,6 +155,7 @@ export async function needsYou(userId: string): Promise<{ total: number; section
     if (items.length) sections.push({ key: 'fetching', title: 'Bills Sollux can’t get by itself', hint: 'The website keeps failing or there is no way in: one thing from you keeps the bills coming.', count: items.length, items: items.slice(0, 10) });
   }
   // To-dos Sollux can't confirm on its own (an email says done, a date passed), and ones past their date (services/todos.ts).
+  await import('./todos').then(m => m.refreshTodos(userId, { ifChanged: true })).catch(() => {});
   const todos = await db.propertyTask.findMany({
     where: { userId, OR: [{ status: 'REVIEW' }, { status: 'OPEN', dueDate: { lt: new Date(Date.now() - DAY) } }] },
     select: { id: true, title: true, status: true, dueDate: true, reviewReason: true, propertyId: true, property: { select: { nickname: true, address: true } } },

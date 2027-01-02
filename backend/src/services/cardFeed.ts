@@ -187,6 +187,8 @@ export async function syncCards(userId: string, opts: { from?: Date; now?: Date 
   // The bill payments logged without their account, now that the bank's lines and the cards' are in.
   const { fillPaidFromQuietly } = await import('./paidFrom');
   await fillPaidFromQuietly(userId);
+  // Payments the bank showed may settle a to-do: checked the next time a list is opened.
+  await import('./todos').then(m => m.todosToCheck(userId)).catch(() => {});
   return { linked, lines, payments };
 }
 

@@ -8,7 +8,8 @@
  */
 import { Prisma, type PropertyTask } from '@prisma/client';
 import { db } from '../config/db';
-import { askOwnerNow, checkWords, cleanCheck, DUE_PASSED, sameTodo, type KnownIds, type TodoCheck, TODO_CATEGORIES, TODO_PRIORITIES } from '../lib/todoChecks';
+import { askOwnerNow, checkWords, cleanCheck, DUE_PASSED, sameTodo, saysNotDone, type KnownIds, type TodoCheck, TODO_CATEGORIES, TODO_PRIORITIES } from '../lib/todoChecks';
+import { recordsVersion } from '../lib/recordChanges';
 
 const DAY = 86_400_000;
 const today = () => new Date().toISOString().slice(0, 10);
@@ -37,8 +38,13 @@ const monthRange = (m: string) => {
   return { start, end: new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1)) };
 };
 
-/** What in the records shows the to-do done, in words; null while nothing does. */
-export async function evaluateCheck(userId: string, c: TodoCheck, ctx: { pastDue: () => Promise<Map<string, number>> }): Promise<string | null> {
+const paidWords = (pays: { amount: unknown; paymentDate: Date }[]) => {
+  const sum = pays.reduce((s, p) => s + Number(p.amount), 0);
+  return `${pays.length === 1 ? `A payment of ${money(sum)}` : `${pays.length} payments, ${money(sum)} in all,`} logged ${short(pays[pays.length - 1].paymentDate)}`;
+};
+
+/** What in the records shows the to-do done, in words; null while nothing does. `since`: when the to-do was made. */
+export async function evaluateCheck(userId: string, c: TodoCheck, ctx: { pastDue: () => Promise<Map<string, number>>; since?: Date }): Promise<string | null> {
   switch (c.kind) {
     case 'account_paid': {
       const pays = await db.payment.findMany({
@@ -46,12 +52,17 @@ export async function evaluateCheck(userId: string, c: TodoCheck, ctx: { pastDue
         select: { amount: true, paymentDate: true }, orderBy: { paymentDate: 'asc' },
       });
       const sum = pays.reduce((s, p) => s + Number(p.amount), 0);
-      if (!pays.length || sum + 1 < (c.amount ?? 0.01)) return null;
-      return `${pays.length === 1 ? `A payment of ${money(sum)}` : `${pays.length} payments, ${money(sum)} in all,`} logged ${short(pays[pays.length - 1].paymentDate)}`;
+      return !pays.length || sum + 1 < (c.amount ?? 0.01) ? null : paidWords(pays);
     }
     case 'account_current': {
       const owed = (await ctx.pastDue()).get(c.utilityAccountId) ?? 0;
-      return owed < 1 ? 'Nothing past due on the account now' : null;
+      if (owed >= 1) return null;
+      // The payment that settled it, when one was logged since the to-do was made.
+      const pays = ctx.since ? await db.payment.findMany({
+        where: { utilityAccountId: c.utilityAccountId, utilityAccount: { property: { userId } }, status: { in: ['PAID', 'PARTIAL'] }, createdAt: { gte: ctx.since } },
+        select: { amount: true, paymentDate: true }, orderBy: { paymentDate: 'asc' },
+      }) : [];
+      return pays.length ? `${paidWords(pays)}. Nothing past due on the account now` : 'Nothing past due on the account now';
     }
     case 'statement_filed': {
       const s = await db.statement.findFirst({ where: { utilityAccountId: c.utilityAccountId, utilityAccount: { property: { userId } }, createdAt: { gte: new Date(`${c.since}T00:00:00Z`) }, isScheduled: false }, orderBy: { statementDate: 'desc' }, select: { statementDate: true } });
@@ -112,40 +123,49 @@ export async function evaluateCheck(userId: string, c: TodoCheck, ctx: { pastDue
   }
 }
 
-/** The bill's own figure (the Bills page's): what each account has past due now. */
+/** The bill's own figure (the Bills page's): what each account has past due now. Throws when it cannot be read — "nothing read" is not "nothing past due". */
 async function pastDueByAccount(userId: string): Promise<Map<string, number>> {
   const { getPaymentPriorities } = await import('./paymentPriority');
-  const rows = await getPaymentPriorities(userId).catch(() => []);
+  const rows = await getPaymentPriorities(userId);
   return new Map(rows.map(r => [r.accountId, r.pastDue]));
 }
 
 const lazy = <T>(f: () => Promise<T>) => { let p: Promise<T> | null = null; return () => (p ??= f()); };
 
+type PastDue = () => Promise<Map<string, number>>;
+
 /**
- * Every open to-do checked against the records: done when they show it (Sollux says what showed it); one it
- * cannot check is put to the owner once its date has passed.
+ * Every open to-do checked against the records: done when they show it (Sollux says what showed it, and not by
+ * what the owner already turned down); one it cannot check is put to the owner once its date has passed. One put
+ * to the owner on an email that in fact says it is still going on goes back to open (`saysNotDone`).
  */
-export async function verifyTodos(userId: string, opts: { ids?: string[] } = {}): Promise<{ checked: number; done: number; asked: number }> {
+export async function verifyTodos(userId: string, opts: { ids?: string[]; pastDue?: PastDue } = {}): Promise<{ checked: number; done: number; asked: number }> {
   const tasks = await db.propertyTask.findMany({ where: { userId, status: { in: ['OPEN', 'REVIEW'] }, ...(opts.ids ? { id: { in: opts.ids } } : {}) } });
-  const pastDue = lazy(() => pastDueByAccount(userId));
+  const pastDue = opts.pastDue ?? lazy(() => pastDueByAccount(userId));
   const now = new Date();
   let done = 0, asked = 0;
-  for (const t of tasks) {
+  const seen: string[] = [];
+  await Promise.all(tasks.map(async t => {
     const check = t.checkJson as TodoCheck | null;
     if (check) {
-      const evidence = await evaluateCheck(userId, check, { pastDue }).catch(() => null);
-      if (evidence) {
+      const evidence = await evaluateCheck(userId, check, { pastDue, since: t.createdAt }).catch(() => null);
+      if (evidence && evidence !== t.deniedEvidence) {
         await db.propertyTask.update({ where: { id: t.id }, data: { status: 'DONE', doneAt: now, doneBy: 'SOLLUX', doneNote: evidence, reviewReason: null, lastCheckedAt: now } });
         done++;
-        continue;
+        return;
       }
     } else if (askOwnerNow(t, now)) {
       await db.propertyTask.update({ where: { id: t.id }, data: { status: 'REVIEW', reviewReason: `Its date (${short(t.dueDate!)}) has passed and Sollux has nothing in its records that shows it — is it done?`, reviewEvidence: DUE_PASSED, reviewAt: now, lastCheckedAt: now } });
       asked++;
-      continue;
+      return;
     }
-    await db.propertyTask.update({ where: { id: t.id }, data: { lastCheckedAt: now } });
-  }
+    if (t.status === 'REVIEW' && t.reviewEvidence && t.reviewEvidence !== DUE_PASSED && saysNotDone(t.reviewEvidence)) {
+      await db.propertyTask.update({ where: { id: t.id }, data: { status: 'OPEN', reviewReason: null, reviewEvidence: null, reviewAt: null, lastCheckedAt: now } });
+      return;
+    }
+    seen.push(t.id);
+  }));
+  if (seen.length) await db.propertyTask.updateMany({ where: { id: { in: seen } }, data: { lastCheckedAt: now } });
   return { checked: tasks.length, done, asked };
 }
 
@@ -159,8 +179,8 @@ export async function proposeDone(userId: string, taskId: string, evidence: stri
   const check = t.checkJson as TodoCheck | null;
   const now = new Date();
   if (check) {
-    const shown = await evaluateCheck(userId, check, { pastDue: lazy(() => pastDueByAccount(userId)) }).catch(() => null);
-    if (shown) { await db.propertyTask.update({ where: { id: t.id }, data: { status: 'DONE', doneAt: now, doneBy: 'SOLLUX', doneNote: shown, reviewReason: null } }); return 'done'; }
+    const shown = await evaluateCheck(userId, check, { pastDue: lazy(() => pastDueByAccount(userId)), since: t.createdAt }).catch(() => null);
+    if (shown && shown !== t.deniedEvidence) { await db.propertyTask.update({ where: { id: t.id }, data: { status: 'DONE', doneAt: now, doneBy: 'SOLLUX', doneNote: shown, reviewReason: null } }); return 'done'; }
   }
   if (t.deniedEvidence === evidence) return 'skipped';
   await db.propertyTask.update({ where: { id: t.id }, data: { status: 'REVIEW', reviewReason: check ? 'An email says it is done, but Sollux has no record of it yet — is it done?' : 'An email says it is done — is it?', reviewEvidence: evidence, reviewAt: now } });
@@ -179,7 +199,8 @@ export async function actOnTodo(userId: string, id: string, action: TodoAction, 
     : action === 'approve' ? { status: 'DONE', doneAt: now, doneBy: 'OWNER', doneNote: t.reviewEvidence && t.reviewEvidence !== DUE_PASSED ? `You confirmed it: ${t.reviewEvidence}` : 'You confirmed it is done', reviewReason: null }
     : action === 'deny' ? { status: 'OPEN', deniedEvidence: t.reviewEvidence, deniedAt: now, reviewReason: null, reviewEvidence: null, reviewAt: null }
     : action === 'dismiss' ? { status: 'DISMISSED', reviewReason: null }
-    : { status: 'OPEN', doneAt: null, doneBy: null, doneNote: null, reviewReason: null };
+    // One Sollux had closed: what it went by is turned down, or the next check would close it again at once.
+    : { status: 'OPEN', doneAt: null, doneBy: null, doneNote: null, reviewReason: null, ...(t.doneBy === 'SOLLUX' ? { deniedEvidence: t.doneNote, deniedAt: now } : {}) };
   return db.propertyTask.update({ where: { id }, data });
 }
 
@@ -331,11 +352,14 @@ interface RecordTodo {
 /**
  * The to-dos Sollux's records already hold for each property: a shut-off or past-due notice, a tax installment
  * due within 30 days, a policy ending within 30 days, a lease ending within 60, an open repair request, and a
- * bill past due (the Bills page's own figure). Each made once (by `sourceRef`; one dismissed is not made
- * again) and each checked against the same records, so it closes itself when the thing is done.
+ * bill past due (the Bills page's own figure). Each made once (by `sourceRef`; one dismissed, or that the owner
+ * marked done, is not made again) and each checked against the same records, so it closes itself when the thing
+ * is done — and opens again when they stop showing it (the payment that closed it deleted, or returned). A bill
+ * past due says what is past due now: what is left of it once part is paid.
  */
-export async function syncRecordTodos(userId: string): Promise<number> {
+export async function syncRecordTodos(userId: string, opts: { pastDue?: PastDue } = {}): Promise<number> {
   const now = new Date();
+  const pastDue = opts.pastDue ?? lazy(() => pastDueByAccount(userId));
   const soon = (days: number) => new Date(now.getTime() + days * DAY);
   const made: RecordTodo[] = [];
 
@@ -384,7 +408,7 @@ export async function syncRecordTodos(userId: string): Promise<number> {
   }
 
   // Bills past due: the Bills page's figure, one to-do per account at a time.
-  for (const [accountId, owed] of await pastDueByAccount(userId)) {
+  for (const [accountId, owed] of await pastDue().catch(() => new Map<string, number>())) {
     if (owed < 5) continue;
     const a = accounts.get(accountId);
     if (!a) continue;
@@ -393,11 +417,28 @@ export async function syncRecordTodos(userId: string): Promise<number> {
   }
 
   if (!made.length) return 0;
-  const existing = await db.propertyTask.findMany({ where: { userId, source: 'SOLLUX' }, select: { sourceRef: true, status: true } });
-  const have = new Set(existing.map(e => e.sourceRef));
-  const openFamilies = existing.filter(e => e.status === 'OPEN' || e.status === 'REVIEW').map(e => e.sourceRef ?? '');
-  const fresh = made.filter(m => !have.has(m.sourceRef) && !(m.family && openFamilies.some(r => r.startsWith(m.family!))));
-  if (!fresh.length) return 0;
+  const existing = await db.propertyTask.findMany({ where: { userId, source: 'SOLLUX' }, select: { id: true, sourceRef: true, status: true, doneBy: true, title: true, createdAt: true } });
+  const have = new Map(existing.map(e => [e.sourceRef, e]));
+  const open = existing.filter(e => e.status === 'OPEN' || e.status === 'REVIEW');
+  const openOf = (m: RecordTodo) => (m.family ? open.find(e => e.sourceRef?.startsWith(m.family!)) : undefined);
+  let reopened = 0;
+  for (const m of made) {
+    const on = openOf(m);
+    // Part of it paid, or a month more added: the to-do says the figure as it is (one the owner reworded is left).
+    if (on) {
+      if (on.title !== m.title && PAST_DUE_TITLE.test(on.title)) await db.propertyTask.update({ where: { id: on.id }, data: { title: m.title.slice(0, 200) } });
+      continue;
+    }
+    const was = have.get(m.sourceRef);
+    if (was?.status !== 'DONE' || was.doneBy !== 'SOLLUX') continue;
+    // Closed by Sollux and wanted again: open again only if nothing in the records shows it done any more.
+    const shown = await evaluateCheck(userId, m.check, { pastDue, since: was.createdAt }).catch(() => 'not known');
+    if (shown) continue;
+    await db.propertyTask.update({ where: { id: was.id }, data: { status: 'OPEN', title: m.title.slice(0, 200), dueDate: m.dueDate ?? null, doneAt: null, doneBy: null, doneNote: null, reviewReason: null } });
+    reopened++;
+  }
+  const fresh = made.filter(m => !have.has(m.sourceRef) && !openOf(m));
+  if (!fresh.length) return reopened;
   const r = await db.propertyTask.createMany({
     skipDuplicates: true,
     data: fresh.map(m => ({
@@ -405,20 +446,46 @@ export async function syncRecordTodos(userId: string): Promise<number> {
       dueDate: m.dueDate ?? null, priority: m.priority, category: m.category, checkJson: m.check as unknown as Prisma.InputJsonValue, ...m.links,
     })),
   });
-  return r.count;
+  return r.count + reopened;
 }
+/** The title `syncRecordTodos` gives a bill past due. */
+const PAST_DUE_TITLE = /^Pay .+ — \$[\d,]+\.\d{2} past due$/;
+
+/** When each owner's to-dos were last checked at what version of their records (lib/recordChanges.ts), and the check going on. */
+const checkedAt = new Map<string, number>();
+const turns = new Map<string, Promise<void>>();
+const refreshedKey = (userId: string) => `todos:refreshed:${userId}`;
 
 /**
- * The records' to-dos made and every to-do checked: when the list is opened (at most every 10 minutes) and
- * by the workers each hour.
+ * The records' to-dos made and every to-do checked, before a list is shown: at once when the owner has saved
+ * anything since the last check (a payment logged checks its to-do off then, not up to ten minutes later), else
+ * at most every 10 minutes; `force` by the workers each hour. `ifChanged`: only when something was saved (the
+ * menu's count, Needs you). One check at a time for an owner: the second waits and uses the first's.
  */
-export async function refreshTodos(userId: string, opts: { force?: boolean } = {}): Promise<void> {
-  const key = `todos:refreshed:${userId}`;
-  const last = await db.appSetting.findUnique({ where: { key } }).catch(() => null);
-  if (!opts.force && last && Date.now() - Number(last.value) < 10 * 60_000) return;
-  await db.appSetting.upsert({ where: { key }, create: { key, value: String(Date.now()) }, update: { value: String(Date.now()) } });
-  await syncRecordTodos(userId).catch(err => console.warn('[Todos] records:', err instanceof Error ? err.message : err));
-  await verifyTodos(userId).catch(err => console.warn('[Todos] verify:', err instanceof Error ? err.message : err));
+export async function refreshTodos(userId: string, opts: { force?: boolean; ifChanged?: boolean } = {}): Promise<void> {
+  const changed = () => recordsVersion(userId) !== (checkedAt.get(userId) ?? 0);
+  if (opts.ifChanged && !changed()) return;
+  const turn = (turns.get(userId) ?? Promise.resolve()).then(async () => {
+    if (!opts.force && !changed()) {
+      if (opts.ifChanged) return;
+      const last = await db.appSetting.findUnique({ where: { key: refreshedKey(userId) } }).catch(() => null);
+      if (last && Date.now() - Number(last.value) < 10 * 60_000) return;
+    }
+    const version = recordsVersion(userId);
+    await db.appSetting.upsert({ where: { key: refreshedKey(userId) }, create: { key: refreshedKey(userId), value: String(Date.now()) }, update: { value: String(Date.now()) } });
+    const pastDue = lazy(() => pastDueByAccount(userId));
+    await syncRecordTodos(userId, { pastDue }).catch(err => console.warn('[Todos] records:', err instanceof Error ? err.message : err));
+    await verifyTodos(userId, { pastDue }).catch(err => console.warn('[Todos] verify:', err instanceof Error ? err.message : err));
+    checkedAt.set(userId, version);
+  });
+  const kept = turn.catch(() => {});
+  turns.set(userId, kept);
+  try { await turn; } finally { if (turns.get(userId) === kept) turns.delete(userId); }
+}
+
+/** Records changed by the workers (a bill filed, a bank line matched to a payment), another process: the next list opened checks again. */
+export async function todosToCheck(userId: string): Promise<void> {
+  await db.appSetting.deleteMany({ where: { key: refreshedKey(userId) } }).catch(() => {});
 }
 
 /** An open to-do already says the same thing on that property (a reminder email sent twice). */

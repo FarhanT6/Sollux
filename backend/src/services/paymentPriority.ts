@@ -191,11 +191,18 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
     // statement is a snapshot; payments since are the correction.
     // …and so do payments made before it printed that it did not count (lib/notOnBill.ts): the owner paid the
     // past due the day before the bill printed, and this month still asked for it.
+    // One dated the day the bill is dated counts when the bill did not count it (the same rule), or when it was filed
+    // on this bill; it used to count under neither, so the past due it paid stayed past due. A failed one paid nothing.
+    const dayOf = (d: Date) => d.toISOString().slice(0, 10);
+    const billDay = dayOf(latest.statementDate);
+    const onThisBill = account.payments.filter(p => p.statementId === latest.id && p.status !== 'FAILED' && dayOf(p.paymentDate) >= billDay);
     const paidSince = account.payments
-      .filter(p => p.paymentDate > latest.statementDate)
+      .filter(p => p.status !== 'FAILED' && (dayOf(p.paymentDate) > billDay || onThisBill.includes(p)))
       .reduce((t, p) => t + num(p.amount), 0)
       + notOnBill(latest, statements[1] ?? null, account.payments);
-    const statementPaid = num(latest.amountPaid);
+    // The bill's amount paid is kept in step with the payments filed on it (routes/payments.ts syncStatementPaid), so
+    // only what it holds beyond those counted above comes off: $50.00 toward a $120.00 bill left $20.00 to pay.
+    const statementPaid = Math.max(0, num(latest.amountPaid) - onThisBill.filter(p => p.status !== 'PENDING').reduce((t, p) => t + num(p.amount), 0));
 
     let balanceToCurrent = Math.max(0, currentCharges + pastDue - paidSince - statementPaid);
     // The owner's mark beats the arithmetic, as on the account page: the
@@ -234,7 +241,8 @@ export async function getPaymentPriorities(userId: string, propertyId?: string):
     // What of it is still owed: money paid since the bill goes to the oldest charges first. "$960.00 past due" stayed
     // beside "$310.00 to pay" once the past due was paid.
     // A promised credit takes off the oldest charges first, as a payment does (the charges it waives are past due).
-    const pastDueStill = pastDueOffPlan > 0 ? Math.max(0, Math.round((pastDueOffPlan - paidSince - credited) * 100) / 100) : pastDueOffPlan;
+    // The newest bill marked paid by the owner leaves nothing past due either, as it leaves nothing to pay (above).
+    const pastDueStill = latest.paidOverride === 'PAID' ? Math.min(0, pastDueOffPlan) : pastDueOffPlan > 0 ? Math.max(0, Math.round((pastDueOffPlan - paidSince - credited) * 100) / 100) : pastDueOffPlan;
     // The plan's per-installment fee is paid each month with the
     // installment; it never comes off the balance.
     const planFee = plan && !installmentBilled && onPlan > 0 ? num(plan.installmentFee) : 0;
