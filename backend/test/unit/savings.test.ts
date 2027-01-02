@@ -49,3 +49,14 @@ test('the owner\'s and the family\'s own bills are never idle or duplicates', ()
   const theirs = acct({ id: 'p2', category: 'PHONE', providerName: 'Other Phone Co', charges: months, personal: true });
   assert.deepEqual(findSavings([mine, theirs], [], new Set(), '2026-11').map(x => x.kind), []);
 });
+
+test('a yearly premium that went up is found in every month of the year, the month it renews included', () => {
+  const a = acct({ category: 'INSURANCE', charges: { '2025-01': 1900, '2026-01': 2300 } });
+  for (const month of ['2026-01', '2026-02', '2026-12', '2027-01']) {
+    const s = findSavings([a], [], new Set(['p1']), month).find(x => x.kind === 'INSURANCE_UP');
+    assert.equal(s?.perYear, 400, month);
+  }
+  const renewed = { ...a, charges: { ...a.charges, '2027-01': 2600 } };
+  assert.equal(findSavings([renewed], [], new Set(['p1']), '2027-01').find(x => x.kind === 'INSURANCE_UP')?.perYear, 300);
+  assert.equal(findSavings([a], [], new Set(['p1']), '2027-06').find(x => x.kind === 'INSURANCE_UP'), undefined, 'a policy not billed in over a year');
+});

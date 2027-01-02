@@ -5,6 +5,7 @@ import type { Lease } from '../../types';
 import { fmtMoney } from '../../lib/money';
 import { describeApiError as apiError } from '../../lib/apiError';
 import LeasePicker from '../ui/LeasePicker';
+import PayablePresets from './PayablePresets';
 
 /**
  * A 3-day notice being written: Sollux fills it in from the lease (who it is to, the premises, each
@@ -115,18 +116,19 @@ export default function NoticeComposer({ leases, leaseId: initialLease, onCancel
               <p className="text-[11px] text-gray-500 mt-1">Rent only: a 3-day notice may not include late fees, utilities or other charges.</p>
             </div>
 
-            <div className="grid sm:grid-cols-2 gap-3">
-              <label className={label}>Dated<input type="date" className={field} value={c.noticeDate} onChange={e => set({ noticeDate: e.target.value })} /></label>
-              <label className={label}>Signed by (person authorized to give notice)<input className={field} value={c.signer} onChange={e => set({ signer: e.target.value })} /></label>
-            </div>
+            <label className={`${label} sm:w-1/2 sm:pr-1.5`}>Dated<input type="date" className={field} value={c.noticeDate} onChange={e => set({ noticeDate: e.target.value })} /></label>
 
-            <p className="text-xs text-gray-300 pt-1">The rent is payable to <span className="text-gray-500">— kept for the next notice</span></p>
-            <div className="grid sm:grid-cols-2 gap-3">
-              <label className={label}>Name<input className={field} value={c.payable.name} onChange={e => setPay({ name: e.target.value })} /></label>
-              <label className={label}>Phone<input className={field} value={c.payable.phone} onChange={e => setPay({ phone: e.target.value })} placeholder="(555) 123-4567" /></label>
-              <label className={`${label} sm:col-span-2`}>Address (in person and by mail)<input className={field} value={c.payable.address} onChange={e => setPay({ address: e.target.value })} /></label>
-              <label className={label}>Zelle email<input className={field} value={c.payable.email} onChange={e => setPay({ email: e.target.value })} placeholder="Leave empty to leave Zelle off" /></label>
-              <label className={label}>In person, days and hours<input className={field} value={c.payable.hours} onChange={e => setPay({ hours: e.target.value })} /></label>
+            <div className="pt-1 space-y-3">
+              <p className="text-xs text-gray-300">Who signs it, and who the rent is payable to</p>
+              <PayablePresets value={{ signer: c.signer, payable: c.payable }} onPick={d => set({ signer: d.signer, payable: d.payable })} />
+              <div className="grid sm:grid-cols-2 gap-3">
+                <label className={label}>Signed by<input className={field} value={c.signer} onChange={e => set({ signer: e.target.value })} /></label>
+                <label className={label}>Rent payable to<input className={field} value={c.payable.name} onChange={e => setPay({ name: e.target.value })} /></label>
+                <label className={label}>Phone<input className={field} value={c.payable.phone} onChange={e => setPay({ phone: e.target.value })} placeholder="(555) 123-4567" /></label>
+                <label className={label}>Zelle email<input className={field} value={c.payable.email} onChange={e => setPay({ email: e.target.value })} placeholder="Leave empty to leave Zelle off" /></label>
+                <label className={`${label} sm:col-span-2`}>Address (in person and by mail)<input className={field} value={c.payable.address} onChange={e => setPay({ address: e.target.value })} /></label>
+                <label className={`${label} sm:col-span-2`}>In person, days and hours<input className={field} value={c.payable.hours} onChange={e => setPay({ hours: e.target.value })} /></label>
+              </div>
             </div>
 
             <div className="flex items-center gap-3 pt-2 flex-wrap">

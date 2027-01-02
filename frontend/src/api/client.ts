@@ -549,6 +549,13 @@ export interface NoticeContent {
 export interface NoticeDraft { content: NoticeContent; total: number; backRent: number; thisMonthOwed: number; leftOut: number; warnings: string[] }
 /** The notice Sollux would serve today for a lease: months owed on their due days, the payable-to details. */
 export const getNoticeDraft = (leaseId: string) => api.get<NoticeDraft>(`/notices/draft/${leaseId}`).then(r => r.data);
+/** Who signs a notice and who its rent is paid to and how, kept under a name; `used`: details on past notices that no preset has. */
+export interface PayableDetails { signer: string; payable: NoticeContent['payable'] }
+export interface PayablePresetT extends PayableDetails { id: string; label: string }
+export const getPayablePresets = () => api.get<{ presets: PayablePresetT[]; used: PayableDetails[] }>('/notices/presets').then(r => r.data);
+export const addPayablePreset = (label: string, d: PayableDetails) => api.post<PayablePresetT>('/notices/presets', { label, signer: d.signer, payable: d.payable }).then(r => r.data);
+export const updatePayablePreset = (id: string, change: { label?: string; details?: PayableDetails }) => api.patch<PayablePresetT>(`/notices/presets/${id}`, change).then(r => r.data);
+export const deletePayablePreset = (id: string) => api.delete(`/notices/presets/${id}`);
 /** The PDF of a notice as it is being written (nothing saved). */
 export const previewNoticePdf = (content: NoticeContent, signal?: AbortSignal) =>
   api.post('/notices/preview', content, { responseType: 'blob', signal }).then(r => r.data as Blob);

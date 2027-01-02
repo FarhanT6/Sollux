@@ -81,6 +81,45 @@ export async function openFetched(get: () => Promise<string>): Promise<void> {
   }
 }
 
+/**
+ * Print a PDF: the browser's print window, over the page it was asked from. The Print buttons opened a blank tab and
+ * pointed it at the PDF, so no print window ever came up, and a pop-up or ad blocker closed the tab before the PDF
+ * was in it. The PDF is loaded in a frame out of sight and printed from there. An iPhone or iPad gets the share
+ * sheet, which has Print in it; an Android phone opens the PDF, whose menu prints; a browser with no PDF viewer of its
+ * own, or one that won't print a frame, gets the file to open instead.
+ */
+let printing: { frame: HTMLIFrameElement; url: string } | null = null;
+export async function printPdf(get: () => Promise<Blob>, filename = 'Sollux.pdf'): Promise<void> {
+  if (isNative) { await shareFile(await get(), filename); return; }
+  const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  if (apple && typeof navigator.canShare === 'function' && navigator.canShare({ files: [new File([], filename, { type: 'application/pdf' })] })) {
+    const blob = await get();
+    try { await navigator.share({ files: [new File([blob], filename, { type: 'application/pdf' })] }); }
+    // Closed without choosing is an answer; refused (the file took too long after the tap) opens the PDF.
+    catch (e) { if ((e as Error).name !== 'AbortError') await openFetched(async () => URL.createObjectURL(blob)); }
+    return;
+  }
+  if (apple || /Android/i.test(navigator.userAgent)) { await openFetched(async () => URL.createObjectURL(await get())); return; }
+  const blob = await get();
+  if (navigator.pdfViewerEnabled === false) { await shareFile(blob, filename); return; }
+  // The last one stays until the next: its print window may still be open.
+  if (printing) { printing.frame.remove(); URL.revokeObjectURL(printing.url); }
+  const url = URL.createObjectURL(blob), frame = document.createElement('iframe');
+  printing = { frame, url };
+  frame.title = 'Printing';
+  frame.setAttribute('aria-hidden', 'true');
+  frame.tabIndex = -1;
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
+  await new Promise<void>((resolve, reject) => {
+    frame.onload = () => resolve();
+    frame.onerror = () => reject(new Error('The PDF did not load.'));
+    frame.src = url;
+    document.body.append(frame);
+  });
+  try { frame.contentWindow!.focus(); frame.contentWindow!.print(); }
+  catch { await shareFile(blob, filename); }
+}
+
 /** Open a link: a page of the app in the app, anything else in the Safari sheet (native) or a new tab (web). */
 export async function openUrl(url: string): Promise<void> {
   if (!url) return;

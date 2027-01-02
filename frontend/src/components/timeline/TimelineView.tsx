@@ -4,7 +4,7 @@ import { getTimeline, getTimelineFile, deleteTimelineEntry, getTimelineFileUrl, 
 import { GROUPS, dayOf, timeOf, sourceLabel, sourceTone, type TimelineFilter, type TimelineGroup, type TimelineItem } from '../../lib/timeline';
 import { fmtDate, todayISO } from '../../lib/date';
 import { addDaysIso } from '../../lib/rentDueState';
-import { openFetched, shareFile } from '../../lib/native';
+import { openFetched, printPdf, shareFile } from '../../lib/native';
 import { useDataRefresh } from '../../lib/dataChanged';
 import TimelineEntryForm from './TimelineEntryForm';
 
@@ -97,7 +97,7 @@ export default function TimelineView({ scope, groups: initialGroups, onGroupsCha
           {SPANS.map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
         </select>
         <span className="flex-1" />
-        <button onClick={() => void openFetched(async () => URL.createObjectURL(await getTimelineFile('pdf', filter)))} className="text-xs text-gray-400 hover:text-amber-400" title="Open as a PDF to print">Print</button>
+        <button onClick={() => void printPdf(() => getTimelineFile('pdf', filter), 'Timeline.pdf').catch(() => alert('Could not print it. Download the PDF and print that.'))} className="text-xs text-gray-400 hover:text-amber-400">Print</button>
         <button onClick={() => void download('pdf')} disabled={!!busy} className="text-xs text-gray-400 hover:text-amber-400">{busy === 'pdf' ? 'Making…' : 'PDF'}</button>
         <button onClick={() => void download('csv')} disabled={!!busy} className="text-xs text-gray-400 hover:text-amber-400">{busy === 'csv' ? 'Making…' : 'CSV'}</button>
       </div>

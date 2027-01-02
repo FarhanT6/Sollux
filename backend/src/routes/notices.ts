@@ -11,6 +11,7 @@ import { monthRentDue } from '../lib/rentDue';
 import { homeToday } from '../lib/rentDueState';
 import { DEFAULT_HOURS, noticeFileName, noticeLines, noticeTotal, premisesOf, totalText, type NoticeContent, type NoticePayable } from '../lib/threeDayNotice';
 import { noticeDocx, noticePdf } from '../services/noticeDocuments';
+import { addPreset, changePreset, listPresets, presetFor, rememberFor, removePreset } from '../services/payablePresets';
 
 const router = Router();
 router.use(attachDbUser);
@@ -68,6 +69,37 @@ async function savedPayable(userId: string): Promise<{ payable: NoticePayable; s
   };
 }
 
+// ── Presets: who signs, and who the rent is paid to (services/payablePresets.ts) ──
+const Preset = z.object({ label: z.string().trim().min(1).max(60), signer: z.string().trim().max(120).default(''), payable: Payable });
+const TAKEN = 'You already have a preset with that name.';
+router.get('/presets', async (req, res, next) => {
+  try { res.json(await listPresets(req.dbUserId!)); } catch (err) { next(err); }
+});
+router.post('/presets', async (req, res, next) => {
+  try {
+    const { label, ...d } = Preset.parse(req.body);
+    const made = await addPreset(req.dbUserId!, label, d);
+    if (made === 'taken') return res.status(409).json({ error: TAKEN });
+    res.status(201).json(made);
+  } catch (err) { next(err); }
+});
+// A new name, new details, or both.
+router.patch('/presets/:pid', async (req, res, next) => {
+  try {
+    const b = z.object({ label: Preset.shape.label.optional(), details: Preset.omit({ label: true }).optional() }).parse(req.body);
+    const saved = await changePreset(req.dbUserId!, req.params.pid, b.label, b.details);
+    if (saved === 'taken') return res.status(409).json({ error: TAKEN });
+    if (!saved) return res.status(404).json({ error: 'Preset not found' });
+    res.json(saved);
+  } catch (err) { next(err); }
+});
+router.delete('/presets/:pid', async (req, res, next) => {
+  try {
+    if (!(await removePreset(req.dbUserId!, req.params.pid))) return res.status(404).json({ error: 'Preset not found' });
+    res.status(204).send();
+  } catch (err) { next(err); }
+});
+
 // GET /api/notices/draft/:leaseId — the notice Sollux would serve today: who it is to, the premises, each
 // month owed on its due day, the payable-to details; with anything the owner should know first.
 router.get('/draft/:leaseId', async (req, res, next) => {
@@ -88,10 +120,12 @@ router.get('/draft/:leaseId', async (req, res, next) => {
     const saved = await savedPayable(req.dbUserId!);
     const lastSigner = saved.signer || (await db.rentNotice.findFirst({ where: { lease: { unit: { property: { userId: req.dbUserId! } } } }, orderBy: { createdAt: 'desc' }, select: { signedByName: true } }))?.signedByName || '';
     const p = lease.unit.property;
+    // The preset this property's last notice used, else the account's last details.
+    const preset = await presetFor(req.dbUserId!, p.id);
     const content: NoticeContent = {
       to: lease.leaseTenants.map(lt => lt.tenant.fullName).filter(Boolean).join(', '),
       premises: premisesOf(p, { label: lease.unit.unitLabel, several: p._count.units > 1 }),
-      lines, noticeDate: today, signer: lastSigner, payable: saved.payable,
+      lines, noticeDate: today, signer: preset ? preset.signer : lastSigner, payable: preset ? { ...preset.payable, hours: preset.payable.hours || DEFAULT_HOURS } : saved.payable,
     };
     const warnings: string[] = [];
     if (p.state && !/^(ca|california)$/i.test(p.state.trim())) warnings.push(`This is California's 3-day notice; ${p.state} has its own notice rules. Check them before serving it.`);
@@ -170,7 +204,7 @@ router.get('/:id/:format(pdf|docx)', async (req, res, next) => {
 router.post('/', async (req, res, next) => {
   try {
     const body = z.object({ leaseId: z.string(), content: Complete }).parse(req.body);
-    const lease = await db.lease.findFirst({ where: { id: body.leaseId, unit: { property: { userId: req.dbUserId! } } } });
+    const lease = await db.lease.findFirst({ where: { id: body.leaseId, unit: { property: { userId: req.dbUserId! } } }, include: { unit: { select: { propertyId: true } } } });
     if (!lease) return res.status(404).json({ error: 'Lease not found' });
     const c = body.content;
     const notice = await db.rentNotice.create({
@@ -182,6 +216,7 @@ router.post('/', async (req, res, next) => {
       },
     });
     await db.user.update({ where: { id: req.dbUserId! }, data: { rentPayableToJson: { ...c.payable, signer: c.signer } } });
+    await rememberFor(req.dbUserId!, lease.unit.propertyId, { signer: c.signer, payable: c.payable });
     res.status(201).json(notice);
   } catch (err) { next(err); }
 });

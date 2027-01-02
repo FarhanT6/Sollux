@@ -5,7 +5,7 @@ import { LoadFailed } from '../components/ui';
 import { getRentLedger, getRentLedgerFile, type RentLedger, type RentLedgerHeading, type RentLedgerRow } from '../api/client';
 import { fmtDate, todayISO } from '../lib/date';
 import { fmtMoney } from '../lib/money';
-import { openFetched, shareFile } from '../lib/native';
+import { printPdf, shareFile } from '../lib/native';
 import { useDataRefresh } from '../lib/dataChanged';
 import { usePhone } from '../ios';
 
@@ -78,7 +78,7 @@ export default function RentLedgerPage() {
   }
   function print() {
     if (!leaseId) return;
-    void openFetched(async () => URL.createObjectURL(await getRentLedgerFile(leaseId, 'pdf', { ...range, notes })));
+    printPdf(() => getRentLedgerFile(leaseId, 'pdf', { ...range, notes }), 'Rent ledger.pdf').catch(() => alert('Could not print it. Download the PDF and print that.'));
   }
 
   if (error && !data) return <LoadFailed what="this ledger" error={error} onRetry={() => setAttempt(n => n + 1)} back={{ to: '/tenants', label: 'Back to tenants & rent' }} />;
@@ -102,7 +102,7 @@ export default function RentLedgerPage() {
         </div>
         <div className="flex gap-2 flex-wrap">
           <button onClick={() => void download('pdf')} disabled={!!busy} className="btn btn-primary text-sm">{busy === 'pdf' ? 'Making…' : 'Download PDF'}</button>
-          <button onClick={print} className="btn text-sm" title="Open the PDF to print it">Print</button>
+          <button onClick={print} className="btn text-sm">Print</button>
           <button onClick={() => void download('csv')} disabled={!!busy} className="btn text-sm" title="For a spreadsheet">{busy === 'csv' ? 'Making…' : 'CSV'}</button>
         </div>
       </div>
