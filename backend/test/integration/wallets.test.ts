@@ -195,6 +195,8 @@ test('a note of what an entry was for: on a movement, edited and cleared; on ren
 test('an entry is edited after it was recorded: amount, date, bank account; a move changes both sides; a deposited check keeps its amount', { skip }, async () => {
   const { db } = api;
   const today = new Date().toISOString().slice(0, 10);
+  // The wallets count from the first of this month.
+  const first = `${today.slice(0, 7)}-01`;
   let r = await (await send('GET', '/wallets')).json() as any;
   const w = (kind: string) => r.wallets.find((x: any) => x.kind === kind);
   const cashId = w('CASH').id, venmoId = w('VENMO').id, checksId = w('CHECK').id;
@@ -203,19 +205,19 @@ test('an entry is edited after it was recorded: amount, date, bank account; a mo
   r = await (await send('POST', `/wallets/${cashId}/movements`, { date: today, amount: 50, type: 'SPENT', category: 'HANDYMAN', propertyId: prop!.id, description: 'Paid Sample Handyman' })).json();
   let spent = w('CASH').entries.find((e: any) => e.kind === 'SPENT' && e.amount === -50);
   const before = w('CASH').balance;
-  r = await (await send('PATCH', `/wallets/movements/${spent.movementId}`, { amount: 500, date: '2026-12-02', description: 'Paid Sample Handyman — fence' })).json();
+  r = await (await send('PATCH', `/wallets/movements/${spent.movementId}`, { amount: 500, date: first, description: 'Paid Sample Handyman — fence' })).json();
   spent = w('CASH').entries.find((e: any) => e.movementId === spent.movementId);
-  assert.deepEqual([spent.amount, spent.date.slice(0, 10), spent.description], [-500, '2026-12-02', 'Paid Sample Handyman — fence']);
+  assert.deepEqual([spent.amount, spent.date.slice(0, 10), spent.description], [-500, first, 'Paid Sample Handyman — fence']);
   assert.equal(w('CASH').balance, Math.round((before - 450) * 100) / 100);
   const exp = await db.expense.findUnique({ where: { id: (await db.walletMovement.findUnique({ where: { id: spent.movementId } }))!.expenseId! } });
   assert.equal(Number(exp!.amount), 500);
   // A move from cash to Venmo: both sides take the new amount and date.
   r = await (await send('POST', `/wallets/${cashId}/movements`, { date: today, amount: 100, type: 'TO_WALLET', toWalletId: venmoId })).json();
   const out = w('CASH').entries.find((e: any) => e.kind === 'TO_WALLET' && e.amount === -100);
-  r = await (await send('PATCH', `/wallets/movements/${out.movementId}`, { amount: 120, date: '2026-12-03' })).json();
+  r = await (await send('PATCH', `/wallets/movements/${out.movementId}`, { amount: 120, date: first })).json();
   const mOut = await db.walletMovement.findUnique({ where: { id: out.movementId } });
   const mIn = await db.walletMovement.findUnique({ where: { id: mOut!.pairId! } });
-  assert.deepEqual([Number(mOut!.amount), Number(mIn!.amount), mIn!.date.toISOString().slice(0, 10)], [-120, 120, '2026-12-03']);
+  assert.deepEqual([Number(mOut!.amount), Number(mIn!.amount), mIn!.date.toISOString().slice(0, 10)], [-120, 120, first]);
   // A correction keeps the sign typed.
   r = await (await send('POST', `/wallets/${cashId}/movements`, { date: today, amount: 20, type: 'ADJUSTMENT', description: 'Counted the drawer' })).json();
   const adj = w('CASH').entries.find((e: any) => e.kind === 'ADJUSTMENT' && e.amount === 20);
@@ -239,5 +241,5 @@ test('an entry is edited after it was recorded: amount, date, bank account; a mo
   assert.equal(res.status, 400);
   assert.match(((await res.json()) as any).error, /deposited already/);
   // Its date can still be put right.
-  assert.equal((await send('PATCH', `/wallets/movements/${chk.movementId}`, { date: '2026-12-04' })).status, 200);
+  assert.equal((await send('PATCH', `/wallets/movements/${chk.movementId}`, { date: first })).status, 200);
 });
