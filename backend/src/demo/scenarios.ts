@@ -1237,6 +1237,14 @@ export async function runScenarios(c: DemoContext): Promise<DemoScenario[]> {
   scn('rent-by-due-date', 'Rent collected, split by due date',
     'Seaview D and the Palm Bay house pay on the 15th, the rest on the 1st. Early in the month Rent collected reads low against the whole month, so beside it is the share of what is due so far, and the Overview’s rent card lists each due date — what is in of the rent already due, and what was paid early of the rent due later.',
     'Overview → Rent (and the phone’s Rent collected)');
+  // Two sets of who signs and who is paid: the owner's, and a manager's for the Imperial house.
+  await db.payablePreset.createMany({ data: [
+    { userId, label: 'Alex, Harbor View', signer: 'Alex Morgan', name: 'Alex Morgan', phone: '(555) 010-2200', address: '400 Harbor View Dr, Oceanside, CA 92054', email: 'rent@example.com', hours: 'Monday through Friday from 9:00 AM - 5:00 PM', propertyIds: [P.seaview.id] },
+    { userId, label: 'Desert office', signer: 'Dana Whitfield', name: 'Morgan Desert Rentals LLC', phone: '(555) 010-4410', address: '75 Palm Plaza, Suite 2, El Centro, CA 92243', email: '', hours: 'Monday through Saturday from 10:00 AM - 4:00 PM', propertyIds: [P.imperial.id] },
+  ] });
+  scn('notice-presets', 'Presets for who signs a notice and who the rent is paid to',
+    'On a new 3-day notice, Alex, Harbor View and Desert office each fill in who signs, who the rent is payable to, the phone, the Zelle email, the address and the hours with one tap. Change a field and it can be saved onto that preset or as a new one; rename or delete the one in use. A property’s next notice starts with the one its last notice used (Seaview: Alex; the Imperial house: the Desert office). Print on a saved notice opens the print window.',
+    'Tenants & rent → 3-day notices → + New notice');
   scn('three-day-notice', 'A 3-day notice in the owner’s own form',
     'Seaview C’s notice from last month as the PDF and the Word file in the owner’s form — Times New Roman, the form’s margins, one line per month owed on its due day — and + New notice (or 3-day notice… on a late tenant’s rent row) fills one in from the lease with a live preview of the PDF.',
     'Tenants & rent → 3-day notices');

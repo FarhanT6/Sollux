@@ -1197,6 +1197,28 @@ model RentNotice {
   @@map("rent_notices")
 }
 
+/// Who signs a 3-day notice and who its rent is paid to and how, kept under a name to fill a notice in with one tap
+/// (services/payablePresets.ts).
+model PayablePreset {
+  id          String   @id @default(cuid())
+  userId      String
+  label       String
+  signer      String   @default("")
+  /// NoticePayable, field by field (lib/threeDayNotice.ts).
+  name        String   @default("")
+  phone       String   @default("")
+  address     String   @default("")
+  email       String   @default("")
+  hours       String   @default("")
+  /// The properties whose last notice used it: their next one starts with it. A property is on one preset at most.
+  propertyIds String[] @default([])
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([userId])
+  @@map("payable_presets")
+}
+
 // ─── EXPENSES ────────────────────────────────────────────
 model Expense {
   id               String          @id @default(cuid())

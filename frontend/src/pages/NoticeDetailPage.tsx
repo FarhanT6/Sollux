@@ -5,7 +5,7 @@ import { getNotice, getNoticeFile, deleteNotice } from '../api/client';
 import type { RentNotice } from '../types';
 import { fmtDate } from '../lib/date';
 import { fmtMoney } from '../lib/money';
-import { openFetched, shareFile } from '../lib/native';
+import { printPdf, shareFile } from '../lib/native';
 import { useDataRefresh } from '../lib/dataChanged';
 
 /**
@@ -22,12 +22,14 @@ export default function NoticeDetailPage() {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const urlRef = useRef<string | null>(null);
+  const pdf = useRef<Blob | null>(null);
 
   useEffect(() => {
     if (!id) return;
-    setLoadError(null); setLoading(true);
+    setLoadError(null); setLoading(true); pdf.current = null;
     getNotice(id).then(setNotice).catch(setLoadError).finally(() => setLoading(false));
     getNoticeFile(id, 'pdf').then(blob => {
+      pdf.current = blob;
       const url = URL.createObjectURL(blob);
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
       urlRef.current = url; setPdfUrl(url);
@@ -41,6 +43,13 @@ export default function NoticeDetailPage() {
     setBusy(format);
     try { await shareFile(await getNoticeFile(id, format), `${notice.fileName ?? '3 Day Notice'}.${format}`); }
     catch { alert('Could not make the file. Try again.'); }
+    finally { setBusy(null); }
+  }
+  async function print() {
+    if (!id || !notice) return;
+    setBusy('print');
+    try { await printPdf(async () => pdf.current ?? getNoticeFile(id, 'pdf'), `${notice.fileName ?? '3 Day Notice'}.pdf`); }
+    catch { alert('Could not print it. Download the PDF and print that.'); }
     finally { setBusy(null); }
   }
   async function handleDelete() {
@@ -67,7 +76,7 @@ export default function NoticeDetailPage() {
         <div className="flex gap-2 flex-wrap">
           <button onClick={() => download('pdf')} disabled={!!busy} className="btn btn-primary text-sm">{busy === 'pdf' ? 'Making…' : 'Download PDF'}</button>
           <button onClick={() => download('docx')} disabled={!!busy} className="btn text-sm" title="The same notice as a Word file, to change by hand">{busy === 'docx' ? 'Making…' : 'Download Word'}</button>
-          <button onClick={() => { void openFetched(async () => pdfUrl ?? URL.createObjectURL(await getNoticeFile(id!, 'pdf'))); }} className="btn text-sm" title="Open the PDF to print it">Print</button>
+          <button onClick={() => void print()} disabled={!!busy} className="btn text-sm">{busy === 'print' ? 'Opening…' : 'Print'}</button>
           <button onClick={handleDelete} className="text-sm text-red-500 hover:text-red-400 border border-red-900/50 px-3 py-1.5 rounded-lg">Delete</button>
         </div>
       </div>

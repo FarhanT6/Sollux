@@ -9,7 +9,7 @@ import { fmtMoney } from '../lib/money';
 import { fmtDate } from '../lib/date';
 import { describeApiError } from '../lib/apiError';
 import { useDataRefresh } from '../lib/dataChanged';
-import { openFetched, shareFile } from '../lib/native';
+import { printPdf, shareFile } from '../lib/native';
 import { usePhone } from '../ios';
 import BackLink from '../components/ui/BackLink';
 
@@ -426,7 +426,7 @@ export default function PnlStatementPage() {
         </div>
         {s && (
           <div className="flex items-center gap-2">
-            <button onClick={() => void openFetched(async () => URL.createObjectURL(await getPnlFile(propertyId!, 'pdf', { ...range, basis })))} className="btn text-xs">Print</button>
+            <button onClick={() => void printPdf(() => getPnlFile(propertyId!, 'pdf', { ...range, basis }), 'P&L statement.pdf').catch(() => alert('Could not print it. Download the PDF and print that.'))} className="btn text-xs">Print</button>
             <button onClick={() => void file('pdf')} disabled={!!busy} className="btn text-xs">{busy === 'pdf' ? 'Making…' : 'PDF'}</button>
             <button onClick={() => void file('csv')} disabled={!!busy} className="btn text-xs">{busy === 'csv' ? 'Making…' : 'CSV'}</button>
           </div>
